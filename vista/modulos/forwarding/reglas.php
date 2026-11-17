@@ -74,6 +74,7 @@ usort($clientes, function($a, $b) { return strcasecmp($a['nombre'], $b['nombre']
                             <th>ID</th>
                             <th>Cliente</th>
                             <th>Proveedor Externo</th>
+                            <th>Modo de Despacho</th>
                             <th>Configuración por Regla</th>
                             <th>Estado</th>
                             <th class="text-center">Activo</th>
@@ -86,6 +87,7 @@ usort($clientes, function($a, $b) { return strcasecmp($a['nombre'], $b['nombre']
                             ? (json_decode($r['config_override'], true) ?? [])
                             : (is_array($r['config_override'] ?? null) ? $r['config_override'] : []);
                         $cfgJsonAttr = htmlspecialchars(json_encode($cfgOverride ?: new stdClass()), ENT_QUOTES, 'UTF-8');
+                        $modoEnvio = ($r['modo_envio'] ?? 'auto') === 'manual' ? 'manual' : 'auto';
                     ?>
                         <tr>
                             <td><span class="badge bg-light text-dark border">#<?= $r['id'] ?></span></td>
@@ -94,6 +96,14 @@ usort($clientes, function($a, $b) { return strcasecmp($a['nombre'], $b['nombre']
                                 <span class="badge bg-info text-dark">
                                     <i class="bi bi-building me-1"></i><?= htmlspecialchars($r['provider_nombre'] ?? $r['provider_slug'] ?? '-') ?>
                                 </span>
+                            </td>
+                            <td>
+                                <select class="form-select form-select-sm select-modo-rule fw-semibold"
+                                        data-id="<?= $r['id'] ?>"
+                                        style="max-width: 195px; border-radius: 8px; <?= $modoEnvio === 'manual' ? 'background:#fef3c7;color:#92400e;border-color:#f59e0b;' : 'background:#d1fae5;color:#065f46;border-color:#10b981;' ?>">
+                                    <option value="auto" <?= $modoEnvio === 'auto' ? 'selected' : '' ?>>🟢 Automático</option>
+                                    <option value="manual" <?= $modoEnvio === 'manual' ? 'selected' : '' ?>>🟡 En Pausa / Cola Manual</option>
+                                </select>
                             </td>
                             <td>
                                 <?php if (!empty($cfgOverride)): ?>
@@ -129,10 +139,17 @@ usort($clientes, function($a, $b) { return strcasecmp($a['nombre'], $b['nombre']
                             </td>
                             <td class="text-end">
                                 <div class="d-flex justify-content-end gap-1">
+                                    <a href="<?= RUTA_URL ?>forwarding/logs?id_cliente=<?= (int)$r['id_cliente'] ?>"
+                                       class="btn btn-sm btn-outline-warning"
+                                       title="Ver cola de envíos de este cliente"
+                                       style="border-radius:8px;width:34px;height:34px;display:flex;align-items:center;justify-content:center;">
+                                        <i class="bi bi-list-check"></i>
+                                    </a>
                                     <button class="btn btn-sm btn-outline-primary btn-edit-rule"
                                             data-id="<?= $r['id'] ?>"
                                             data-cliente="<?= $r['id_cliente'] ?>"
                                             data-provider="<?= $r['id_provider'] ?>"
+                                            data-modo="<?= $modoEnvio ?>"
                                             data-config="<?= $cfgJsonAttr ?>"
                                             title="Editar" style="border-radius:8px;width:34px;height:34px;display:flex;align-items:center;justify-content:center;">
                                         <i class="bi bi-pencil"></i>
@@ -179,6 +196,13 @@ usort($clientes, function($a, $b) { return strcasecmp($a['nombre'], $b['nombre']
                         <?php endforeach; ?>
                     </select>
                 </div>
+                <div class="mb-3">
+                    <label class="form-label fw-semibold">Modo de Despacho</label>
+                    <select class="form-select" id="ruleModoEnvio">
+                        <option value="auto">🟢 Automático — Enviar al proveedor al entrar el pedido</option>
+                        <option value="manual">🟡 En Pausa / Cola Manual — Retener en cola para decidir o dividir couriers</option>
+                    </select>
+                </div>
                 <div class="border rounded p-3 mb-3 bg-light">
                     <h6 class="fw-bold mb-2" style="font-size:0.88rem;"><i class="bi bi-sliders me-1"></i>Sobrescribir Configuración por Regla (Opcional)</h6>
                     <div class="row g-2">
@@ -202,7 +226,7 @@ usort($clientes, function($a, $b) { return strcasecmp($a['nombre'], $b['nombre']
                 </div>
                 <div class="alert alert-info mb-0">
                     <i class="bi bi-info-circle me-1"></i>
-                    Al crear esta regla, todos los pedidos futuros de este cliente serán reenviados automáticamente al proveedor seleccionado.
+                    Puedes alternar entre modo <strong>Automático</strong> y <strong>En Pausa / Cola Manual</strong> en cualquier momento sin que el cliente lo perciba.
                 </div>
             </div>
             <div class="modal-footer">
@@ -243,6 +267,13 @@ usort($clientes, function($a, $b) { return strcasecmp($a['nombre'], $b['nombre']
                         <?php endforeach; ?>
                     </select>
                 </div>
+                <div class="mb-3">
+                    <label class="form-label fw-semibold">Modo de Despacho</label>
+                    <select class="form-select" id="editRuleModoEnvio">
+                        <option value="auto">🟢 Automático — Enviar al proveedor al entrar el pedido</option>
+                        <option value="manual">🟡 En Pausa / Cola Manual — Retener en cola para decidir o dividir couriers</option>
+                    </select>
+                </div>
                 <div class="border rounded p-3 mb-3 bg-light">
                     <h6 class="fw-bold mb-2" style="font-size:0.88rem;"><i class="bi bi-sliders me-1"></i>Sobrescribir Configuración por Regla (Opcional)</h6>
                     <div class="row g-2">
@@ -266,7 +297,7 @@ usort($clientes, function($a, $b) { return strcasecmp($a['nombre'], $b['nombre']
                 </div>
                 <div class="alert alert-warning mb-0">
                     <i class="bi bi-exclamation-triangle me-1"></i>
-                    Cambiar el proveedor afectará todos los pedidos futuros de este cliente.
+                    Cambiar el proveedor o el modo afectará los pedidos futuros de este cliente sin que el cliente lo perciba.
                 </div>
             </div>
             <div class="modal-footer">
@@ -300,6 +331,7 @@ function collectRuleConfigOverride(prefix) {
 function saveRule() {
     const idCliente = document.getElementById('ruleCliente').value;
     const idProvider = document.getElementById('ruleProvider').value;
+    const modoEnvio = document.getElementById('ruleModoEnvio')?.value || 'auto';
     if (!idCliente || !idProvider) {
         Swal.fire({ icon: 'warning', title: 'Campos requeridos', text: 'Selecciona un cliente y un proveedor.' });
         return;
@@ -309,7 +341,7 @@ function saveRule() {
         method: 'POST',
         headers: {'Content-Type': 'application/json'},
         credentials: 'same-origin',
-        body: JSON.stringify({ action: 'crear', id_cliente: idCliente, id_provider: idProvider, config_override: configOverride })
+        body: JSON.stringify({ action: 'crear', id_cliente: idCliente, id_provider: idProvider, modo_envio: modoEnvio, config_override: configOverride })
     })
     .then(r => r.json())
     .then(data => {
@@ -329,6 +361,9 @@ document.querySelectorAll('.btn-edit-rule').forEach(btn => {
         document.getElementById('editRuleId').value       = this.dataset.id;
         document.getElementById('editRuleCliente').value  = this.dataset.cliente;
         document.getElementById('editRuleProvider').value = this.dataset.provider;
+        if (document.getElementById('editRuleModoEnvio')) {
+            document.getElementById('editRuleModoEnvio').value = this.dataset.modo || 'auto';
+        }
         let cfg = {};
         try { cfg = JSON.parse(this.dataset.config || '{}'); } catch (e) {}
         document.getElementById('editRuleShippingMethod').value = cfg.shipping_method || '';
@@ -343,6 +378,7 @@ function saveEditRule() {
     const id         = document.getElementById('editRuleId').value;
     const idCliente  = document.getElementById('editRuleCliente').value;
     const idProvider = document.getElementById('editRuleProvider').value;
+    const modoEnvio  = document.getElementById('editRuleModoEnvio')?.value || 'auto';
     if (!idCliente || !idProvider) {
         Swal.fire({ icon: 'warning', title: 'Campos requeridos', text: 'Selecciona un cliente y un proveedor.' });
         return;
@@ -352,7 +388,7 @@ function saveEditRule() {
         method: 'POST',
         headers: {'Content-Type': 'application/json'},
         credentials: 'same-origin',
-        body: JSON.stringify({ action: 'actualizar', id, id_cliente: idCliente, id_provider: idProvider, config_override: configOverride })
+        body: JSON.stringify({ action: 'actualizar', id, id_cliente: idCliente, id_provider: idProvider, modo_envio: modoEnvio, config_override: configOverride })
     })
     .then(r => r.json())
     .then(data => {
@@ -365,6 +401,45 @@ function saveEditRule() {
     })
     .catch(err => Swal.fire({ icon: 'error', title: 'Error de conexión', text: err.message }));
 }
+
+// Selector rápido de Modo (Automático vs En Pausa / Cola Manual)
+document.querySelectorAll('.select-modo-rule').forEach(sel => {
+    sel.addEventListener('change', function() {
+        const self = this;
+        const nuevoModo = self.value;
+        fetch(BASE + 'ajax/forwarding_rules.php', {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json'},
+            credentials: 'same-origin',
+            body: JSON.stringify({ action: 'cambiar_modo', id: self.dataset.id, modo_envio: nuevoModo })
+        })
+        .then(r => r.json())
+        .then(data => {
+            if (data.success) {
+                if (nuevoModo === 'manual') {
+                    self.style.background = '#fef3c7';
+                    self.style.color = '#92400e';
+                    self.style.borderColor = '#f59e0b';
+                } else {
+                    self.style.background = '#d1fae5';
+                    self.style.color = '#065f46';
+                    self.style.borderColor = '#10b981';
+                }
+                Swal.fire({
+                    toast: true,
+                    position: 'top-end',
+                    icon: 'success',
+                    title: nuevoModo === 'manual' ? 'Modo Pausa / Cola Manual activado' : 'Modo Automático activado',
+                    showConfirmButton: false,
+                    timer: 2000
+                });
+            } else {
+                Swal.fire({ icon: 'error', title: 'Error', text: data.message || 'No se pudo cambiar el modo.' });
+            }
+        })
+        .catch(err => Swal.fire({ icon: 'error', title: 'Error de conexión', text: err.message }));
+    });
+});
 
 // Toggle switch handler
 document.querySelectorAll('.toggle-rule').forEach(sw => {

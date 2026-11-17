@@ -33,6 +33,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET') {
     $filtros = [];
     if (!empty($_GET['numero_orden'])) $filtros['numero_orden'] = trim($_GET['numero_orden']);
     if (!empty($_GET['id_provider']))  $filtros['id_provider']  = $_GET['id_provider'];
+    if (!empty($_GET['id_cliente']))   $filtros['id_cliente']   = $_GET['id_cliente'];
+    if (!empty($_GET['ubicacion']))    $filtros['ubicacion']    = trim($_GET['ubicacion']);
     if (!empty($_GET['status']))       $filtros['status']       = $_GET['status'];
     if (!empty($_GET['fecha_desde']))  $filtros['fecha_desde']  = $_GET['fecha_desde'];
     if (!empty($_GET['fecha_hasta']))  $filtros['fecha_hasta']  = $_GET['fecha_hasta'];
@@ -58,7 +60,36 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $body   = json_decode(file_get_contents('php://input'), true) ?? [];
     $action = $body['action'] ?? $_POST['action'] ?? '';
 
-    // ── Reintento manual ──────────────────────────────────────────────────
+    // ── Despachar o Redirigir Courier en Caliente (Individual o Lote) ───────
+    if ($action === 'redirect_or_dispatch') {
+        $logIds = isset($body['ids']) ? (array)$body['ids'] : [];
+        if (empty($logIds) && !empty($body['id'])) {
+            $logIds = [(int)$body['id']];
+        }
+        $logIds = array_values(array_filter(array_map('intval', $logIds), fn($v) => $v > 0));
+        if (empty($logIds)) {
+            echo json_encode(['success' => false, 'message' => 'Selecciona al menos un pedido en la cola.']);
+            exit;
+        }
+
+        $targetProviderId = null;
+        if (isset($body['target_provider_id']) && $body['target_provider_id'] !== '' && $body['target_provider_id'] !== null) {
+            $targetProviderId = (int)$body['target_provider_id'];
+        }
+
+        $options = [
+            'default_code_city' => trim((string)($body['default_code_city'] ?? '')),
+            'aplicar_a_regla'   => !empty($body['aplicar_a_regla']),
+            'modo_regla_futuro' => $body['modo_regla_futuro'] ?? 'auto',
+        ];
+
+        require_once __DIR__ . '/../services/ForwardingService.php';
+        $res = ForwardingService::despacharORedirigirLogs($logIds, $targetProviderId, $options);
+        echo json_encode($res);
+        exit;
+    }
+
+    // ── Reintento / Despacho manual individual ────────────────────────────
     if ($action === 'retry') {
         $logId = (int)($body['id'] ?? 0);
         if ($logId <= 0) {
@@ -66,102 +97,32 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             exit;
         }
 
-        // Buscar directamente por ID en la BD para obtener regla y pedido
-        try {
-            $db   = (new Conexion())->conectar();
-            $stmt = $db->prepare("
-                SELECT fl.id_pedido, fl.id_rule
-                FROM forwarding_log fl
-                WHERE fl.id = :id
-                LIMIT 1
-            ");
-            $stmt->execute([':id' => $logId]);
-            $logRow = $stmt->fetch(PDO::FETCH_ASSOC);
-        } catch (Exception $e) {
-            echo json_encode(['success' => false, 'message' => 'Error al obtener log: ' . $e->getMessage()]);
-            exit;
-        }
-
-        if (!$logRow) {
-            echo json_encode(['success' => false, 'message' => "Log #$logId no encontrado"]);
-            exit;
-        }
-
-        $idPedido = (int)$logRow['id_pedido'];
-        $idRule   = (int)$logRow['id_rule'];
-
         require_once __DIR__ . '/../services/ForwardingService.php';
-
-        // Reintentar sobre el mismo registro del log para evitar duplicidades y actualizar su estado
-        $resultado = ForwardingService::reintentarRegla($idPedido, $idRule, false, $logId);
-        $ok = !empty($resultado['success']);
+        $res = ForwardingService::despacharORedirigirLogs([$logId], null);
+        $ok  = !empty($res['successful']) && (int)$res['successful'] > 0;
+        $errDetail = !empty($res['errors'][0]) ? $res['errors'][0] : ($res['message'] ?? 'El envío falló.');
 
         echo json_encode([
             'success'   => $ok,
-            'message'   => $resultado['message'] ?? ($ok ? 'Reenvío exitoso' : 'El reenvío falló. Revisa el log actualizado.'),
-            'resultado' => $resultado,
+            'message'   => $ok ? ($res['message'] ?? 'Envío exitoso') : $errDetail,
+            'resultado' => $res,
         ]);
         exit;
     }
 
-    // ── Reintento masivo ──────────────────────────────────────────────────
+    // ── Reintento / Despacho masivo ───────────────────────────────────────
     if ($action === 'retry_bulk') {
         $logIds = isset($body['ids']) ? (array)$body['ids'] : [];
-        $logIds = array_filter(array_map('intval', $logIds));
+        $logIds = array_values(array_filter(array_map('intval', $logIds), fn($v) => $v > 0));
 
         if (empty($logIds)) {
             echo json_encode(['success' => false, 'message' => 'No se proporcionaron IDs de log válidos']);
             exit;
         }
 
-        try {
-            $db   = (new Conexion())->conectar();
-            $placeholders = implode(',', array_fill(0, count($logIds), '?'));
-            $stmt = $db->prepare("
-                SELECT id, id_pedido, id_rule
-                FROM forwarding_log
-                WHERE id IN ($placeholders)
-            ");
-            $stmt->execute($logIds);
-            $logsToRetry = $stmt->fetchAll(PDO::FETCH_ASSOC);
-        } catch (Exception $e) {
-            echo json_encode(['success' => false, 'message' => 'Error al obtener logs: ' . $e->getMessage()]);
-            exit;
-        }
-
-        if (empty($logsToRetry)) {
-            echo json_encode(['success' => false, 'message' => "No se encontraron los logs solicitados"]);
-            exit;
-        }
-
         require_once __DIR__ . '/../services/ForwardingService.php';
-        $successCount = 0;
-        $failCount = 0;
-
-        // Deduplicar por id_pedido y id_rule para evitar reenviar el mismo pedido múltiples veces
-        $uniqueRetries = [];
-        foreach ($logsToRetry as $logRow) {
-            $key = $logRow['id_pedido'] . '_' . $logRow['id_rule'];
-            $uniqueRetries[$key] = $logRow;
-        }
-
-        foreach ($uniqueRetries as $logRow) {
-            $idPedido = (int)$logRow['id_pedido'];
-            $idRule   = (int)$logRow['id_rule'];
-            $logId    = (int)$logRow['id'];
-            
-            $resultado = ForwardingService::reintentarRegla($idPedido, $idRule, false, $logId);
-            if (!empty($resultado['success'])) {
-                $successCount++;
-            } else {
-                $failCount++;
-            }
-        }
-
-        echo json_encode([
-            'success' => true,
-            'message' => "Proceso finalizado. $successCount exitosos, $failCount fallidos."
-        ]);
+        $res = ForwardingService::despacharORedirigirLogs($logIds, null);
+        echo json_encode($res);
         exit;
     }
 

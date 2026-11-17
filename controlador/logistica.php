@@ -1288,7 +1288,7 @@ class LogisticaController {
         require_once $fwdFile;
 
         try {
-            $resultados = ForwardingService::evaluarYReenviar($idPedido, (int)$pedido['id_cliente']);
+            $resultados = ForwardingService::evaluarYReenviar($idPedido, (int)$pedido['id_cliente'], false, true);
 
             if (empty($resultados)) {
                 ob_clean();

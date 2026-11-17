@@ -54,6 +54,8 @@ try {
 .log-status.success { background: #d1fae5; color: #065f46; }
 .log-status.failed { background: #fee2e2; color: #991b1b; }
 .log-status.pending { background: #fef3c7; color: #92400e; }
+.log-status.paused { background: #dbeafe; color: #1e40af; border: 1px solid #93c5fd; }
+.log-status.cancelled { background: #e5e7eb; color: #4b5563; }
 </style>
 
 <div class="container-fluid py-3">
@@ -137,6 +139,21 @@ try {
                     </div>
                 </div>
             </div>
+        </div>
+        <div class="col-6 col-md-3">
+            <a href="<?= RUTA_URL ?>forwarding/logs?status=paused" class="text-decoration-none text-dark">
+                <div class="kpi-card">
+                    <div class="d-flex align-items-center gap-3">
+                        <div class="kpi-icon" style="background: #fef3c7; color: #b45309;">
+                            <i class="bi bi-pause-circle-fill"></i>
+                        </div>
+                        <div>
+                            <div class="kpi-value"><?= (int)($stats['en_cola'] ?? 0) ?></div>
+                            <div class="kpi-label">En Pausa / Cola Manual</div>
+                        </div>
+                    </div>
+                </div>
+            </a>
         </div>
         <div class="col-6 col-md-3">
             <div class="kpi-card">

@@ -1954,7 +1954,7 @@ class PedidosController
                 $responseData['error_file_url'] = 'logs/' . $archivoErrores;
             }
 
-            if (!empty($fwdLoteResultados)) {
+            if (!empty($fwdLoteResultados) && function_exists('isSuperAdmin') && isSuperAdmin()) {
                 $responseData['forwarding'] = $fwdLoteResultados;
             }
 

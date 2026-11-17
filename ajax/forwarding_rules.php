@@ -49,7 +49,8 @@ if ($method === 'POST') {
             $id = ForwardingModel::crearRegla(
                 (int)$input['id_cliente'],
                 (int)$input['id_provider'],
-                $input['config_override'] ?? null
+                $input['config_override'] ?? null,
+                $input['modo_envio'] ?? 'auto'
             );
             echo json_encode([
                 'success' => $id !== false,
@@ -59,16 +60,26 @@ if ($method === 'POST') {
             break;
 
         case 'actualizar':
-            if (empty($input['id']) || (empty($input['id_cliente']) && empty($input['id_provider']))) {
+            if (empty($input['id']) || (empty($input['id_cliente']) && empty($input['id_provider']) && empty($input['modo_envio']))) {
                 echo json_encode(['success' => false, 'message' => 'ID y al menos un campo a actualizar son requeridos']);
                 exit;
             }
             $data = [];
             if (!empty($input['id_cliente']))  $data['id_cliente']  = (int)$input['id_cliente'];
             if (!empty($input['id_provider'])) $data['id_provider'] = (int)$input['id_provider'];
+            if (!empty($input['modo_envio']))  $data['modo_envio']  = $input['modo_envio'];
             if (array_key_exists('config_override', $input)) $data['config_override'] = $input['config_override'] ?: null;
             $ok = ForwardingModel::actualizarRegla((int)$input['id'], $data);
             echo json_encode(['success' => $ok, 'message' => $ok ? 'Regla actualizada' : 'Error al actualizar']);
+            break;
+
+        case 'cambiar_modo':
+            if (empty($input['id']) || empty($input['modo_envio'])) {
+                echo json_encode(['success' => false, 'message' => 'ID y modo_envio requeridos']);
+                exit;
+            }
+            $ok = ForwardingModel::cambiarModoRegla((int)$input['id'], $input['modo_envio']);
+            echo json_encode(['success' => $ok, 'message' => $ok ? 'Modo de regla actualizado' : 'Error al cambiar modo']);
             break;
 
         case 'toggle':

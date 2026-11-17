@@ -3,7 +3,22 @@
 <?php
 $usaDataTables = true;
 require_once __DIR__ . '/../../../modelo/forwarding.php';
+require_once __DIR__ . '/../../../modelo/usuario.php';
 $proveedores = ForwardingModel::obtenerProveedores();
+$proveedoresActivos = ForwardingModel::obtenerProveedores(true);
+
+$um = new UsuarioModel();
+$clientesProveedor = $um->obtenerUsuariosPorRolNombre(ROL_NOMBRE_PROVEEDOR);
+$clientesCliente   = $um->obtenerUsuariosPorRolNombre(ROL_NOMBRE_CLIENTE);
+$clientesMap = [];
+foreach (array_merge($clientesProveedor, $clientesCliente) as $u) {
+    $clientesMap[$u['id']] = $u;
+}
+$clientes = array_values($clientesMap);
+usort($clientes, function($a, $b) { return strcasecmp($a['nombre'], $b['nombre']); });
+
+$initialCliente = isset($_GET['id_cliente']) ? (int)$_GET['id_cliente'] : '';
+$initialStatus  = isset($_GET['status']) ? htmlspecialchars($_GET['status']) : '';
 ?>
 
 <style>
@@ -14,6 +29,7 @@ $proveedores = ForwardingModel::obtenerProveedores();
 .log-status.success { background: #d1fae5; color: #065f46; }
 .log-status.failed { background: #fee2e2; color: #991b1b; }
 .log-status.pending { background: #fef3c7; color: #92400e; }
+.log-status.paused { background: #dbeafe; color: #1e40af; border: 1px solid #93c5fd; }
 .log-status.cancelled { background: #e5e7eb; color: #4b5563; }
 .btn-retry { border-radius: 8px; width: 34px; height: 34px; display: inline-flex; align-items: center; justify-content: center; }
 .btn-retry:disabled { opacity: .5; cursor: not-allowed; }
@@ -31,13 +47,16 @@ $proveedores = ForwardingModel::obtenerProveedores();
                             <i class="bi bi-journal-text fs-3"></i>
                         </div>
                         <div>
-                            <h3>Historial de Forwarding</h3>
-                            <p class="mb-0 opacity-75">Logs de envíos a proveedores externos</p>
+                            <h3>Cola e Historial de Forwarding</h3>
+                            <p class="mb-0 opacity-75">Control manual de despacho, redirección de courier en caliente y logs</p>
                         </div>
                     </div>
                 </div>
                 <div class="col-md-6">
                     <div class="d-flex justify-content-md-end gap-2 mt-3 mt-md-0">
+                        <a href="<?= RUTA_URL ?>forwarding/reglas" class="btn" style="background:rgba(255,255,255,0.2);color:#fff;border:1px solid rgba(255,255,255,0.4);border-radius:10px;">
+                            <i class="bi bi-diagram-3 me-1"></i> Reglas (Auto / Pausa)
+                        </a>
                         <a href="<?= RUTA_URL ?>forwarding" class="btn" style="background:rgba(255,255,255,0.2);color:#fff;border:1px solid rgba(255,255,255,0.4);border-radius:10px;">
                             <i class="bi bi-arrow-left me-1"></i> Dashboard
                         </a>
@@ -51,8 +70,17 @@ $proveedores = ForwardingModel::obtenerProveedores();
             <div class="filter-card mb-4">
                 <div class="row g-2 align-items-end">
                     <div class="col-md-2">
-                        <label class="form-label form-label-sm fw-semibold mb-1">Nº Orden</label>
-                        <input type="text" class="form-control form-control-sm" id="filterNumeroOrden" placeholder="Ej: 1234" onkeydown="if(event.key==='Enter') loadLogs()">
+                        <label class="form-label form-label-sm fw-semibold mb-1">Nº Orden (uno o varios)</label>
+                        <input type="text" class="form-control form-control-sm" id="filterNumeroOrden" placeholder="Ej: 1234 o 1234, 1235" onkeydown="if(event.key==='Enter') { currentOffset=0; loadLogs(); }">
+                    </div>
+                    <div class="col-md-2">
+                        <label class="form-label form-label-sm fw-semibold mb-1">Cliente</label>
+                        <select class="form-select form-select-sm" id="filterCliente">
+                            <option value="">Todos</option>
+                            <?php foreach ($clientes as $c): ?>
+                            <option value="<?= $c['id'] ?>" <?= ($initialCliente && (int)$initialCliente === (int)$c['id']) ? 'selected' : '' ?>><?= htmlspecialchars($c['nombre']) ?></option>
+                            <?php endforeach; ?>
+                        </select>
                     </div>
                     <div class="col-md-2">
                         <label class="form-label form-label-sm fw-semibold mb-1">Proveedor</label>
@@ -64,34 +92,46 @@ $proveedores = ForwardingModel::obtenerProveedores();
                         </select>
                     </div>
                     <div class="col-md-2">
+                        <label class="form-label form-label-sm fw-semibold mb-1">Ubicación / Code City</label>
+                        <input type="text" class="form-control form-control-sm" id="filterUbicacion" placeholder="Depto, Muni o Code City" onkeydown="if(event.key==='Enter') { currentOffset=0; loadLogs(); }">
+                    </div>
+                    <div class="col-md-2">
                         <label class="form-label form-label-sm fw-semibold mb-1">Estado</label>
                         <select class="form-select form-select-sm" id="filterStatus">
                             <option value="">Todos</option>
-                            <option value="success">Exitoso</option>
-                            <option value="failed">Fallido</option>
-                            <option value="pending">Pendiente</option>
-                            <option value="cancelled">Cancelado</option>
+                            <option value="paused" <?= $initialStatus === 'paused' ? 'selected' : '' ?>>🟡 En Pausa / Cola</option>
+                            <option value="success" <?= $initialStatus === 'success' ? 'selected' : '' ?>>🟢 Exitoso</option>
+                            <option value="failed" <?= $initialStatus === 'failed' ? 'selected' : '' ?>>🔴 Fallido</option>
+                            <option value="pending" <?= $initialStatus === 'pending' ? 'selected' : '' ?>>🟠 Pendiente</option>
+                            <option value="cancelled" <?= $initialStatus === 'cancelled' ? 'selected' : '' ?>>⚪ Cancelado</option>
                         </select>
                     </div>
-                    <div class="col-md-2">
-                        <label class="form-label form-label-sm fw-semibold mb-1">Desde</label>
-                        <input type="date" class="form-control form-control-sm" id="filterDesde">
-                    </div>
-                    <div class="col-md-2">
-                        <label class="form-label form-label-sm fw-semibold mb-1">Hasta</label>
-                        <input type="date" class="form-control form-control-sm" id="filterHasta">
-                    </div>
-                    <div class="col-md-2 d-flex flex-column gap-1">
-                        <button class="btn btn-sm btn-primary w-100" onclick="loadLogs()">
+                    <div class="col-md-2 d-flex gap-1">
+                        <button class="btn btn-sm btn-primary w-100" onclick="currentOffset=0; loadLogs()">
                             <i class="bi bi-funnel me-1"></i>Filtrar
                         </button>
                         <button class="btn btn-sm btn-outline-secondary w-100" onclick="clearFilters()">
-                            <i class="bi bi-x-lg me-1"></i>Limpiar
+                            <i class="bi bi-x-lg"></i>
                         </button>
                     </div>
                 </div>
-                <div class="row mt-2">
-                    <div class="col-12 d-flex gap-2 justify-content-end flex-wrap">
+                <div class="row g-2 align-items-center mt-1">
+                    <div class="col-md-2">
+                        <div class="input-group input-group-sm">
+                            <span class="input-group-text">Desde</span>
+                            <input type="date" class="form-control form-control-sm" id="filterDesde">
+                        </div>
+                    </div>
+                    <div class="col-md-2">
+                        <div class="input-group input-group-sm">
+                            <span class="input-group-text">Hasta</span>
+                            <input type="date" class="form-control form-control-sm" id="filterHasta">
+                        </div>
+                    </div>
+                    <div class="col-md-8 d-flex gap-2 justify-content-end flex-wrap">
+                        <button class="btn btn-sm btn-outline-primary" onclick="filterOnlyPaused()" title="Ver solo pedidos retenidos en cola">
+                            <i class="bi bi-pause-circle me-1"></i>Ver En Pausa / Cola
+                        </button>
                         <button class="btn btn-sm btn-outline-warning" onclick="cancelAllLogs()" title="Cancelar todos los logs fallidos/pendientes de la base de datos">
                             <i class="bi bi-x-circle me-1"></i>Cancelar todo
                         </button>
@@ -106,18 +146,21 @@ $proveedores = ForwardingModel::obtenerProveedores();
             </div>
 
             <!-- Acciones Masivas -->
-            <div id="bulkActions" class="alert alert-light border justify-content-between align-items-center mb-3 p-2 px-3" style="display: none; border-radius: 10px;">
+            <div id="bulkActions" class="alert alert-light border justify-content-between align-items-center mb-3 p-2 px-3 flex-wrap gap-2" style="display: none; border-radius: 10px;">
                 <span class="fw-semibold text-secondary">
-                    <i class="bi bi-check2-square me-1"></i> Seleccionados: <span id="selectedCount" class="badge bg-secondary">0</span>
+                    <i class="bi bi-check2-square me-1"></i> Seleccionados: <span id="selectedCount" class="badge bg-primary">0</span>
                 </span>
-                <div class="d-flex gap-2">
+                <div class="d-flex gap-2 flex-wrap">
+                    <button class="btn btn-sm btn-success d-inline-flex align-items-center gap-1 fw-semibold" onclick="bulkRetry()">
+                        <i class="bi bi-send-check-fill"></i> Despachar al Courier asignado
+                    </button>
+                    <button class="btn btn-sm btn-primary d-inline-flex align-items-center gap-1 fw-semibold" onclick="openRedirectModalBulk()">
+                        <i class="bi bi-arrow-left-right"></i> Cambiar Courier / Redirigir...
+                    </button>
                     <button class="btn btn-sm btn-outline-warning d-inline-flex align-items-center gap-1" onclick="bulkCancel()">
                         <i class="bi bi-x-circle"></i> Cancelar seleccionados
                     </button>
-                    <button class="btn btn-sm btn-primary d-inline-flex align-items-center gap-1" onclick="bulkRetry()">
-                        <i class="bi bi-arrow-clockwise"></i> Reenviar seleccionados
-                    </button>
-                    <button class="btn btn-sm btn-danger d-inline-flex align-items-center gap-1" onclick="bulkDelete()">
+                    <button class="btn btn-sm btn-outline-danger d-inline-flex align-items-center gap-1" onclick="bulkDelete()">
                         <i class="bi bi-trash"></i> Eliminar seleccionados
                     </button>
                 </div>
@@ -125,7 +168,7 @@ $proveedores = ForwardingModel::obtenerProveedores();
 
             <!-- Tabla de logs -->
             <div class="table-responsive">
-                <table id="tblLogs" class="table table-hover" style="width:100%">
+                <table id="tblLogs" class="table table-hover align-middle" style="width:100%">
                     <thead>
                         <tr>
                             <th style="width: 40px; text-align: center;">
@@ -133,16 +176,18 @@ $proveedores = ForwardingModel::obtenerProveedores();
                             </th>
                             <th>Fecha</th>
                             <th>Nº Orden</th>
-                            <th>Proveedor</th>
+                            <th>Cliente / Destinatario</th>
+                            <th>Ubicación</th>
+                            <th>Courier Asignado</th>
                             <th>Estado</th>
                             <th>HTTP</th>
-                            <th>ID Externo</th>
+                            <th>ID Externo / Guía</th>
                             <th>Intentos</th>
                             <th class="text-end">Acciones</th>
                         </tr>
                     </thead>
                     <tbody id="logsBody">
-                        <tr><td colspan="9" class="text-center text-muted py-4">
+                        <tr><td colspan="11" class="text-center text-muted py-4">
                             <i class="bi bi-arrow-repeat spin-icon me-2"></i>Cargando logs...
                         </td></tr>
                     </tbody>
@@ -196,8 +241,81 @@ $proveedores = ForwardingModel::obtenerProveedores();
                 <a href="#" id="btnModalGoPedido" class="btn btn-outline-primary btn-sm" target="_blank">
                     <i class="bi bi-box-arrow-up-right me-1"></i>Ir al pedido
                 </a>
-                <button type="button" class="btn btn-warning btn-sm" id="btnModalRetry" onclick="retryFromModal()">
-                    <i class="bi bi-arrow-clockwise me-1"></i>Reintentar este envío
+                <button type="button" class="btn btn-primary btn-sm" id="btnModalRedirect" onclick="redirectFromModal()">
+                    <i class="bi bi-arrow-left-right me-1"></i>Cambiar Courier
+                </button>
+                <button type="button" class="btn btn-success btn-sm" id="btnModalRetry" onclick="retryFromModal()">
+                    <i class="bi bi-send-check me-1"></i>Despachar / Reintentar
+                </button>
+            </div>
+        </div>
+    </div>
+</div>
+
+<!-- Modal Cambiar Courier / Redirigir en Caliente -->
+<div class="modal fade" id="modalRedirectCourier" tabindex="-1">
+    <div class="modal-dialog">
+        <div class="modal-content" style="border:none;border-radius:16px;">
+            <div class="modal-header" style="background:linear-gradient(135deg,#0B4EA2,#061C4C);color:#fff;border-radius:16px 16px 0 0;">
+                <h5 class="modal-title"><i class="bi bi-arrow-left-right me-2"></i>Cambiar Courier / Redirigir en Caliente</h5>
+                <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal"></button>
+            </div>
+            <div class="modal-body p-4">
+                <div class="alert alert-light border mb-3 py-2 px-3 d-flex justify-content-between align-items-center">
+                    <span><i class="bi bi-box-seam text-primary me-1"></i>Pedidos seleccionados:</span>
+                    <span class="badge bg-primary fs-6" id="redirectSelectedBadge">0</span>
+                </div>
+                <div id="redirectOrdersPreview" class="small text-muted mb-3" style="max-height:55px;overflow-y:auto;"></div>
+
+                <div class="mb-3">
+                    <label class="form-label fw-bold">1. Selecciona el nuevo Courier destino</label>
+                    <select class="form-select" id="redirectTargetProvider" onchange="onRedirectProviderChange()">
+                        <option value="">— Seleccionar Courier —</option>
+                        <?php foreach ($proveedoresActivos as $pa): ?>
+                        <option value="<?= $pa['id'] ?>" data-slug="<?= htmlspecialchars($pa['slug']) ?>">
+                            🚚 <?= htmlspecialchars($pa['nombre']) ?> (<?= htmlspecialchars($pa['slug']) ?>)
+                        </option>
+                        <?php endforeach; ?>
+                        <option value="0" data-slug="internal">🏠 Flota Interna / Mensajería Local (Cancelar envío API)</option>
+                    </select>
+                    <div class="form-text">El cliente no verá ningún cambio en su portal (100% transparente).</div>
+                </div>
+
+                <!-- Caja condicional para HL Express cuando algún pedido no tiene code_city -->
+                <div id="hlCodeCityBox" class="border rounded p-3 mb-3 bg-warning bg-opacity-10 border-warning" style="display:none;">
+                    <label class="form-label fw-bold small text-dark mb-1">
+                        <i class="bi bi-geo-alt-fill text-warning me-1"></i>Código de Ciudad HL Express (<code>code_city</code>)
+                    </label>
+                    <input type="text" class="form-control form-control-sm" id="redirectDefaultCodeCity" value="100075918" placeholder="Ej: 100075918">
+                    <div class="form-text small text-dark mt-1" id="hlCodeCityHelp">
+                        Se aplicará automáticamente solo a los pedidos seleccionados que aún no tengan <code>code_city</code> asignado.
+                    </div>
+                </div>
+
+                <!-- Opción para aplicar también a la regla del cliente en caliente -->
+                <div class="border rounded p-3 bg-light" id="redirectRuleBox">
+                    <div class="form-check form-switch mb-2">
+                        <input class="form-check-input" type="checkbox" role="switch" id="chkAplicarRegla" onchange="onToggleAplicarRegla()">
+                        <label class="form-check-label fw-bold text-dark" for="chkAplicarRegla" style="cursor:pointer;">
+                            Aplicar este Courier a la regla del cliente para futuros pedidos
+                        </label>
+                    </div>
+                    <div class="small text-muted">
+                        Si lo activas, los próximos pedidos que suba este cliente apuntarán automáticamente a este courier. Sin activarlo, solo se redirigen los pedidos seleccionados hoy.
+                    </div>
+                    <div id="redirectRuleModeBox" class="mt-2 pt-2 border-top" style="display:none;">
+                        <label class="form-label small fw-semibold mb-1">¿En qué modo dejar la regla para futuros pedidos?</label>
+                        <select class="form-select form-select-sm" id="redirectRuleModoFuturo">
+                            <option value="auto">🟢 Automático (enviar directo al nuevo courier al entrar)</option>
+                            <option value="manual">🟡 Mantener En Pausa / Cola Manual (seguir revisando en cola)</option>
+                        </select>
+                    </div>
+                </div>
+            </div>
+            <div class="modal-footer">
+                <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cancelar</button>
+                <button type="button" class="btn btn-primary fw-semibold" id="btnConfirmRedirect" onclick="confirmRedirectCourier()">
+                    <i class="bi bi-send-check me-1"></i>Confirmar y Ejecutar Ahora
                 </button>
             </div>
         </div>
@@ -211,23 +329,28 @@ const BASE = '<?= RUTA_URL ?>';
 let currentOffset = 0;
 const PAGE_SIZE = 50;
 let allLogs = [];
+let redirectTargetLogIds = [];
 
 function loadLogs() {
     const params = new URLSearchParams();
     const numeroOrden = document.getElementById('filterNumeroOrden').value.trim();
+    const cliente = document.getElementById('filterCliente')?.value || '';
     const provider = document.getElementById('filterProvider').value;
+    const ubicacion = document.getElementById('filterUbicacion')?.value.trim() || '';
     const status = document.getElementById('filterStatus').value;
     const desde = document.getElementById('filterDesde').value;
     const hasta = document.getElementById('filterHasta').value;
     if (numeroOrden) params.set('numero_orden', numeroOrden);
+    if (cliente) params.set('id_cliente', cliente);
     if (provider) params.set('id_provider', provider);
+    if (ubicacion) params.set('ubicacion', ubicacion);
     if (status) params.set('status', status);
     if (desde) params.set('fecha_desde', desde);
     if (hasta) params.set('fecha_hasta', hasta);
     params.set('limit', PAGE_SIZE);
     params.set('offset', currentOffset);
 
-    document.getElementById('logsBody').innerHTML = '<tr><td colspan="9" class="text-center text-muted py-4"><i class="bi bi-arrow-repeat spin-icon me-2"></i>Cargando...</td></tr>';
+    document.getElementById('logsBody').innerHTML = '<tr><td colspan="11" class="text-center text-muted py-4"><i class="bi bi-arrow-repeat spin-icon me-2"></i>Cargando...</td></tr>';
 
     fetch(BASE + 'ajax/forwarding_logs.php?' + params.toString(), { credentials: 'same-origin' })
     .then(r => r.json())
@@ -237,7 +360,7 @@ function loadLogs() {
         renderLogs(data.data, data.total);
     })
     .catch(err => {
-        document.getElementById('logsBody').innerHTML = `<tr><td colspan="9" class="text-center text-danger py-4">Error: ${err.message}</td></tr>`;
+        document.getElementById('logsBody').innerHTML = `<tr><td colspan="11" class="text-center text-danger py-4">Error: ${err.message}</td></tr>`;
     });
 }
 
@@ -249,20 +372,35 @@ function renderLogs(logs, total) {
     updateBulkActionsVisible();
 
     if (!logs || logs.length === 0) {
-        body.innerHTML = '<tr><td colspan="9" class="text-center text-muted py-4"><i class="bi bi-inbox display-6 opacity-25 d-block mb-2"></i>No hay logs</td></tr>';
+        body.innerHTML = '<tr><td colspan="11" class="text-center text-muted py-4"><i class="bi bi-inbox display-6 opacity-25 d-block mb-2"></i>No hay registros que coincidan con el filtro</td></tr>';
         document.getElementById('logsPagInfo').textContent = '0 registros';
         return;
     }
 
-    body.innerHTML = logs.map((l, i) => `
+    body.innerHTML = logs.map((l, i) => {
+        const ubicParts = [l.departamento_nombre, l.municipio_nombre].filter(Boolean);
+        const ubicText = ubicParts.length > 0 ? escHtml(ubicParts.join(' / ')) : '<span class="text-muted">-</span>';
+        const extraGeo = l.code_city ? `<span class="badge bg-warning text-dark ms-1" title="Code City HL">CC: ${escHtml(l.code_city)}</span>`
+                       : (l.codigo_postal ? `<span class="badge bg-light text-secondary border ms-1">CP: ${escHtml(l.codigo_postal)}</span>` : '');
+        const canAct = (l.status === 'paused' || l.status === 'failed' || l.status === 'pending' || l.status === 'cancelled');
+        const canDispatch = (l.status === 'paused' || l.status === 'failed' || l.status === 'pending');
+
+        return `
         <tr>
             <td class="text-center">
-                ${(l.status === 'failed' || l.status === 'pending' || l.status === 'cancelled') ? `
-                <input type="checkbox" class="form-check-input log-checkbox" value="${l.id}" onchange="updateBulkActionsVisible()">` : ''}
+                ${canAct ? `<input type="checkbox" class="form-check-input log-checkbox" value="${l.id}" onchange="updateBulkActionsVisible()">` : ''}
             </td>
             <td><small>${formatDate(l.created_at)}</small></td>
             <td><span class="badge bg-light text-dark border">#${escHtml(l.numero_orden || '-')}</span></td>
-            <td>${escHtml(l.provider_nombre || '-')}</td>
+            <td>
+                <div class="fw-semibold text-primary small">${escHtml(l.cliente_nombre || '-')}</div>
+                <div class="text-muted" style="font-size:0.75rem;">${escHtml(l.destinatario || '')}</div>
+            </td>
+            <td>
+                <div class="small">${ubicText}</div>
+                <div>${extraGeo}</div>
+            </td>
+            <td><span class="badge bg-info text-dark">${escHtml(l.provider_nombre || '-')}</span></td>
             <td><span class="log-status ${l.status}">${getStatusLabel(l.status)}</span></td>
             <td><code>${l.http_status || '-'}</code></td>
             <td><small>${escHtml(l.external_order_id || '-')}</small></td>
@@ -272,13 +410,17 @@ function renderLogs(logs, total) {
                     <button class="btn btn-sm btn-outline-primary btn-retry" onclick="showDetail(${i})" title="Ver detalle">
                         <i class="bi bi-eye"></i>
                     </button>
-                    ${(l.status === 'failed' || l.status === 'pending') ? `
-                    <button class="btn btn-sm btn-outline-warning btn-retry" id="btn-retry-${l.id}"
-                            onclick="retryLog(${l.id}, this)" title="Reintentar">
-                        <i class="bi bi-arrow-clockwise"></i>
+                    ${canDispatch ? `
+                    <button class="btn btn-sm btn-outline-success btn-retry" id="btn-retry-${l.id}"
+                            onclick="retryLog(${l.id}, this)" title="Despachar ahora a ${escHtml(l.provider_nombre || 'este courier')}">
+                        <i class="bi bi-send-check"></i>
+                    </button>
+                    <button class="btn btn-sm btn-outline-primary btn-retry"
+                            onclick="openRedirectModalSingle(${l.id})" title="Cambiar Courier / Redirigir en caliente">
+                        <i class="bi bi-arrow-left-right"></i>
                     </button>
                     <button class="btn btn-sm btn-outline-danger btn-retry" id="btn-cancel-${l.id}"
-                            onclick="cancelLog(${l.id}, this)" title="Cancelar e ignorar reintentos">
+                            onclick="cancelLog(${l.id}, this)" title="Cancelar e ignorar envío">
                         <i class="bi bi-x-circle"></i>
                     </button>` : ''}
                     ${(l.status === 'cancelled' || l.status === 'failed') ? `
@@ -290,15 +432,19 @@ function renderLogs(logs, total) {
                     </a>
                 </div>
             </td>
-        </tr>
-    `).join('');
+        </tr>`;
+    }).join('');
 
     document.getElementById('logsPagInfo').textContent = `Mostrando ${currentOffset + 1}-${currentOffset + logs.length} de ${total}`;
     document.getElementById('btnPrev').disabled = currentOffset === 0;
     document.getElementById('btnNext').disabled = currentOffset + logs.length >= total;
 }
 
-
+function filterOnlyPaused() {
+    document.getElementById('filterStatus').value = 'paused';
+    currentOffset = 0;
+    loadLogs();
+}
 
 function changePage(dir) {
     currentOffset = Math.max(0, currentOffset + (dir * PAGE_SIZE));
@@ -307,7 +453,9 @@ function changePage(dir) {
 
 function clearFilters() {
     document.getElementById('filterNumeroOrden').value = '';
+    if (document.getElementById('filterCliente')) document.getElementById('filterCliente').value = '';
     document.getElementById('filterProvider').value = '';
+    if (document.getElementById('filterUbicacion')) document.getElementById('filterUbicacion').value = '';
     document.getElementById('filterStatus').value = '';
     document.getElementById('filterDesde').value = '';
     document.getElementById('filterHasta').value = '';
@@ -322,6 +470,7 @@ function prettyJson(s) { if (!s) return '-'; try { return JSON.stringify(JSON.pa
 
 function getStatusLabel(status) {
     const map = {
+        'paused': 'En Pausa / Cola',
         'success': 'Exitoso',
         'failed': 'Fallido',
         'pending': 'Pendiente',
@@ -769,7 +918,7 @@ function deleteFailedLogs() {
     });
 }
 
-// ── Reintento manual ─────────────────────────────────────────────────────
+// ── Reintento manual y Redirección de Courier en Caliente ────────────────
 let currentModalLogId = null;
 
 function showDetail(idx) {
@@ -790,9 +939,11 @@ function showDetail(idx) {
     const btnGo = document.getElementById('btnModalGoPedido');
     btnGo.href = BASE + 'pedidos/editar/' + l.id_pedido;
 
-    // Mostrar/ocultar botón de reintento según estado
+    const canDispatch = (l.status === 'paused' || l.status === 'failed' || l.status === 'pending');
     const btnRetry = document.getElementById('btnModalRetry');
-    btnRetry.style.display = (l.status === 'failed' || l.status === 'pending') ? 'inline-flex' : 'none';
+    btnRetry.style.display = canDispatch ? 'inline-flex' : 'none';
+    const btnRedirect = document.getElementById('btnModalRedirect');
+    if (btnRedirect) btnRedirect.style.display = canDispatch ? 'inline-flex' : 'none';
 
     new bootstrap.Modal(document.getElementById('modalDetail')).show();
 }
@@ -800,6 +951,139 @@ function showDetail(idx) {
 function retryFromModal() {
     if (!currentModalLogId) return;
     retryLog(currentModalLogId, document.getElementById('btnModalRetry'), true);
+}
+
+function redirectFromModal() {
+    if (!currentModalLogId) return;
+    bootstrap.Modal.getInstance(document.getElementById('modalDetail'))?.hide();
+    openRedirectModal([parseInt(currentModalLogId)]);
+}
+
+function openRedirectModalSingle(logId) {
+    openRedirectModal([parseInt(logId)]);
+}
+
+function openRedirectModalBulk() {
+    const checkedBoxes = document.querySelectorAll('.log-checkbox:checked');
+    const ids = Array.from(checkedBoxes).map(chk => parseInt(chk.value));
+    if (ids.length === 0) {
+        Swal.fire({ icon: 'warning', title: 'Atención', text: 'Selecciona al menos un pedido de la cola.' });
+        return;
+    }
+    openRedirectModal(ids);
+}
+
+function openRedirectModal(ids) {
+    redirectTargetLogIds = ids;
+    document.getElementById('redirectSelectedBadge').textContent = ids.length;
+    document.getElementById('redirectTargetProvider').value = '';
+    document.getElementById('chkAplicarRegla').checked = false;
+    document.getElementById('redirectRuleModeBox').style.display = 'none';
+    document.getElementById('hlCodeCityBox').style.display = 'none';
+
+    // Mostrar preview de órdenes seleccionadas
+    const selectedLogs = allLogs.filter(l => ids.includes(parseInt(l.id)));
+    const ordNums = selectedLogs.map(l => '#' + (l.numero_orden || l.id_pedido));
+    document.getElementById('redirectOrdersPreview').textContent = ordNums.length > 0
+        ? 'Órdenes: ' + ordNums.slice(0, 25).join(', ') + (ordNums.length > 25 ? ` ... (+${ordNums.length - 25} más)` : '')
+        : '';
+
+    new bootstrap.Modal(document.getElementById('modalRedirectCourier')).show();
+}
+
+function onRedirectProviderChange() {
+    const sel = document.getElementById('redirectTargetProvider');
+    const opt = sel.options[sel.selectedIndex];
+    const slug = opt ? (opt.getAttribute('data-slug') || '') : '';
+
+    // Verificar si se eligió HL Express y si alguno de los pedidos seleccionados no tiene code_city
+    const hlBox = document.getElementById('hlCodeCityBox');
+    if (slug === 'hlexpress') {
+        const selectedLogs = allLogs.filter(l => redirectTargetLogIds.includes(parseInt(l.id)));
+        const sinCodeCity = selectedLogs.filter(l => !l.code_city || String(l.code_city).trim() === '' || String(l.code_city).trim() === '0');
+        if (sinCodeCity.length > 0) {
+            hlBox.style.display = 'block';
+            document.getElementById('hlCodeCityHelp').innerHTML =
+                `<strong>${sinCodeCity.length}</strong> de los ${selectedLogs.length} pedido(s) seleccionados no tienen <code>code_city</code>. Se les asignará este código antes de enviar a HL Express.`;
+        } else {
+            hlBox.style.display = 'none';
+        }
+    } else {
+        hlBox.style.display = 'none';
+    }
+}
+
+function onToggleAplicarRegla() {
+    const chk = document.getElementById('chkAplicarRegla');
+    const sel = document.getElementById('redirectTargetProvider');
+    const isInternal = sel.value === '0';
+    document.getElementById('redirectRuleModeBox').style.display = (chk.checked && !isInternal) ? 'block' : 'none';
+}
+
+function confirmRedirectCourier() {
+    const targetProv = document.getElementById('redirectTargetProvider').value;
+    if (targetProv === '') {
+        Swal.fire({ icon: 'warning', title: 'Selecciona un Courier', text: 'Elige a qué courier deseas redirigir los pedidos seleccionados.' });
+        return;
+    }
+
+    const defaultCodeCity = document.getElementById('hlCodeCityBox').style.display !== 'none'
+        ? document.getElementById('redirectDefaultCodeCity').value.trim()
+        : '';
+    const aplicarRegla = document.getElementById('chkAplicarRegla').checked;
+    const modoReglaFuturo = document.getElementById('redirectRuleModoFuturo').value;
+
+    const btn = document.getElementById('btnConfirmRedirect');
+    const origHtml = btn.innerHTML;
+    btn.disabled = true;
+    btn.innerHTML = '<span class="spinner-border spinner-border-sm me-1"></span> Procesando...';
+
+    fetch(BASE + 'ajax/forwarding_logs.php', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+            action: 'redirect_or_dispatch',
+            ids: redirectTargetLogIds,
+            target_provider_id: parseInt(targetProv),
+            default_code_city: defaultCodeCity,
+            aplicar_a_regla: aplicarRegla,
+            modo_regla_futuro: modoReglaFuturo
+        })
+    })
+    .then(r => r.json())
+    .then(data => {
+        btn.disabled = false;
+        btn.innerHTML = origHtml;
+        bootstrap.Modal.getInstance(document.getElementById('modalRedirectCourier'))?.hide();
+
+        if (data.success) {
+            let extraErr = '';
+            if (data.errors && data.errors.length > 0) {
+                extraErr = `<div class="mt-2 text-start small text-danger"><strong>Detalles:</strong><ul>${data.errors.map(e => `<li>${escHtml(e)}</li>`).join('')}</ul></div>`;
+            }
+            Swal.fire({
+                icon: (data.failed && data.failed > 0) ? 'warning' : 'success',
+                title: 'Operación completada',
+                html: `<p>${escHtml(data.message || '')}</p>${extraErr}`
+            }).then(() => {
+                document.getElementById('chkSelectAll').checked = false;
+                updateBulkActionsVisible();
+                loadLogs();
+            });
+        } else {
+            Swal.fire({
+                icon: 'error',
+                title: 'Error al redirigir',
+                text: data.message || 'No se pudo completar la operación.'
+            }).then(() => loadLogs());
+        }
+    })
+    .catch(err => {
+        btn.disabled = false;
+        btn.innerHTML = origHtml;
+        Swal.fire({ icon: 'error', title: 'Error de red', text: err.message });
+    });
 }
 
 function retryLog(logId, btn, fromModal = false) {
@@ -821,19 +1105,19 @@ function retryLog(logId, btn, fromModal = false) {
         if (data.success) {
             Swal.fire({
                 icon: 'success',
-                title: '¡Reenvío exitoso!',
+                title: '¡Despacho exitoso!',
                 text: data.message,
                 timer: 2500,
                 showConfirmButton: false
             }).then(() => {
                 if (fromModal) bootstrap.Modal.getInstance(document.getElementById('modalDetail'))?.hide();
-                loadLogs(); // recargar tabla
+                loadLogs();
             });
         } else {
             Swal.fire({
                 icon: 'error',
-                title: 'Reenvío fallido',
-                html: `<p>${data.message}</p><small class="text-muted">Se registró un nuevo intento en el log.</small>`
+                title: 'Envío fallido',
+                html: `<p>${escHtml(data.message || 'Error al despachar')}</p>`
             }).then(() => loadLogs());
         }
     })

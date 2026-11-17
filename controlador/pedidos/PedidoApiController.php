@@ -152,8 +152,8 @@ class PedidoApiController
             ]
         ];
 
-        // Incluir resultado de forwarding si aplica
-        if ($forwardingResult !== null) {
+        // Incluir resultado de forwarding solo para Administradores (Marca Blanca para clientes)
+        if ($forwardingResult !== null && $authUserRole === ROL_NOMBRE_ADMIN) {
             $response['forwarding'] = $forwardingResult;
         }
 
@@ -280,7 +280,7 @@ class PedidoApiController
                         require_once __DIR__ . '/../../services/ForwardingService.php';
                         $fwdClienteId = (int)($modelPayload['id_cliente'] ?? 0);
                         $fwdResult = ForwardingService::evaluarYReenviar($nuevoId, $fwdClienteId);
-                        if ($fwdResult) {
+                        if ($fwdResult && $authUserRole === ROL_NOMBRE_ADMIN) {
                             $itemResult['forwarding'] = $fwdResult;
                         }
                     } catch (Exception $fwdEx) {

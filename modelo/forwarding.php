@@ -290,24 +290,39 @@ class ForwardingModel
      * @param int $idCliente
      * @param int $idProvider
      * @param string|null $configOverride JSON
+     * @param string $modoEnvio 'auto' | 'manual'
      * @return int|false
      */
-    public static function crearRegla($idCliente, $idProvider, $configOverride = null)
+    public static function crearRegla($idCliente, $idProvider, $configOverride = null, $modoEnvio = 'auto')
     {
         try {
             $db = (new Conexion())->conectar();
             if (is_array($configOverride)) {
                 $configOverride = json_encode($configOverride, JSON_UNESCAPED_UNICODE);
             }
-            $stmt = $db->prepare("
-                INSERT INTO forwarding_rules (id_cliente, id_provider, activo, config_override)
-                VALUES (:id_cliente, :id_provider, 1, :config_override)
-            ");
-            $stmt->execute([
-                ':id_cliente'      => $idCliente,
-                ':id_provider'     => $idProvider,
-                ':config_override' => $configOverride,
-            ]);
+            $modoEnvio = in_array($modoEnvio, ['auto', 'manual'], true) ? $modoEnvio : 'auto';
+            try {
+                $stmt = $db->prepare("
+                    INSERT INTO forwarding_rules (id_cliente, id_provider, activo, modo_envio, config_override)
+                    VALUES (:id_cliente, :id_provider, 1, :modo_envio, :config_override)
+                ");
+                $stmt->execute([
+                    ':id_cliente'      => $idCliente,
+                    ':id_provider'     => $idProvider,
+                    ':modo_envio'      => $modoEnvio,
+                    ':config_override' => $configOverride,
+                ]);
+            } catch (PDOException $pdoEx) {
+                $stmt = $db->prepare("
+                    INSERT INTO forwarding_rules (id_cliente, id_provider, activo, config_override)
+                    VALUES (:id_cliente, :id_provider, 1, :config_override)
+                ");
+                $stmt->execute([
+                    ':id_cliente'      => $idCliente,
+                    ':id_provider'     => $idProvider,
+                    ':config_override' => $configOverride,
+                ]);
+            }
             return (int) $db->lastInsertId();
         } catch (Exception $e) {
             error_log("ForwardingModel::crearRegla error: " . $e->getMessage());
@@ -335,6 +350,26 @@ class ForwardingModel
     }
 
     /**
+     * Cambiar el modo de envío ('auto' | 'manual') de una regla.
+     * @param int $id
+     * @param string $modoEnvio
+     * @return bool
+     */
+    public static function cambiarModoRegla($id, $modoEnvio)
+    {
+        try {
+            $modo = in_array($modoEnvio, ['auto', 'manual'], true) ? $modoEnvio : 'auto';
+            $db = (new Conexion())->conectar();
+            $stmt = $db->prepare("UPDATE forwarding_rules SET modo_envio = :modo WHERE id = :id");
+            $stmt->execute([':id' => (int)$id, ':modo' => $modo]);
+            return true;
+        } catch (Exception $e) {
+            error_log("ForwardingModel::cambiarModoRegla error: " . $e->getMessage());
+            return false;
+        }
+    }
+
+    /**
      * Eliminar una regla.
      * @param int $id
      * @return bool
@@ -353,9 +388,9 @@ class ForwardingModel
     }
 
     /**
-     * Actualizar una regla (cliente y/o proveedor).
+     * Actualizar una regla (cliente, proveedor, modo_envio y/o config_override).
      * @param int $id
-     * @param array $data  Claves permitidas: id_cliente, id_provider, config_override
+     * @param array $data  Claves permitidas: id_cliente, id_provider, modo_envio, activo, config_override
      * @return bool
      */
     public static function actualizarRegla($id, array $data)
@@ -366,16 +401,24 @@ class ForwardingModel
             $params = [':id' => $id];
 
             if (isset($data['id_cliente'])) {
-                $sets[]             = 'id_cliente = :id_cliente';
+                $sets[]                = 'id_cliente = :id_cliente';
                 $params[':id_cliente'] = (int)$data['id_cliente'];
             }
             if (isset($data['id_provider'])) {
-                $sets[]               = 'id_provider = :id_provider';
+                $sets[]                 = 'id_provider = :id_provider';
                 $params[':id_provider'] = (int)$data['id_provider'];
             }
+            if (isset($data['modo_envio']) && in_array($data['modo_envio'], ['auto', 'manual'], true)) {
+                $sets[]                = 'modo_envio = :modo_envio';
+                $params[':modo_envio'] = $data['modo_envio'];
+            }
+            if (isset($data['activo'])) {
+                $sets[]            = 'activo = :activo';
+                $params[':activo'] = (int)$data['activo'];
+            }
             if (array_key_exists('config_override', $data)) {
-                $sets[]                  = 'config_override = :config_override';
-                $valOverride             = $data['config_override'];
+                $sets[]                    = 'config_override = :config_override';
+                $valOverride               = $data['config_override'];
                 $params[':config_override'] = is_array($valOverride) ? json_encode($valOverride, JSON_UNESCAPED_UNICODE) : $valOverride;
             }
 
@@ -478,8 +521,8 @@ class ForwardingModel
     }
 
     /**
-     * Marcar otros logs previos en estado failed/pending como resueltos/cancelados
-     * cuando un reintento tiene éxito, evitando reintentos redundantes.
+     * Marcar otros logs previos en estado failed/pending/paused como resueltos/cancelados
+     * cuando un envío tiene éxito, evitando reintentos o despachos redundantes.
      * @param int $idPedido
      * @param int $idRule
      * @param int $logExitosoId
@@ -492,21 +535,68 @@ class ForwardingModel
             $stmt = $db->prepare("
                 UPDATE forwarding_log
                 SET status = 'cancelled',
-                    error_message = CONCAT('Superado por reintento exitoso (Log #', :exitoso, ')')
+                    error_message = CONCAT('Superado por envío exitoso (Log #', :exitoso, ')')
                 WHERE id_pedido = :id_pedido
-                  AND id_rule   = :id_rule
-                  AND status IN ('failed', 'pending')
+                  AND status IN ('failed', 'pending', 'paused')
                   AND id != :exitoso_id
             ");
             $stmt->execute([
                 ':exitoso'    => $logExitosoId,
                 ':id_pedido'  => $idPedido,
-                ':id_rule'    => $idRule,
                 ':exitoso_id' => $logExitosoId,
             ]);
             return true;
         } catch (Exception $e) {
             error_log("ForwardingModel::marcarLogsPreviosResueltos error: " . $e->getMessage());
+            return false;
+        }
+    }
+
+    /**
+     * Registrar o mantener un pedido en estado 'paused' (En Pausa / Cola de Pre-Despacho)
+     * sin duplicar filas si ya existe un registro 'paused' para el mismo pedido y proveedor.
+     *
+     * @param int $idPedido
+     * @param int $idProvider
+     * @param int $idRule
+     * @param string $motivo
+     * @return int|false ID del log en forwarding_log
+     */
+    public static function registrarOActualizarPausa(int $idPedido, int $idProvider, int $idRule, string $motivo)
+    {
+        try {
+            $db = (new Conexion())->conectar();
+            $stmtChk = $db->prepare("
+                SELECT id FROM forwarding_log
+                WHERE id_pedido = :id_pedido
+                  AND status IN ('paused', 'pending')
+                ORDER BY id DESC
+                LIMIT 1
+            ");
+            $stmtChk->execute([':id_pedido' => $idPedido]);
+            $existingId = $stmtChk->fetchColumn();
+
+            if ($existingId) {
+                self::actualizarLog((int)$existingId, [
+                    'id_provider'   => $idProvider,
+                    'id_rule'       => $idRule,
+                    'status'        => 'paused',
+                    'error_message' => $motivo,
+                ]);
+                return (int)$existingId;
+            }
+
+            return self::registrarLog([
+                'id_pedido'       => $idPedido,
+                'id_provider'     => $idProvider,
+                'id_rule'         => $idRule,
+                'status'          => 'paused',
+                'request_payload' => json_encode(['estado_cola' => 'En espera de decisión manual / despacho', 'motivo' => $motivo], JSON_UNESCAPED_UNICODE),
+                'error_message'   => $motivo,
+                'attempts'        => 0,
+            ]);
+        } catch (Exception $e) {
+            error_log("ForwardingModel::registrarOActualizarPausa error: " . $e->getMessage());
             return false;
         }
     }
@@ -536,7 +626,7 @@ class ForwardingModel
             $stmt->execute([
                 ':id_pedido'         => $data['id_pedido'],
                 ':id_provider'       => $data['id_provider'],
-                ':id_rule'           => $data['id_rule'],
+                ':id_rule'           => $data['id_rule'] ?? 0,
                 ':request_payload'   => $data['request_payload'] ?? null,
                 ':response_payload'  => $data['response_payload'] ?? null,
                 ':http_status'       => $data['http_status'] ?? null,
@@ -565,7 +655,7 @@ class ForwardingModel
             $sets = [];
             $params = [':id' => $id];
 
-            $fields = ['request_payload', 'response_payload', 'http_status', 'status', 'error_message', 'external_order_id', 'attempts'];
+            $fields = ['id_provider', 'id_rule', 'request_payload', 'response_payload', 'http_status', 'status', 'error_message', 'external_order_id', 'attempts'];
             foreach ($fields as $f) {
                 if (array_key_exists($f, $data)) {
                     $sets[] = "$f = :$f";
@@ -585,8 +675,63 @@ class ForwardingModel
     }
 
     /**
+     * Construye cláusula WHERE y parámetros para obtenerLogs y contarLogs.
+     * Soporta múltiples números de orden separados por coma, espacio o salto de línea,
+     * además de filtros por cliente y ubicación.
+     */
+    private static function buildLogsFilterClause(array $filtros): array
+    {
+        $where = [];
+        $params = [];
+
+        if (!empty($filtros['numero_orden'])) {
+            $rawOrden = trim((string)$filtros['numero_orden']);
+            $parts = array_values(array_filter(array_map('trim', preg_split('/[\s,;]+/', $rawOrden)), fn($v) => $v !== ''));
+            if (count($parts) > 1) {
+                $inKeys = [];
+                foreach (array_slice($parts, 0, 500) as $idx => $ord) {
+                    $k = ":ord_{$idx}";
+                    $inKeys[] = $k;
+                    $params[$k] = $ord;
+                }
+                $where[] = "pe.numero_orden IN (" . implode(',', $inKeys) . ")";
+            } else {
+                $where[] = "pe.numero_orden LIKE :numero_orden";
+                $params[':numero_orden'] = '%' . $rawOrden . '%';
+            }
+        }
+        if (!empty($filtros['id_provider'])) {
+            $where[] = "fl.id_provider = :id_provider";
+            $params[':id_provider'] = (int)$filtros['id_provider'];
+        }
+        if (!empty($filtros['id_cliente'])) {
+            $where[] = "pe.id_cliente = :id_cliente";
+            $params[':id_cliente'] = (int)$filtros['id_cliente'];
+        }
+        if (!empty($filtros['ubicacion'])) {
+            $where[] = "(dep.nombre LIKE :ubic OR mun.nombre LIKE :ubic OR pe.departmentName LIKE :ubic OR pe.municipalitiesName LIKE :ubic OR pe.code_city LIKE :ubic OR pe.codigo_postal LIKE :ubic)";
+            $params[':ubic'] = '%' . trim((string)$filtros['ubicacion']) . '%';
+        }
+        if (!empty($filtros['status'])) {
+            $where[] = "fl.status = :status";
+            $params[':status'] = $filtros['status'];
+        }
+        if (!empty($filtros['fecha_desde'])) {
+            $where[] = "fl.created_at >= :fecha_desde";
+            $params[':fecha_desde'] = $filtros['fecha_desde'] . ' 00:00:00';
+        }
+        if (!empty($filtros['fecha_hasta'])) {
+            $where[] = "fl.created_at <= :fecha_hasta";
+            $params[':fecha_hasta'] = $filtros['fecha_hasta'] . ' 23:59:59';
+        }
+
+        $whereClause = !empty($where) ? 'WHERE ' . implode(' AND ', $where) : '';
+        return [$whereClause, $params];
+    }
+
+    /**
      * Obtener logs con filtros y paginación.
-     * @param array $filtros  Claves opcionales: id_provider, status, fecha_desde, fecha_hasta
+     * @param array $filtros  Claves opcionales: numero_orden, id_provider, id_cliente, ubicacion, status, fecha_desde, fecha_hasta
      * @param int $limit
      * @param int $offset
      * @return array
@@ -595,41 +740,29 @@ class ForwardingModel
     {
         try {
             $db = (new Conexion())->conectar();
-            $where = [];
-            $params = [];
-
-            if (!empty($filtros['numero_orden'])) {
-                $where[] = "pe.numero_orden LIKE :numero_orden";
-                $params[':numero_orden'] = '%' . $filtros['numero_orden'] . '%';
-            }
-            if (!empty($filtros['id_provider'])) {
-                $where[] = "fl.id_provider = :id_provider";
-                $params[':id_provider'] = (int)$filtros['id_provider'];
-            }
-            if (!empty($filtros['status'])) {
-                $where[] = "fl.status = :status";
-                $params[':status'] = $filtros['status'];
-            }
-            if (!empty($filtros['fecha_desde'])) {
-                $where[] = "fl.created_at >= :fecha_desde";
-                $params[':fecha_desde'] = $filtros['fecha_desde'] . ' 00:00:00';
-            }
-            if (!empty($filtros['fecha_hasta'])) {
-                $where[] = "fl.created_at <= :fecha_hasta";
-                $params[':fecha_hasta'] = $filtros['fecha_hasta'] . ' 23:59:59';
-            }
-
-            $whereClause = !empty($where) ? 'WHERE ' . implode(' AND ', $where) : '';
+            [$whereClause, $params] = self::buildLogsFilterClause($filtros);
 
             $sql = "
                 SELECT fl.*, 
                        p.nombre AS provider_nombre,
-                       pe.numero_orden
+                       p.slug AS provider_slug,
+                       pe.numero_orden,
+                       pe.destinatario,
+                       pe.direccion,
+                       pe.id_cliente,
+                       pe.code_city,
+                       pe.codigo_postal,
+                       u_cli.nombre AS cliente_nombre,
+                       COALESCE(NULLIF(dep.nombre, ''), pe.departmentName, '') AS departamento_nombre,
+                       COALESCE(NULLIF(mun.nombre, ''), pe.municipalitiesName, '') AS municipio_nombre
                 FROM forwarding_log fl
                 LEFT JOIN forwarding_providers p ON p.id = fl.id_provider
                 LEFT JOIN pedidos pe ON pe.id = fl.id_pedido
+                LEFT JOIN usuarios u_cli ON u_cli.id = pe.id_cliente
+                LEFT JOIN departamentos dep ON dep.id = pe.id_departamento
+                LEFT JOIN municipios mun ON mun.id = pe.id_municipio
                 $whereClause
-                ORDER BY fl.created_at DESC
+                ORDER BY fl.created_at DESC, fl.id DESC
                 LIMIT $limit OFFSET $offset
             ";
             $stmt = $db->prepare($sql);
@@ -650,32 +783,15 @@ class ForwardingModel
     {
         try {
             $db = (new Conexion())->conectar();
-            $where = [];
-            $params = [];
-
-            if (!empty($filtros['numero_orden'])) {
-                $where[] = "pe.numero_orden LIKE :numero_orden";
-                $params[':numero_orden'] = '%' . $filtros['numero_orden'] . '%';
-            }
-            if (!empty($filtros['id_provider'])) {
-                $where[] = "id_provider = :id_provider";
-                $params[':id_provider'] = (int)$filtros['id_provider'];
-            }
-            if (!empty($filtros['status'])) {
-                $where[] = "status = :status";
-                $params[':status'] = $filtros['status'];
-            }
-            if (!empty($filtros['fecha_desde'])) {
-                $where[] = "created_at >= :fecha_desde";
-                $params[':fecha_desde'] = $filtros['fecha_desde'] . ' 00:00:00';
-            }
-            if (!empty($filtros['fecha_hasta'])) {
-                $where[] = "created_at <= :fecha_hasta";
-                $params[':fecha_hasta'] = $filtros['fecha_hasta'] . ' 23:59:59';
-            }
-
-            $whereClause = !empty($where) ? 'WHERE ' . implode(' AND ', $where) : '';
-            $sql = "SELECT COUNT(*) FROM forwarding_log fl LEFT JOIN pedidos pe ON pe.id = fl.id_pedido $whereClause";
+            [$whereClause, $params] = self::buildLogsFilterClause($filtros);
+            $sql = "
+                SELECT COUNT(*)
+                FROM forwarding_log fl
+                LEFT JOIN pedidos pe ON pe.id = fl.id_pedido
+                LEFT JOIN departamentos dep ON dep.id = pe.id_departamento
+                LEFT JOIN municipios mun ON mun.id = pe.id_municipio
+                $whereClause
+            ";
             $stmt = $db->prepare($sql);
             $stmt->execute($params);
             return (int) $stmt->fetchColumn();
@@ -714,12 +830,17 @@ class ForwardingModel
             $stmt = $db->query("SELECT COUNT(*) FROM forwarding_log WHERE DATE(created_at) = CURDATE() AND status = 'success'");
             $exitosHoy = (int)$stmt->fetchColumn();
 
+            // Retenidos en cola (paused)
+            $stmt = $db->query("SELECT COUNT(*) FROM forwarding_log WHERE status = 'paused'");
+            $enCola = (int)$stmt->fetchColumn();
+
             return [
                 'proveedores_activos' => $proveedoresActivos,
                 'reglas_activas'      => $reglasActivas,
                 'envios_hoy'          => $enviosHoy,
                 'fallos_hoy'          => $fallosHoy,
                 'exitos_hoy'          => $exitosHoy,
+                'en_cola'             => $enCola,
             ];
         } catch (Exception $e) {
             error_log("ForwardingModel::obtenerEstadisticas error: " . $e->getMessage());
@@ -729,6 +850,7 @@ class ForwardingModel
                 'envios_hoy'          => 0,
                 'fallos_hoy'          => 0,
                 'exitos_hoy'          => 0,
+                'en_cola'             => 0,
             ];
         }
     }

@@ -168,7 +168,7 @@ endif;
                                         <div class="col-md-6 mb-3">
                                             <label for="default_departamento" class="form-label">
                                                 Departamento por defecto
-                                                <?php if ($esC807Modal): ?>
+                                                <?php if ($esC807Modal && isSuperAdmin()): ?>
                                                     <span class="badge bg-primary ms-1" style="font-size:0.75rem;">C807 / El Salvador</span>
                                                 <?php endif; ?>
                                             </label>
@@ -184,7 +184,7 @@ endif;
                                         <div class="col-md-6 mb-3">
                                             <label for="default_municipio" class="form-label">
                                                 Municipio por defecto
-                                                <?php if ($esC807Modal): ?>
+                                                <?php if ($esC807Modal && isSuperAdmin()): ?>
                                                     <span class="badge bg-primary ms-1" style="font-size:0.75rem;">C807 / El Salvador</span>
                                                 <?php endif; ?>
                                             </label>

@@ -36,9 +36,11 @@ class ForwardingService
      *
      * @param int $idPedido ID del pedido recién creado
      * @param int $idCliente ID del cliente dueño del pedido
+     * @param bool $fromQueue Indica si viene de la cola en segundo plano
+     * @param bool $forceDispatch Si true, ignora modo_envio='manual' y despacha inmediatamente
      * @return array|null Resultados del forwarding o null si no aplica
      */
-    public static function evaluarYReenviar($idPedido, $idCliente, $fromQueue = false)
+    public static function evaluarYReenviar($idPedido, $idCliente, $fromQueue = false, $forceDispatch = false)
     {
         if (!$idCliente || $idCliente <= 0) return null;
 
@@ -65,19 +67,6 @@ class ForwardingService
         $resultados = [];
 
         foreach ($reglas as $regla) {
-            // Skip limpio: HL Express requiere code_city para crear el envío.
-            // Si todavía no está asignado, se difiere sin registrar error en el log.
-            if (($regla['slug'] ?? '') === 'hlexpress' && empty($pedido['code_city'])) {
-                error_log("ForwardingService: pedido {$idPedido} diferido para hlexpress (sin code_city).");
-                $resultados[] = [
-                    'provider' => 'hlexpress',
-                    'success'  => false,
-                    'skipped'  => true,
-                    'message'  => 'Forwarding diferido: se enviará cuando el proveedor asigne el código de ciudad (code_city).',
-                ];
-                continue;
-            }
-
             // Evitar doble envío: si ya existe un log exitoso para este pedido+regla, omitir.
             if (ForwardingModel::yaFueEnviadoExitosamente((int)$idPedido, (int)$regla['id'])) {
                 error_log("ForwardingService: pedido {$idPedido} ya fue enviado exitosamente a {$regla['slug']} (regla {$regla['id']}). Omitido.");
@@ -86,6 +75,48 @@ class ForwardingService
                     'success'  => true,
                     'skipped'  => true,
                     'message'  => 'Forwarding omitido: el pedido ya fue enviado exitosamente anteriormente.',
+                ];
+                continue;
+            }
+
+            // Si la regla está en modo 'manual' (Retener en Cola) y no es un despacho manual forzado:
+            if (!$forceDispatch && ($regla['modo_envio'] ?? 'auto') === 'manual') {
+                $motivoPausa = 'Retenido en cola (Regla en Modo Manual) — Listo para despachar o cambiar de courier.';
+                $logPausaId = ForwardingModel::registrarOActualizarPausa(
+                    (int)$idPedido,
+                    (int)$regla['id_provider'],
+                    (int)$regla['id'],
+                    $motivoPausa
+                );
+                $resultados[] = [
+                    'provider' => $regla['slug'],
+                    'success'  => true,
+                    'paused'   => true,
+                    'skipped'  => true,
+                    'log_id'   => $logPausaId,
+                    'message'  => $motivoPausa,
+                ];
+                continue;
+            }
+
+            // Skip limpio: HL Express requiere code_city para crear el envío.
+            // Si todavía no está asignado, se registra en cola ('paused') para que sea visible y redirigible en caliente.
+            if (($regla['slug'] ?? '') === 'hlexpress' && empty($pedido['code_city'])) {
+                error_log("ForwardingService: pedido {$idPedido} diferido en cola para hlexpress (sin code_city).");
+                $motivoHL = 'En cola (HL Express sin code_city) — Asigna code_city o redirige a otro courier.';
+                $logPausaId = ForwardingModel::registrarOActualizarPausa(
+                    (int)$idPedido,
+                    (int)$regla['id_provider'],
+                    (int)$regla['id'],
+                    $motivoHL
+                );
+                $resultados[] = [
+                    'provider' => 'hlexpress',
+                    'success'  => false,
+                    'paused'   => true,
+                    'skipped'  => true,
+                    'log_id'   => $logPausaId,
+                    'message'  => 'Forwarding diferido: se enviará cuando el proveedor asigne el código de ciudad (code_city) o se redirija manualmente.',
                 ];
                 continue;
             }
@@ -101,7 +132,7 @@ class ForwardingService
      * Evaluar y reenviar un lote de pedidos recién importados masivamente (CSV/Excel).
      * Si el proveedor soporta despacho en lote (como C807), se agrupan en una única
      * solicitud con un solo código de recolección para todo el lote.
-     * Si el proveedor no soporta lote, se procesan según la política individual.
+     * Si la regla está en modo 'manual', todos los pedidos del lote se retienen en cola ('paused').
      *
      * @param array $todosPedidosCreados Array de pedidos creados [['id' => int, 'numero_orden' => string, 'id_cliente' => int, ...]]
      * @return array Resumen de resultados de forwarding por lote
@@ -132,6 +163,33 @@ class ForwardingService
 
             foreach ($reglas as $regla) {
                 $slug = $regla['slug'] ?? '';
+
+                // Si la regla está en modo 'manual', registrar todo el lote en cola ('paused') sin llamar a la API
+                if (($regla['modo_envio'] ?? 'auto') === 'manual') {
+                    $retenidos = 0;
+                    foreach ($pedidosCliente as $ped) {
+                        $idPed = (int)($ped['id'] ?? 0);
+                        if ($idPed > 0 && !ForwardingModel::yaFueEnviadoExitosamente($idPed, (int)$regla['id'])) {
+                            ForwardingModel::registrarOActualizarPausa(
+                                $idPed,
+                                (int)$regla['id_provider'],
+                                (int)$regla['id'],
+                                'Retenido en cola (Regla en Modo Manual) — Listo para despachar o cambiar de courier.'
+                            );
+                            $retenidos++;
+                        }
+                    }
+                    $resumenLote[] = [
+                        'provider' => $slug,
+                        'mode'     => 'manual_paused',
+                        'success'  => true,
+                        'paused'   => true,
+                        'count'    => $retenidos,
+                        'message'  => "{$retenidos} pedidos retenidos en cola de Forwarding (Modo Manual).",
+                    ];
+                    continue;
+                }
+
                 $provider = self::crearProvider($regla);
 
                 // Si el proveedor tiene soporte para despacho en lote (ej. C807Provider)
@@ -199,8 +257,13 @@ class ForwardingService
 
         // 2. Cargar información completa de cada pedido para forwarding
         $pedidosCompletos = [];
+        $preLogIdsPorPedido = [];
         foreach ($pedidosPendientes as $pb) {
-            $pComp = ForwardingModel::obtenerPedidoParaForwarding((int)$pb['id']);
+            $idP = (int)$pb['id'];
+            if (!empty($pb['_log_id'])) {
+                $preLogIdsPorPedido[$idP] = (int)$pb['_log_id'];
+            }
+            $pComp = ForwardingModel::obtenerPedidoParaForwarding($idP);
             if ($pComp) {
                 $pedidosCompletos[] = $pComp;
             }
@@ -225,16 +288,38 @@ class ForwardingService
             $recolectas = [];
 
             foreach ($chunks as $chunk) {
-                // Registrar log inicial en estado 'pending' para cada pedido del chunk
+                // Registrar o reutilizar log en estado 'pending' para cada pedido del chunk
                 $logIdsPorOrden = [];
                 foreach ($chunk as $p) {
-                    $logId = ForwardingModel::registrarLog([
-                        'id_pedido'       => (int)$p['id'],
-                        'id_provider'     => (int)$regla['id_provider'],
-                        'id_rule'         => (int)$regla['id'],
-                        'status'          => 'pending',
-                        'request_payload' => 'Preparando despacho en lote (' . $slug . ')...',
-                    ]);
+                    $idPedChunk = (int)$p['id'];
+                    $existingLogId = $preLogIdsPorPedido[$idPedChunk] ?? null;
+                    if (!$existingLogId) {
+                        try {
+                            $dbChk = (new Conexion())->conectar();
+                            $stChk = $dbChk->prepare("SELECT id FROM forwarding_log WHERE id_pedido = :pid AND status = 'paused' ORDER BY id DESC LIMIT 1");
+                            $stChk->execute([':pid' => $idPedChunk]);
+                            $existingLogId = (int)($stChk->fetchColumn() ?: 0) ?: null;
+                        } catch (Exception $ignored) {}
+                    }
+
+                    if ($existingLogId) {
+                        ForwardingModel::actualizarLog($existingLogId, [
+                            'id_provider'     => (int)$regla['id_provider'],
+                            'id_rule'         => (int)($regla['id'] ?? 0),
+                            'status'          => 'pending',
+                            'request_payload' => 'Preparando despacho en lote (' . $slug . ')...',
+                            'error_message'   => null,
+                        ]);
+                        $logId = $existingLogId;
+                    } else {
+                        $logId = ForwardingModel::registrarLog([
+                            'id_pedido'       => $idPedChunk,
+                            'id_provider'     => (int)$regla['id_provider'],
+                            'id_rule'         => (int)($regla['id'] ?? 0),
+                            'status'          => 'pending',
+                            'request_payload' => 'Preparando despacho en lote (' . $slug . ')...',
+                        ]);
+                    }
                     $logIdsPorOrden[(string)$p['numero_orden']] = $logId;
                 }
 
@@ -369,12 +454,35 @@ class ForwardingService
         $logData = [
             'id_pedido'   => $pedido['id'],
             'id_provider' => $regla['id_provider'],
-            'id_rule'     => $regla['id'],
+            'id_rule'     => $regla['id'] ?? 0,
             'status'      => 'pending',
         ];
 
         $logId = null;
         $currentAttempts = 1;
+
+        try {
+            $dbChk = (new Conexion())->conectar();
+            if ($logIdToUpdate) {
+                $stAtt = $dbChk->prepare("SELECT attempts, status FROM forwarding_log WHERE id = :id");
+                $stAtt->execute([':id' => $logIdToUpdate]);
+                $rowAtt = $stAtt->fetch(PDO::FETCH_ASSOC);
+                if ($rowAtt) {
+                    $prevAtt = (int)($rowAtt['attempts'] ?? 0);
+                    $currentAttempts = ($rowAtt['status'] === 'paused' && $prevAtt === 0) ? 1 : max(1, $prevAtt) + 1;
+                    $logId = (int)$logIdToUpdate;
+                }
+            } else {
+                // Si existe un log en estado 'paused' para este pedido, reutilizarlo en lugar de duplicar fila
+                $stPaused = $dbChk->prepare("SELECT id FROM forwarding_log WHERE id_pedido = :pid AND status = 'paused' ORDER BY id DESC LIMIT 1");
+                $stPaused->execute([':pid' => (int)$pedido['id']]);
+                $pausedId = (int)($stPaused->fetchColumn() ?: 0);
+                if ($pausedId > 0) {
+                    $logId = $pausedId;
+                    $currentAttempts = 1;
+                }
+            }
+        } catch (Exception $ignored) {}
 
         try {
             // Instanciar provider
@@ -394,21 +502,10 @@ class ForwardingService
                 ? $payload
                 : json_encode($payload, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
 
-            if ($logIdToUpdate) {
-                try {
-                    $db = (new Conexion())->conectar();
-                    $stAtt = $db->prepare("SELECT attempts FROM forwarding_log WHERE id = :id");
-                    $stAtt->execute([':id' => $logIdToUpdate]);
-                    $attVal = $stAtt->fetchColumn();
-                    if ($attVal !== false) {
-                        $currentAttempts = max(1, (int)$attVal) + 1;
-                        $logId = (int)$logIdToUpdate;
-                    }
-                } catch (Exception $ignored) {}
-            }
-
             if ($logId) {
                 ForwardingModel::actualizarLog($logId, [
+                    'id_provider'     => (int)$regla['id_provider'],
+                    'id_rule'         => (int)($regla['id'] ?? 0),
                     'request_payload' => $logData['request_payload'],
                     'status'          => 'pending',
                     'error_message'   => null,
@@ -542,6 +639,8 @@ class ForwardingService
 
             if (isset($logId) && $logId) {
                 $updateData = [
+                    'id_provider'      => (int)$regla['id_provider'],
+                    'id_rule'          => (int)($regla['id'] ?? 0),
                     'status'           => 'failed',
                     'error_message'    => substr($e->getMessage(), 0, 1000),
                     'http_status'      => $httpStatus,
@@ -787,6 +886,18 @@ class ForwardingService
             ];
         }
 
+        if (!$regla && $logIdToUpdate) {
+            try {
+                $db = (new Conexion())->conectar();
+                $stProv = $db->prepare("SELECT id_provider FROM forwarding_log WHERE id = :id LIMIT 1");
+                $stProv->execute([':id' => (int)$logIdToUpdate]);
+                $provIdFromLog = (int)($stProv->fetchColumn() ?: 0);
+                if ($provIdFromLog > 0) {
+                    $regla = self::construirContextoReglaProveedor(0, $provIdFromLog);
+                }
+            } catch (Exception $ignored) {}
+        }
+
         if (!$regla) {
             return [
                 'success' => false,
@@ -803,5 +914,286 @@ class ForwardingService
         }
 
         return self::ejecutarForwarding($pedido, $regla, $fromQueue, $logIdToUpdate);
+    }
+
+    /**
+     * Construye el arreglo de contexto de regla + proveedor para cualquier proveedor activo,
+     * incluso si el cliente aún no tenía una fila en forwarding_rules con ese proveedor.
+     *
+     * @param int $idCliente
+     * @param int $idProvider
+     * @return array|null
+     */
+    public static function construirContextoReglaProveedor(int $idCliente, int $idProvider): ?array
+    {
+        try {
+            $db = (new Conexion())->conectar();
+            $prov = ForwardingModel::obtenerProveedorPorId($idProvider);
+            if (!$prov || empty($prov['activo'])) {
+                return null;
+            }
+
+            $ruleRow = null;
+            if ($idCliente > 0) {
+                $stRule = $db->prepare("
+                    SELECT * FROM forwarding_rules
+                    WHERE id_cliente = :id_cliente AND id_provider = :id_provider
+                    LIMIT 1
+                ");
+                $stRule->execute([
+                    ':id_cliente'  => $idCliente,
+                    ':id_provider' => $idProvider,
+                ]);
+                $ruleRow = $stRule->fetch(PDO::FETCH_ASSOC) ?: null;
+            }
+
+            return [
+                'id'              => $ruleRow ? (int)$ruleRow['id'] : 0,
+                'id_cliente'      => $idCliente,
+                'id_provider'     => (int)$prov['id'],
+                'activo'          => $ruleRow ? (int)$ruleRow['activo'] : 1,
+                'modo_envio'      => $ruleRow['modo_envio'] ?? 'auto',
+                'config_override' => $ruleRow['config_override'] ?? null,
+                'provider_nombre' => $prov['nombre'],
+                'slug'            => $prov['slug'],
+                'base_url'        => $prov['base_url'],
+                'auth_endpoint'   => $prov['auth_endpoint'] ?? '/api/AccountApi',
+                'order_endpoint'  => $prov['order_endpoint'] ?? '/api/Orders/OrderAndOrderDetail',
+                'auth_method'     => $prov['auth_method'] ?? 'bearer_jwt',
+                'credentials'     => $prov['credentials'] ?? '{}',
+                'provider_config' => $prov['default_config'] ?? null,
+            ];
+        } catch (Exception $e) {
+            error_log("ForwardingService::construirContextoReglaProveedor error: " . $e->getMessage());
+            return null;
+        }
+    }
+
+    /**
+     * Despacha o redirige en caliente una lista de logs (en estado paused, failed, pending o cancelled).
+     *
+     * - Si $targetProviderId === null: despacha cada pedido al proveedor que ya tiene asignado en su log.
+     * - Si $targetProviderId > 0: cambia de courier en caliente al proveedor indicado y despacha.
+     *   (Si el proveedor soporta lote como C807, los agrupa en una sola recolección batch).
+     * - Si $targetProviderId === 0: desvía a flota interna (cancela el envío API externo y detiene cola).
+     *
+     * Opciones soportadas en $options:
+     *   - 'default_code_city' (string): code_city a aplicar en pedidos que no lo tengan (para HL Express)
+     *   - 'aplicar_a_regla'   (bool):   si true, actualiza/crea la regla de los clientes involucrados
+     *   - 'modo_regla_futuro' (string): 'auto' | 'manual' al actualizar la regla
+     *
+     * @param array $logIds
+     * @param int|null $targetProviderId
+     * @param array $options
+     * @return array Resumen de la operación
+     */
+    public static function despacharORedirigirLogs(array $logIds, ?int $targetProviderId = null, array $options = []): array
+    {
+        $logIds = array_values(array_unique(array_filter(array_map('intval', $logIds), fn($v) => $v > 0)));
+        if (empty($logIds)) {
+            return ['success' => false, 'message' => 'No se seleccionaron registros válidos.'];
+        }
+
+        try {
+            $db = (new Conexion())->conectar();
+            $placeholders = implode(',', array_fill(0, count($logIds), '?'));
+            $stmt = $db->prepare("
+                SELECT fl.id, fl.id_pedido, fl.id_provider, fl.id_rule, fl.status,
+                       pe.id_cliente, pe.numero_orden, pe.code_city
+                FROM forwarding_log fl
+                LEFT JOIN pedidos pe ON pe.id = fl.id_pedido
+                WHERE fl.id IN ($placeholders)
+                ORDER BY fl.id ASC
+            ");
+            $stmt->execute($logIds);
+            $rows = $stmt->fetchAll(PDO::FETCH_ASSOC);
+        } catch (Exception $e) {
+            return ['success' => false, 'message' => 'Error al consultar registros: ' . $e->getMessage()];
+        }
+
+        if (empty($rows)) {
+            return ['success' => false, 'message' => 'No se encontraron los registros seleccionados.'];
+        }
+
+        // Cancelar trabajos previos en logistics_queue para evitar colisiones
+        if (file_exists(__DIR__ . '/LogisticsQueueService.php')) {
+            require_once __DIR__ . '/LogisticsQueueService.php';
+            foreach ($rows as $r) {
+                LogisticsQueueService::cancelarTrabajosForwarding((int)$r['id_pedido']);
+            }
+        }
+
+        $clientesInvolucrados = [];
+        foreach ($rows as $r) {
+            $cid = (int)($r['id_cliente'] ?? 0);
+            if ($cid > 0) $clientesInvolucrados[$cid] = $cid;
+        }
+
+        // Caso 1: Desviar a Flota Interna (sin API externa, $targetProviderId === 0)
+        if ($targetProviderId === 0) {
+            foreach ($rows as $r) {
+                ForwardingModel::actualizarLog((int)$r['id'], [
+                    'status'        => 'cancelled',
+                    'error_message' => 'Desviado manualmente a flota interna (sin envío a API externa).',
+                ]);
+            }
+
+            $reglasActualizadas = 0;
+            if (!empty($options['aplicar_a_regla']) && !empty($clientesInvolucrados)) {
+                foreach ($clientesInvolucrados as $cid) {
+                    $stUpdR = $db->prepare("UPDATE forwarding_rules SET activo = 0 WHERE id_cliente = :cid");
+                    $stUpdR->execute([':cid' => $cid]);
+                    $reglasActualizadas += $stUpdR->rowCount();
+                }
+            }
+
+            $msg = count($rows) . ' pedido(s) desviados a flota interna (envío API cancelado).';
+            if ($reglasActualizadas > 0) {
+                $msg .= " Se desactivaron {$reglasActualizadas} regla(s) para futuros pedidos.";
+            }
+            return [
+                'success' => true,
+                'message' => $msg,
+            ];
+        }
+
+        // Si se proporcionó default_code_city, aplicarlo a los pedidos que tengan code_city vacío
+        $defaultCodeCity = trim((string)($options['default_code_city'] ?? ''));
+        if ($defaultCodeCity !== '') {
+            $stUpdCity = $db->prepare("
+                UPDATE pedidos
+                SET code_city = :code_city
+                WHERE id = :id AND (code_city IS NULL OR TRIM(code_city) = '' OR code_city = '0')
+            ");
+            foreach ($rows as &$rRef) {
+                if (empty(trim((string)($rRef['code_city'] ?? ''))) || $rRef['code_city'] === '0') {
+                    $stUpdCity->execute([
+                        ':code_city' => $defaultCodeCity,
+                        ':id'        => (int)$rRef['id_pedido'],
+                    ]);
+                    $rRef['code_city'] = $defaultCodeCity;
+                }
+            }
+            unset($rRef);
+        }
+
+        // Si se solicitó aplicar el cambio de courier a la regla del cliente para futuros pedidos
+        $reglaMsgExtra = '';
+        if (!empty($options['aplicar_a_regla']) && $targetProviderId !== null && $targetProviderId > 0 && !empty($clientesInvolucrados)) {
+            $modoFuturo = in_array($options['modo_regla_futuro'] ?? 'auto', ['auto', 'manual'], true)
+                ? $options['modo_regla_futuro']
+                : 'auto';
+
+            foreach ($clientesInvolucrados as $cid) {
+                // Buscar si ya tiene una regla para este cliente
+                $stExist = $db->prepare("SELECT id FROM forwarding_rules WHERE id_cliente = :cid ORDER BY activo DESC, id DESC LIMIT 1");
+                $stExist->execute([':cid' => $cid]);
+                $existRuleId = (int)($stExist->fetchColumn() ?: 0);
+
+                if ($existRuleId > 0) {
+                    // Desactivar otras posibles reglas del mismo cliente y actualizar la principal al nuevo proveedor
+                    $db->prepare("UPDATE forwarding_rules SET activo = 0 WHERE id_cliente = :cid AND id != :rid")
+                       ->execute([':cid' => $cid, ':rid' => $existRuleId]);
+                    ForwardingModel::actualizarRegla($existRuleId, [
+                        'id_provider' => $targetProviderId,
+                        'activo'      => 1,
+                        'modo_envio'  => $modoFuturo,
+                    ]);
+                } else {
+                    ForwardingModel::crearRegla($cid, $targetProviderId, null, $modoFuturo);
+                }
+            }
+            $modoLabel = $modoFuturo === 'manual' ? 'En Pausa / Cola Manual' : 'Automático';
+            $reglaMsgExtra = " Regla del cliente actualizada en caliente (Modo: {$modoLabel}).";
+        }
+
+        // Agrupar por id_provider destino para despachar (en lote si es C807, o individual para los demás)
+        $gruposPorProvider = [];
+        foreach ($rows as $r) {
+            $provId = ($targetProviderId !== null && $targetProviderId > 0)
+                ? $targetProviderId
+                : (int)$r['id_provider'];
+            $gruposPorProvider[$provId][] = $r;
+        }
+
+        $totalExitosos = 0;
+        $totalFallidos = 0;
+        $detallesError = [];
+        $recolectas    = [];
+
+        foreach ($gruposPorProvider as $provId => $itemsGrupo) {
+            $primerCliente = (int)($itemsGrupo[0]['id_cliente'] ?? 0);
+            $reglaCtx = self::construirContextoReglaProveedor($primerCliente, (int)$provId);
+            if (!$reglaCtx) {
+                $totalFallidos += count($itemsGrupo);
+                $detallesError[] = "Proveedor ID #{$provId} no encontrado o inactivo.";
+                continue;
+            }
+
+            $providerInstance = self::crearProvider($reglaCtx);
+
+            // Si el proveedor soporta lote (ej. C807Provider)
+            if (method_exists($providerInstance, 'createOrdersBatch')) {
+                $pedidosBatch = [];
+                foreach ($itemsGrupo as $it) {
+                    $pedidosBatch[] = [
+                        'id'           => (int)$it['id_pedido'],
+                        'numero_orden' => $it['numero_orden'],
+                        'id_cliente'   => (int)$it['id_cliente'],
+                        '_log_id'      => (int)$it['id'],
+                    ];
+                }
+                $resBatch = self::ejecutarForwardingLote($pedidosBatch, $reglaCtx, $providerInstance);
+                $totalExitosos += (int)($resBatch['successful'] ?? (!empty($resBatch['success']) ? count($pedidosBatch) : 0));
+                $totalFallidos += (int)($resBatch['failed'] ?? (empty($resBatch['success']) ? count($pedidosBatch) : 0));
+                if (!empty($resBatch['recolectas'])) {
+                    $recolectas = array_merge($recolectas, (array)$resBatch['recolectas']);
+                }
+                if (empty($resBatch['success']) && !empty($resBatch['message'])) {
+                    $detallesError[] = $resBatch['message'];
+                }
+            } else {
+                // Despacho individual (HL Express, LogisPro, ShipEdge, CAEX, Dynamic)
+                // Deduplicar por id_pedido dentro del grupo
+                $vistos = [];
+                foreach ($itemsGrupo as $it) {
+                    $idPed = (int)$it['id_pedido'];
+                    if (isset($vistos[$idPed])) continue;
+                    $vistos[$idPed] = true;
+
+                    $reglaItem = self::construirContextoReglaProveedor((int)($it['id_cliente'] ?? 0), (int)$provId) ?: $reglaCtx;
+                    $pedidoObj = ForwardingModel::obtenerPedidoParaForwarding($idPed);
+                    if (!$pedidoObj) {
+                        $totalFallidos++;
+                        $detallesError[] = "Pedido #{$idPed} no encontrado.";
+                        continue;
+                    }
+
+                    $resInd = self::ejecutarForwarding($pedidoObj, $reglaItem, false, (int)$it['id']);
+                    if (!empty($resInd['success'])) {
+                        $totalExitosos++;
+                    } else {
+                        $totalFallidos++;
+                        if (!empty($resInd['message'])) {
+                            $detallesError[] = "Orden #{$it['numero_orden']}: " . $resInd['message'];
+                        }
+                    }
+                }
+            }
+        }
+
+        $msgResumen = "Despacho finalizado: {$totalExitosos} exitoso(s), {$totalFallidos} fallido(s).";
+        if (!empty($recolectas)) {
+            $msgResumen .= " Recolección: " . implode(', ', array_unique($recolectas)) . ".";
+        }
+        $msgResumen .= $reglaMsgExtra;
+
+        return [
+            'success'    => $totalExitosos > 0 || $totalFallidos === 0,
+            'successful' => $totalExitosos,
+            'failed'     => $totalFallidos,
+            'errors'     => array_slice($detallesError, 0, 10),
+            'message'    => $msgResumen,
+        ];
     }
 }
