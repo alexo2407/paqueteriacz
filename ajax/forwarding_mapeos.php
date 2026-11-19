@@ -49,9 +49,8 @@ switch ($accion) {
         }
         $provInfo = ForwardingModel::obtenerProveedorPorId($idProvider);
         $campos   = ForwardingModel::obtenerApiFields($idProvider);
-        if (empty($campos) && ($provInfo['slug'] ?? '') === 'shipedge') {
-            ForwardingModel::sembrarPlantillaShipEdge($idProvider, false);
-            ForwardingModel::sembrarEstadosShipEdge();
+        if (empty($campos) && $provInfo) {
+            ForwardingModel::sembrarPlantillaPorSlug($idProvider, $provInfo['slug'] ?? '', false);
             $campos = ForwardingModel::obtenerApiFields($idProvider);
         }
         $respuesta = [
@@ -76,6 +75,63 @@ switch ($accion) {
             'message' => $ok1
                 ? 'Plantilla inicial de campos y homologación de estados de ShipEdge v41 aplicada correctamente.'
                 : 'No se pudo aplicar la plantilla de ShipEdge.',
+        ];
+        break;
+
+    // -------------------------------------------------------------------------
+    case 'cargar_plantilla_hlexpress':
+        $idProvider   = (int)($_POST['id_provider'] ?? 0);
+        $sobrescribir = !empty($_POST['sobrescribir']);
+        if (!$idProvider) {
+            $respuesta = ['success' => false, 'message' => 'id_provider requerido'];
+            break;
+        }
+        $provInfo = ForwardingModel::obtenerProveedorPorId($idProvider);
+        $ok1 = ForwardingModel::sembrarPlantillaHLExpress($idProvider, $sobrescribir);
+        $ok2 = ForwardingModel::sembrarEstadosHLExpress($provInfo['slug'] ?? 'hlexpress');
+        $respuesta = [
+            'success' => $ok1,
+            'message' => $ok1
+                ? 'Plantilla de campos y homologación de estados de HL Express precargada correctamente.'
+                : 'No se pudo aplicar la plantilla de HL Express.',
+        ];
+        break;
+
+    // -------------------------------------------------------------------------
+    case 'cargar_plantilla_proveedor':
+        $idProvider   = (int)($_POST['id_provider'] ?? 0);
+        $sobrescribir = !empty($_POST['sobrescribir']);
+        $tipoPlantilla = strtolower(trim($_POST['tipo_plantilla'] ?? ''));
+        if (!$idProvider) {
+            $respuesta = ['success' => false, 'message' => 'id_provider requerido'];
+            break;
+        }
+        $provInfo = ForwardingModel::obtenerProveedorPorId($idProvider);
+        $slugUsar = $tipoPlantilla ?: ($provInfo['slug'] ?? '');
+        $ok = ForwardingModel::sembrarPlantillaPorSlug($idProvider, $slugUsar, $sobrescribir);
+        $respuesta = [
+            'success' => $ok,
+            'message' => $ok
+                ? 'Mapeo precargado automáticamente para este proveedor.'
+                : 'No se encontró una plantilla o instancia previa para precargar.',
+        ];
+        break;
+
+    // -------------------------------------------------------------------------
+    case 'clonar_desde_proveedor':
+        $idProviderTarget = (int)($_POST['id_provider'] ?? 0);
+        $idProviderSource = (int)($_POST['id_provider_source'] ?? 0);
+        $sobrescribir     = !empty($_POST['sobrescribir']);
+        if (!$idProviderTarget || !$idProviderSource) {
+            $respuesta = ['success' => false, 'message' => 'Proveedor destino y proveedor origen son requeridos'];
+            break;
+        }
+        $ok = ForwardingModel::clonarMapeosDesdeProveedor($idProviderTarget, $idProviderSource, $sobrescribir);
+        $respuesta = [
+            'success' => $ok,
+            'message' => $ok
+                ? 'Mapeos clonados exitosamente desde la instancia seleccionada.'
+                : 'La instancia seleccionada no tiene campos configurados o ocurrió un error.',
         ];
         break;
 
@@ -224,6 +280,7 @@ switch ($accion) {
                 'comentario'         => 'Dejar con portero',
                 'codigo_postal'      => '010101',
                 'postalCode'         => '010101',
+                'code_city'          => '100075918',
                 'precio_total_local' => 250.00,
                 'municipalitiesName' => 'San Salvador',
                 'departmentName'     => 'San Salvador',

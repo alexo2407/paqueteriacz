@@ -136,9 +136,17 @@ class ForwardingModel
                 ]);
             }
             $nuevoId = (int) $db->lastInsertId();
-            if ($nuevoId > 0 && ($data['slug'] ?? '') === 'shipedge') {
-                self::sembrarPlantillaShipEdge($nuevoId, false);
-                self::sembrarEstadosShipEdge();
+            if ($nuevoId > 0) {
+                $slugCreado = strtolower(trim($data['slug'] ?? ''));
+                if ($slugCreado === 'shipedge') {
+                    self::sembrarPlantillaShipEdge($nuevoId, false);
+                    self::sembrarEstadosShipEdge();
+                } elseif ($slugCreado === 'hlexpress' || str_contains($slugCreado, 'hlexpress') || str_contains($slugCreado, 'hl')) {
+                    self::sembrarPlantillaHLExpress($nuevoId, false);
+                    self::sembrarEstadosHLExpress($slugCreado ?: 'hlexpress');
+                } elseif (!self::clonarMapeosDesdeSlug($nuevoId, $slugCreado, false)) {
+                    self::sembrarPlantillaPorSlug($nuevoId, $slugCreado, false);
+                }
             }
             return $nuevoId;
         } catch (Exception $e) {
@@ -1353,10 +1361,774 @@ class ForwardingModel
      */
     public static function sembrarPlantillaShipEdge($idProvider, $sobrescribir = false)
     {
+        return self::sembrarCamposDesdePlantilla($idProvider, self::getPlantillaInicialShipEdge(), $sobrescribir);
+    }
+
+    /**
+     * Retorna la definición de la plantilla inicial de campos y mapeos para HL Express (Panamá, Costa Rica, etc.).
+     * Incluye tanto el contrato oficial de shipments como la capacidad de clonación desde una instancia existente.
+     * @return array
+     */
+    public static function getPlantillaInicialHLExpress()
+    {
+        return [
+            [
+                'field_path'     => 'order_number',
+                'label'          => 'Número de Orden (order_number)',
+                'field_type'     => 'string',
+                'is_required'    => 1,
+                'default_value'  => null,
+                'sort_order'     => 10,
+                'internal_key'   => 'numero_orden',
+                'transform_rule' => 'preserve_string',
+            ],
+            [
+                'field_path'     => 'declared_value',
+                'label'          => 'Valor Declarado (declared_value)',
+                'field_type'     => 'float',
+                'is_required'    => 1,
+                'default_value'  => '0',
+                'sort_order'     => 20,
+                'internal_key'   => 'precio_total_local',
+                'transform_rule' => 'to_float',
+            ],
+            [
+                'field_path'     => 'is_cod',
+                'label'          => '¿Es Cobro Contra Entrega? (is_cod)',
+                'field_type'     => 'boolean',
+                'is_required'    => 1,
+                'default_value'  => 'true',
+                'sort_order'     => 30,
+                'internal_key'   => 'constante:true',
+                'transform_rule' => 'to_bool',
+            ],
+            [
+                'field_path'     => 'number_of_packages',
+                'label'          => 'Número de Paquetes / Bultos (number_of_packages)',
+                'field_type'     => 'int',
+                'is_required'    => 1,
+                'default_value'  => '1',
+                'sort_order'     => 40,
+                'internal_key'   => 'constante:1',
+                'transform_rule' => 'to_int',
+            ],
+            [
+                'field_path'     => 'shipment_payment_method_id',
+                'label'          => 'ID Método de Pago (34=Efectivo COD, 32=Pagado)',
+                'field_type'     => 'int',
+                'is_required'    => 1,
+                'default_value'  => '34',
+                'sort_order'     => 50,
+                'internal_key'   => 'constante:34',
+                'transform_rule' => 'to_int',
+            ],
+            [
+                'field_path'     => 'total',
+                'label'          => 'Monto Total (total)',
+                'field_type'     => 'float',
+                'is_required'    => 1,
+                'default_value'  => '0',
+                'sort_order'     => 60,
+                'internal_key'   => 'precio_total_local',
+                'transform_rule' => 'to_float',
+            ],
+            [
+                'field_path'     => 'total_cod',
+                'label'          => 'Monto Total Contra Entrega (total_cod)',
+                'field_type'     => 'float',
+                'is_required'    => 1,
+                'default_value'  => '0',
+                'sort_order'     => 70,
+                'internal_key'   => 'precio_total_local',
+                'transform_rule' => 'to_float',
+            ],
+            [
+                'field_path'     => 'shipment_destination.full_name',
+                'label'          => 'Nombre Completo del Destinatario (full_name)',
+                'field_type'     => 'string',
+                'is_required'    => 1,
+                'default_value'  => null,
+                'sort_order'     => 80,
+                'internal_key'   => 'destinatario',
+                'transform_rule' => null,
+            ],
+            [
+                'field_path'     => 'shipment_destination.phone_number',
+                'label'          => 'Teléfono del Destinatario (phone_number)',
+                'field_type'     => 'string',
+                'is_required'    => 1,
+                'default_value'  => null,
+                'sort_order'     => 90,
+                'internal_key'   => 'telefono',
+                'transform_rule' => null,
+            ],
+            [
+                'field_path'     => 'shipment_destination.address',
+                'label'          => 'Dirección de Entrega (address)',
+                'field_type'     => 'string',
+                'is_required'    => 1,
+                'default_value'  => null,
+                'sort_order'     => 100,
+                'internal_key'   => 'direccion',
+                'transform_rule' => null,
+            ],
+            [
+                'field_path'     => 'shipment_destination.address_line',
+                'label'          => 'Referencia / Comentario de Dirección (address_line)',
+                'field_type'     => 'string',
+                'is_required'    => 0,
+                'default_value'  => '',
+                'sort_order'     => 110,
+                'internal_key'   => 'comentario',
+                'transform_rule' => null,
+            ],
+            [
+                'field_path'     => 'shipment_destination.city_dane_code',
+                'label'          => 'Código de Ciudad / Postal (city_dane_code)',
+                'field_type'     => 'string',
+                'is_required'    => 1,
+                'default_value'  => null,
+                'sort_order'     => 120,
+                'internal_key'   => 'code_city|codigo_postal|postalCode',
+                'transform_rule' => 'preserve_leading_zeros',
+            ],
+            [
+                'field_path'     => 'shipment_destination.lat',
+                'label'          => 'Latitud de Destino (lat)',
+                'field_type'     => 'float',
+                'is_required'    => 0,
+                'default_value'  => '9.101254',
+                'sort_order'     => 130,
+                'internal_key'   => 'lat',
+                'transform_rule' => 'to_float',
+            ],
+            [
+                'field_path'     => 'shipment_destination.lng',
+                'label'          => 'Longitud de Destino (lng)',
+                'field_type'     => 'float',
+                'is_required'    => 0,
+                'default_value'  => '-79.397980',
+                'sort_order'     => 140,
+                'internal_key'   => 'lng',
+                'transform_rule' => 'to_float',
+            ],
+            [
+                'field_path'     => 'items[].sku',
+                'label'          => 'SKU del Producto (items[].sku)',
+                'field_type'     => 'string',
+                'is_required'    => 1,
+                'default_value'  => null,
+                'sort_order'     => 150,
+                'internal_key'   => 'productos[].sku',
+                'transform_rule' => null,
+            ],
+            [
+                'field_path'     => 'items[].nombre',
+                'label'          => 'Nombre del Producto (items[].nombre)',
+                'field_type'     => 'string',
+                'is_required'    => 1,
+                'default_value'  => 'Producto',
+                'sort_order'     => 160,
+                'internal_key'   => 'productos[].producto_nombre',
+                'transform_rule' => null,
+            ],
+            [
+                'field_path'     => 'items[].cantidad',
+                'label'          => 'Cantidad Neta del Producto (items[].cantidad)',
+                'field_type'     => 'int',
+                'is_required'    => 1,
+                'default_value'  => '1',
+                'sort_order'     => 170,
+                'internal_key'   => 'productos[].cantidad_neta',
+                'transform_rule' => 'to_int',
+            ],
+        ];
+    }
+
+    /**
+     * Retorna la definición de la plantilla inicial de campos y mapeos para LogisPro.
+     * @return array
+     */
+    public static function getPlantillaInicialLogisPro()
+    {
+        return [
+            [
+                'field_path'     => 'order.orderNumber',
+                'label'          => 'Número de Orden (order.orderNumber)',
+                'field_type'     => 'string',
+                'is_required'    => 1,
+                'default_value'  => null,
+                'sort_order'     => 10,
+                'internal_key'   => 'numero_orden',
+                'transform_rule' => 'preserve_string',
+            ],
+            [
+                'field_path'     => 'order.clientName',
+                'label'          => 'Nombre del Destinatario (order.clientName)',
+                'field_type'     => 'string',
+                'is_required'    => 1,
+                'default_value'  => null,
+                'sort_order'     => 20,
+                'internal_key'   => 'destinatario',
+                'transform_rule' => null,
+            ],
+            [
+                'field_path'     => 'order.phone',
+                'label'          => 'Teléfono del Destinatario (order.phone)',
+                'field_type'     => 'string',
+                'is_required'    => 1,
+                'default_value'  => null,
+                'sort_order'     => 30,
+                'internal_key'   => 'telefono',
+                'transform_rule' => null,
+            ],
+            [
+                'field_path'     => 'order.address',
+                'label'          => 'Dirección de Entrega (order.address)',
+                'field_type'     => 'string',
+                'is_required'    => 1,
+                'default_value'  => null,
+                'sort_order'     => 40,
+                'internal_key'   => 'direccion',
+                'transform_rule' => null,
+            ],
+            [
+                'field_path'     => 'order.Location',
+                'label'          => 'Ubicación / Barrio / Colonia (order.Location)',
+                'field_type'     => 'string',
+                'is_required'    => 0,
+                'default_value'  => '',
+                'sort_order'     => 50,
+                'internal_key'   => 'Location',
+                'transform_rule' => null,
+            ],
+            [
+                'field_path'     => 'order.betweenStreets',
+                'label'          => 'Entre Calles / Referencia (order.betweenStreets)',
+                'field_type'     => 'string',
+                'is_required'    => 0,
+                'default_value'  => '',
+                'sort_order'     => 60,
+                'internal_key'   => 'betweenStreets',
+                'transform_rule' => null,
+            ],
+            [
+                'field_path'     => 'order.departmentName',
+                'label'          => 'Departamento / Provincia (order.departmentName)',
+                'field_type'     => 'string',
+                'is_required'    => 0,
+                'default_value'  => '',
+                'sort_order'     => 70,
+                'internal_key'   => 'departamento|departmentName',
+                'transform_rule' => 'Prioridad: departamento -> departmentName',
+            ],
+            [
+                'field_path'     => 'order.municipalitiesName',
+                'label'          => 'Municipio / Ciudad (order.municipalitiesName)',
+                'field_type'     => 'string',
+                'is_required'    => 0,
+                'default_value'  => '',
+                'sort_order'     => 80,
+                'internal_key'   => 'municipio_nombre|municipalitiesName',
+                'transform_rule' => 'Prioridad: municipio_nombre -> municipalitiesName',
+            ],
+            [
+                'field_path'     => 'order.postalCode',
+                'label'          => 'Código Postal (order.postalCode)',
+                'field_type'     => 'string',
+                'is_required'    => 1,
+                'default_value'  => '0',
+                'sort_order'     => 90,
+                'internal_key'   => 'codigo_postal|postalCode',
+                'transform_rule' => 'preserve_leading_zeros',
+            ],
+            [
+                'field_path'     => 'order.notes',
+                'label'          => 'Comentario / Observaciones (order.notes)',
+                'field_type'     => 'string',
+                'is_required'    => 0,
+                'default_value'  => '',
+                'sort_order'     => 100,
+                'internal_key'   => 'comentario',
+                'transform_rule' => null,
+            ],
+            [
+                'field_path'     => 'order.totalPrice',
+                'label'          => 'Precio Total (order.totalPrice)',
+                'field_type'     => 'float',
+                'is_required'    => 1,
+                'default_value'  => '0',
+                'sort_order'     => 110,
+                'internal_key'   => 'precio_total_local',
+                'transform_rule' => 'to_float',
+            ],
+            [
+                'field_path'     => 'order.dateToReceive',
+                'label'          => 'Fecha de Recepción (order.dateToReceive)',
+                'field_type'     => 'string',
+                'is_required'    => 1,
+                'default_value'  => null,
+                'sort_order'     => 120,
+                'internal_key'   => 'fecha_entrega|_now_datetime',
+                'transform_rule' => null,
+            ],
+            [
+                'field_path'     => 'orderDetail[].productName',
+                'label'          => 'Producto / SKU (orderDetail[].productName)',
+                'field_type'     => 'string',
+                'is_required'    => 1,
+                'default_value'  => 'Producto',
+                'sort_order'     => 130,
+                'internal_key'   => 'productos[].sku|productos[].producto_nombre',
+                'transform_rule' => null,
+            ],
+            [
+                'field_path'     => 'orderDetail[].quantity',
+                'label'          => 'Cantidad Neta (orderDetail[].quantity)',
+                'field_type'     => 'int',
+                'is_required'    => 1,
+                'default_value'  => '1',
+                'sort_order'     => 140,
+                'internal_key'   => 'productos[].cantidad_neta',
+                'transform_rule' => 'to_int',
+            ],
+            [
+                'field_path'     => 'orderDetail[].price',
+                'label'          => 'Precio en Detalle (orderDetail[].price)',
+                'field_type'     => 'float',
+                'is_required'    => 1,
+                'default_value'  => '0',
+                'sort_order'     => 150,
+                'internal_key'   => 'constante:0',
+                'transform_rule' => 'to_float',
+            ],
+        ];
+    }
+
+    /**
+     * Retorna la definición de la plantilla inicial de campos y mapeos para C807 Xpress.
+     * @return array
+     */
+    public static function getPlantillaInicialC807()
+    {
+        return [
+            [
+                'field_path'     => 'recolecta_fecha',
+                'label'          => 'Fecha Programada de Recolecta (Y-m-d H:i)',
+                'field_type'     => 'string',
+                'is_required'    => 1,
+                'default_value'  => null,
+                'sort_order'     => 10,
+                'internal_key'   => '_now_datetime',
+                'transform_rule' => null,
+            ],
+            [
+                'field_path'     => 'tipo_entrega',
+                'label'          => 'Tipo de Entrega (NRML / PLUS)',
+                'field_type'     => 'string',
+                'is_required'    => 1,
+                'default_value'  => 'NRML',
+                'sort_order'     => 20,
+                'internal_key'   => 'constante:NRML',
+                'transform_rule' => null,
+            ],
+            [
+                'field_path'     => 'sede',
+                'label'          => 'Código de Sede Remitente',
+                'field_type'     => 'int',
+                'is_required'    => 0,
+                'default_value'  => '1',
+                'sort_order'     => 30,
+                'internal_key'   => 'constante:1',
+                'transform_rule' => null,
+            ],
+            [
+                'field_path'     => 'guias[].orden',
+                'label'          => 'Número de Orden / Pedido',
+                'field_type'     => 'string',
+                'is_required'    => 1,
+                'default_value'  => null,
+                'sort_order'     => 40,
+                'internal_key'   => 'numero_orden',
+                'transform_rule' => 'preserve_string',
+            ],
+            [
+                'field_path'     => 'guias[].nombre',
+                'label'          => 'Nombre Completo del Destinatario',
+                'field_type'     => 'string',
+                'is_required'    => 1,
+                'default_value'  => null,
+                'sort_order'     => 50,
+                'internal_key'   => 'destinatario',
+                'transform_rule' => null,
+            ],
+            [
+                'field_path'     => 'guias[].direccion',
+                'label'          => 'Dirección de Entrega',
+                'field_type'     => 'string',
+                'is_required'    => 1,
+                'default_value'  => null,
+                'sort_order'     => 60,
+                'internal_key'   => 'direccion',
+                'transform_rule' => null,
+            ],
+            [
+                'field_path'     => 'guias[].telefono',
+                'label'          => 'Teléfono del Destinatario',
+                'field_type'     => 'string',
+                'is_required'    => 1,
+                'default_value'  => null,
+                'sort_order'     => 70,
+                'internal_key'   => 'telefono',
+                'transform_rule' => null,
+            ],
+            [
+                'field_path'     => 'guias[].correo',
+                'label'          => 'Correo Electrónico del Destinatario',
+                'field_type'     => 'string',
+                'is_required'    => 1,
+                'default_value'  => 'edona@rutaexlatam.com',
+                'sort_order'     => 80,
+                'internal_key'   => 'correo',
+                'transform_rule' => null,
+            ],
+            [
+                'field_path'     => 'guias[].tipo_servicio',
+                'label'          => 'Tipo de Servicio (SER, CCE, SEC)',
+                'field_type'     => 'string',
+                'is_required'    => 1,
+                'default_value'  => 'CCE',
+                'sort_order'     => 90,
+                'internal_key'   => '_tipo_servicio',
+                'transform_rule' => 'SER / CCE',
+            ],
+            [
+                'field_path'     => 'guias[].monto_cce',
+                'label'          => 'Monto Contra Entrega (COD)',
+                'field_type'     => 'float',
+                'is_required'    => 0,
+                'default_value'  => null,
+                'sort_order'     => 100,
+                'internal_key'   => 'precio_total_local',
+                'transform_rule' => 'Condición: tipo_servicio == CCE',
+            ],
+            [
+                'field_path'     => 'guias[].departamento_id',
+                'label'          => 'ID Departamento (Catálogo C807)',
+                'field_type'     => 'int',
+                'is_required'    => 1,
+                'default_value'  => '11',
+                'sort_order'     => 110,
+                'internal_key'   => 'departmentName',
+                'transform_rule' => 'Homologación C807',
+            ],
+            [
+                'field_path'     => 'guias[].municipio_id',
+                'label'          => 'ID Municipio (Catálogo C807)',
+                'field_type'     => 'int',
+                'is_required'    => 1,
+                'default_value'  => '194',
+                'sort_order'     => 120,
+                'internal_key'   => 'municipalitiesName',
+                'transform_rule' => 'Homologación C807',
+            ],
+            [
+                'field_path'     => 'guias[].referencia',
+                'label'          => 'Referencia / Entre Calles',
+                'field_type'     => 'string',
+                'is_required'    => 0,
+                'default_value'  => null,
+                'sort_order'     => 130,
+                'internal_key'   => '_referencia_extendida',
+                'transform_rule' => 'Location + betweenStreets + zona',
+            ],
+            [
+                'field_path'     => 'guias[].indicaciones',
+                'label'          => 'Indicaciones Especiales de Entrega',
+                'field_type'     => 'string',
+                'is_required'    => 0,
+                'default_value'  => null,
+                'sort_order'     => 140,
+                'internal_key'   => 'comentario',
+                'transform_rule' => null,
+            ],
+            [
+                'field_path'     => 'guias[].liquidacion_documentos',
+                'label'          => 'Liquidación de Documentos',
+                'field_type'     => 'boolean',
+                'is_required'    => 0,
+                'default_value'  => 'false',
+                'sort_order'     => 150,
+                'internal_key'   => 'constante:false',
+                'transform_rule' => 'to_bool',
+            ],
+            [
+                'field_path'     => 'guias[].seguro',
+                'label'          => 'Aplica Seguro de Envío',
+                'field_type'     => 'boolean',
+                'is_required'    => 0,
+                'default_value'  => 'false',
+                'sort_order'     => 160,
+                'internal_key'   => 'constante:false',
+                'transform_rule' => 'to_bool',
+            ],
+            [
+                'field_path'     => 'guias[].detalle[].peso',
+                'label'          => 'Peso Físico del Paquete',
+                'field_type'     => 'float',
+                'is_required'    => 1,
+                'default_value'  => '1.0',
+                'sort_order'     => 170,
+                'internal_key'   => 'peso',
+                'transform_rule' => 'to_float',
+            ],
+            [
+                'field_path'     => 'guias[].detalle[].contenido',
+                'label'          => 'Descripción / Contenido del Paquete',
+                'field_type'     => 'string',
+                'is_required'    => 1,
+                'default_value'  => 'Paquete de mercadería',
+                'sort_order'     => 180,
+                'internal_key'   => 'productos[].nombre_con_cantidad',
+                'transform_rule' => null,
+            ],
+            [
+                'field_path'     => 'guias[].detalle[].unidad_medida',
+                'label'          => 'Unidad de Medida del Peso (LB / KG)',
+                'field_type'     => 'string',
+                'is_required'    => 1,
+                'default_value'  => 'LB',
+                'sort_order'     => 190,
+                'internal_key'   => 'constante:LB',
+                'transform_rule' => null,
+            ],
+            [
+                'field_path'     => 'guias[].detalle[].codigo',
+                'label'          => 'Código / SKU del Paquete (Opcional)',
+                'field_type'     => 'string',
+                'is_required'    => 0,
+                'default_value'  => null,
+                'sort_order'     => 200,
+                'internal_key'   => 'productos[].sku',
+                'transform_rule' => null,
+            ],
+        ];
+    }
+
+    /**
+     * Retorna la definición de la plantilla inicial de campos y mapeos para CAEX (SOAP).
+     * @return array
+     */
+    public static function getPlantillaInicialCAEX()
+    {
+        return [
+            [
+                'field_path'     => 'ListaRecolecciones.DatosRecoleccion.RecoleccionID',
+                'label'          => 'ID de Recolección / Orden (RecoleccionID)',
+                'field_type'     => 'string',
+                'is_required'    => 1,
+                'default_value'  => null,
+                'sort_order'     => 10,
+                'internal_key'   => 'numero_orden',
+                'transform_rule' => 'preserve_string',
+            ],
+            [
+                'field_path'     => 'ListaRecolecciones.DatosRecoleccion.RemitenteNombre',
+                'label'          => 'Nombre del Remitente (RemitenteNombre)',
+                'field_type'     => 'string',
+                'is_required'    => 1,
+                'default_value'  => 'RutaEx Latam',
+                'sort_order'     => 20,
+                'internal_key'   => 'constante:RutaEx Latam',
+                'transform_rule' => null,
+            ],
+            [
+                'field_path'     => 'ListaRecolecciones.DatosRecoleccion.RemitenteDireccion',
+                'label'          => 'Dirección del Remitente (RemitenteDireccion)',
+                'field_type'     => 'string',
+                'is_required'    => 1,
+                'default_value'  => 'Oficina Central',
+                'sort_order'     => 30,
+                'internal_key'   => 'constante:Oficina Central',
+                'transform_rule' => null,
+            ],
+            [
+                'field_path'     => 'ListaRecolecciones.DatosRecoleccion.RemitenteTelefono',
+                'label'          => 'Teléfono del Remitente (RemitenteTelefono)',
+                'field_type'     => 'string',
+                'is_required'    => 1,
+                'default_value'  => '22000000',
+                'sort_order'     => 40,
+                'internal_key'   => 'constante:22000000',
+                'transform_rule' => null,
+            ],
+            [
+                'field_path'     => 'ListaRecolecciones.DatosRecoleccion.DestinatarioNombre',
+                'label'          => 'Nombre del Destinatario (DestinatarioNombre)',
+                'field_type'     => 'string',
+                'is_required'    => 1,
+                'default_value'  => null,
+                'sort_order'     => 50,
+                'internal_key'   => 'destinatario',
+                'transform_rule' => null,
+            ],
+            [
+                'field_path'     => 'ListaRecolecciones.DatosRecoleccion.DestinatarioDireccion',
+                'label'          => 'Dirección del Destinatario (DestinatarioDireccion)',
+                'field_type'     => 'string',
+                'is_required'    => 1,
+                'default_value'  => null,
+                'sort_order'     => 60,
+                'internal_key'   => 'direccion',
+                'transform_rule' => null,
+            ],
+            [
+                'field_path'     => 'ListaRecolecciones.DatosRecoleccion.DestinatarioTelefono',
+                'label'          => 'Teléfono del Destinatario (DestinatarioTelefono)',
+                'field_type'     => 'string',
+                'is_required'    => 1,
+                'default_value'  => null,
+                'sort_order'     => 70,
+                'internal_key'   => 'telefono',
+                'transform_rule' => null,
+            ],
+            [
+                'field_path'     => 'ListaRecolecciones.DatosRecoleccion.DestinatarioContacto',
+                'label'          => 'Contacto del Destinatario (DestinatarioContacto)',
+                'field_type'     => 'string',
+                'is_required'    => 1,
+                'default_value'  => null,
+                'sort_order'     => 80,
+                'internal_key'   => 'destinatario',
+                'transform_rule' => null,
+            ],
+            [
+                'field_path'     => 'ListaRecolecciones.DatosRecoleccion.DestinatarioNIT',
+                'label'          => 'NIT del Destinatario (DestinatarioNIT)',
+                'field_type'     => 'string',
+                'is_required'    => 0,
+                'default_value'  => 'CF',
+                'sort_order'     => 90,
+                'internal_key'   => 'nit',
+                'transform_rule' => null,
+            ],
+            [
+                'field_path'     => 'ListaRecolecciones.DatosRecoleccion.ReferenciaCliente1',
+                'label'          => 'Referencia Cliente 1 (ReferenciaCliente1)',
+                'field_type'     => 'string',
+                'is_required'    => 1,
+                'default_value'  => null,
+                'sort_order'     => 100,
+                'internal_key'   => 'numero_orden',
+                'transform_rule' => 'preserve_string',
+            ],
+            [
+                'field_path'     => 'ListaRecolecciones.DatosRecoleccion.CodigoPobladoDestino',
+                'label'          => 'Código Poblado Destino CAEX (CodigoPobladoDestino)',
+                'field_type'     => 'string',
+                'is_required'    => 1,
+                'default_value'  => null,
+                'sort_order'     => 110,
+                'internal_key'   => '_caex_poblado|codigo_postal|postalCode',
+                'transform_rule' => 'preserve_leading_zeros',
+            ],
+            [
+                'field_path'     => 'ListaRecolecciones.DatosRecoleccion.CodigoPobladoOrigen',
+                'label'          => 'Código Poblado Origen CAEX (CodigoPobladoOrigen)',
+                'field_type'     => 'string',
+                'is_required'    => 1,
+                'default_value'  => '0101',
+                'sort_order'     => 120,
+                'internal_key'   => 'constante:0101',
+                'transform_rule' => 'preserve_leading_zeros',
+            ],
+            [
+                'field_path'     => 'ListaRecolecciones.DatosRecoleccion.TipoServicio',
+                'label'          => 'Tipo de Servicio CAEX (TipoServicio)',
+                'field_type'     => 'string',
+                'is_required'    => 1,
+                'default_value'  => 'Estandard',
+                'sort_order'     => 130,
+                'internal_key'   => 'constante:Estandard',
+                'transform_rule' => null,
+            ],
+            [
+                'field_path'     => 'ListaRecolecciones.DatosRecoleccion.MontoCOD',
+                'label'          => 'Monto Cobro Contra Entrega (MontoCOD)',
+                'field_type'     => 'float',
+                'is_required'    => 1,
+                'default_value'  => '0.00',
+                'sort_order'     => 140,
+                'internal_key'   => 'precio_total_local',
+                'transform_rule' => 'to_float',
+            ],
+            [
+                'field_path'     => 'ListaRecolecciones.DatosRecoleccion.FormatoImpresion',
+                'label'          => 'Formato de Impresión (FormatoImpresion)',
+                'field_type'     => 'string',
+                'is_required'    => 1,
+                'default_value'  => 'PDF',
+                'sort_order'     => 150,
+                'internal_key'   => 'constante:PDF',
+                'transform_rule' => null,
+            ],
+            [
+                'field_path'     => 'ListaRecolecciones.DatosRecoleccion.Observaciones',
+                'label'          => 'Observaciones de Entrega (Observaciones)',
+                'field_type'     => 'string',
+                'is_required'    => 0,
+                'default_value'  => '',
+                'sort_order'     => 160,
+                'internal_key'   => 'comentario',
+                'transform_rule' => null,
+            ],
+            [
+                'field_path'     => 'ListaRecolecciones.DatosRecoleccion.FechaRecoleccion',
+                'label'          => 'Fecha de Recolección (FechaRecoleccion)',
+                'field_type'     => 'string',
+                'is_required'    => 1,
+                'default_value'  => null,
+                'sort_order'     => 170,
+                'internal_key'   => '_now_datetime',
+                'transform_rule' => null,
+            ],
+            [
+                'field_path'     => 'ListaRecolecciones.DatosRecoleccion.TipoEntrega',
+                'label'          => 'Tipo de Entrega (TipoEntrega)',
+                'field_type'     => 'int',
+                'is_required'    => 1,
+                'default_value'  => '1',
+                'sort_order'     => 180,
+                'internal_key'   => 'constante:1',
+                'transform_rule' => 'to_int',
+            ],
+            [
+                'field_path'     => 'ListaRecolecciones.DatosRecoleccion.Piezas[]',
+                'label'          => 'Piezas / Bultos (Piezas[])',
+                'field_type'     => 'array',
+                'is_required'    => 1,
+                'default_value'  => null,
+                'sort_order'     => 190,
+                'internal_key'   => '_total_units',
+                'transform_rule' => null,
+            ],
+        ];
+    }
+
+    /**
+     * Método genérico para sembrar una lista de campos y mapeos en un proveedor.
+     * @param int $idProvider
+     * @param array $plantilla
+     * @param bool $sobrescribir
+     * @return bool
+     */
+    public static function sembrarCamposDesdePlantilla($idProvider, array $plantilla, $sobrescribir = false)
+    {
+        if (empty($plantilla)) {
+            return false;
+        }
         try {
             $db = (new Conexion())->conectar();
-            $plantilla = self::getPlantillaInicialShipEdge();
-
             foreach ($plantilla as $item) {
                 $stmtCheck = $db->prepare("
                     SELECT id FROM forwarding_api_fields
@@ -1374,30 +2146,250 @@ class ForwardingModel
                         'id_provider'   => (int)$idProvider,
                         'field_path'    => $item['field_path'],
                         'label'         => $item['label'],
-                        'field_type'    => $item['field_type'],
-                        'is_required'   => $item['is_required'],
-                        'default_value' => $item['default_value'],
-                        'sort_order'    => $item['sort_order'],
+                        'field_type'    => $item['field_type'] ?? 'string',
+                        'is_required'   => (int)($item['is_required'] ?? 0),
+                        'default_value' => $item['default_value'] ?? null,
+                        'sort_order'    => (int)($item['sort_order'] ?? 0),
                     ]);
-                    if ($fieldId) {
-                        self::guardarApiMapping($fieldId, $item['internal_key'], $item['transform_rule']);
+                    if ($fieldId && !empty($item['internal_key'])) {
+                        self::guardarApiMapping($fieldId, $item['internal_key'], $item['transform_rule'] ?? null);
                     }
                 } elseif ($sobrescribir) {
                     self::actualizarApiField((int)$existingFieldId, [
                         'label'         => $item['label'],
-                        'field_type'    => $item['field_type'],
-                        'is_required'   => $item['is_required'],
-                        'default_value' => $item['default_value'],
-                        'sort_order'    => $item['sort_order'],
+                        'field_type'    => $item['field_type'] ?? 'string',
+                        'is_required'   => (int)($item['is_required'] ?? 0),
+                        'default_value' => $item['default_value'] ?? null,
+                        'sort_order'    => (int)($item['sort_order'] ?? 0),
                     ]);
-                    self::guardarApiMapping((int)$existingFieldId, $item['internal_key'], $item['transform_rule']);
+                    if (!empty($item['internal_key'])) {
+                        self::guardarApiMapping((int)$existingFieldId, $item['internal_key'], $item['transform_rule'] ?? null);
+                    }
                 }
             }
             return true;
         } catch (Exception $e) {
-            error_log("ForwardingModel::sembrarPlantillaShipEdge error: " . $e->getMessage());
+            error_log("ForwardingModel::sembrarCamposDesdePlantilla error: " . $e->getMessage());
             return false;
         }
+    }
+
+    /**
+     * Clonar todos los campos y mapeos desde un proveedor origen hacia un proveedor destino.
+     * @param int $idProviderTarget
+     * @param int $idProviderSource
+     * @param bool $sobrescribir
+     * @return bool
+     */
+    public static function clonarMapeosDesdeProveedor($idProviderTarget, $idProviderSource, $sobrescribir = false)
+    {
+        $idTarget = (int)$idProviderTarget;
+        $idSource = (int)$idProviderSource;
+        if ($idTarget <= 0 || $idSource <= 0 || $idTarget === $idSource) {
+            return false;
+        }
+        $camposOrigen = self::obtenerApiFields($idSource);
+        if (empty($camposOrigen)) {
+            return false;
+        }
+        $plantilla = [];
+        foreach ($camposOrigen as $c) {
+            $plantilla[] = [
+                'field_path'     => $c['field_path'],
+                'label'          => $c['label'],
+                'field_type'     => $c['field_type'] ?? 'string',
+                'is_required'    => (int)($c['is_required'] ?? 0),
+                'default_value'  => $c['default_value'] ?? null,
+                'sort_order'     => (int)($c['sort_order'] ?? 0),
+                'internal_key'   => $c['internal_key'] ?? null,
+                'transform_rule' => $c['transform_rule'] ?? null,
+            ];
+        }
+        return self::sembrarCamposDesdePlantilla($idTarget, $plantilla, $sobrescribir);
+    }
+
+    /**
+     * Busca otra instancia con el mismo slug (o prefijo de familia) que ya tenga campos configurados
+     * y los clona hacia el proveedor indicado.
+     * @param int $idProviderTarget
+     * @param string $slug
+     * @param bool $sobrescribir
+     * @return bool True si encontró una instancia previa con campos y los clonó
+     */
+    public static function clonarMapeosDesdeSlug($idProviderTarget, $slug, $sobrescribir = false)
+    {
+        $idTarget = (int)$idProviderTarget;
+        $slugNorm = strtolower(trim((string)$slug));
+        if ($idTarget <= 0 || $slugNorm === '') {
+            return false;
+        }
+        try {
+            $db = (new Conexion())->conectar();
+            // Buscar otro proveedor con el mismo slug que tenga campos en forwarding_api_fields
+            $stmt = $db->prepare("
+                SELECT p.id
+                FROM forwarding_providers p
+                INNER JOIN forwarding_api_fields f ON f.id_provider = p.id
+                WHERE p.id != :id_target
+                  AND LOWER(p.slug) = :slug
+                GROUP BY p.id
+                ORDER BY COUNT(f.id) DESC, p.activo DESC, p.id ASC
+                LIMIT 1
+            ");
+            $stmt->execute([
+                ':id_target' => $idTarget,
+                ':slug'      => $slugNorm,
+            ]);
+            $sourceId = (int)($stmt->fetchColumn() ?: 0);
+            if ($sourceId > 0) {
+                return self::clonarMapeosDesdeProveedor($idTarget, $sourceId, $sobrescribir);
+            }
+            return false;
+        } catch (Exception $e) {
+            error_log("ForwardingModel::clonarMapeosDesdeSlug error: " . $e->getMessage());
+            return false;
+        }
+    }
+
+    /**
+     * Sembrar la plantilla de HL Express para un proveedor:
+     * Si ya existe otra instancia de HL Express con mapeos personalizados en BD, los clona;
+     * además garantiza que estén todos los campos de la plantilla oficial de HL Express.
+     * @param int $idProvider
+     * @param bool $sobrescribir
+     * @return bool
+     */
+    public static function sembrarPlantillaHLExpress($idProvider, $sobrescribir = false)
+    {
+        $prov = self::obtenerProveedorPorId((int)$idProvider);
+        $slug = strtolower(trim($prov['slug'] ?? 'hlexpress'));
+        // Primero intentar clonar si hay otra instancia con el mismo slug o slug 'hlexpress'
+        $clonado = self::clonarMapeosDesdeSlug((int)$idProvider, $slug, $sobrescribir);
+        if (!$clonado && $slug !== 'hlexpress') {
+            $clonado = self::clonarMapeosDesdeSlug((int)$idProvider, 'hlexpress', $sobrescribir);
+        }
+        if ($clonado) {
+            return true;
+        }
+        return self::sembrarCamposDesdePlantilla($idProvider, self::getPlantillaInicialHLExpress(), $sobrescribir);
+    }
+
+    /**
+     * Sembrar los estados iniciales de HL Express en forwarding_status_mapping.
+     * @param string $providerSlug Por defecto 'hlexpress'
+     * @return bool
+     */
+    public static function sembrarEstadosHLExpress($providerSlug = 'hlexpress')
+    {
+        try {
+            $slug = strtolower(trim($providerSlug)) ?: 'hlexpress';
+            $db = (new Conexion())->conectar();
+            $estados = [
+                ['1',  null, 'En bodega (HL Express)',                      1,  1, 1],
+                ['2',  null, 'En ruta (HL Express)',                        2,  1, 1],
+                ['3',  null, 'Entregado (HL Express)',                      3,  1, 1],
+                ['4',  null, 'No entregado / Reprogramado (HL Express)',    4,  1, 1],
+                ['5',  null, 'Novedad en entrega (HL Express)',            16,  1, 1],
+                ['6',  null, 'Cancelado (HL Express)',                     17,  1, 1],
+                ['7',  null, 'Devuelto (HL Express)',                       7,  1, 1],
+                ['8',  null, 'En tránsito (HL Express)',                    2,  1, 1],
+                ['9',  null, 'Recolectado por mensajería (HL Express)',    12,  1, 1],
+                ['10', null, 'Pendiente recolección (HL Express)',         11,  1, 1],
+                ['17', null, 'Novedad – En bodega (HL Express)',           16,  1, 1],
+            ];
+
+            $stmtCheck = $db->prepare("
+                SELECT id FROM forwarding_status_mapping
+                WHERE provider_slug = :slug AND codigo_externo = :codigo_externo
+                LIMIT 1
+            ");
+            $stmtInsert = $db->prepare("
+                INSERT INTO forwarding_status_mapping
+                    (provider_slug, codigo_externo, razon_codigo, descripcion_externa, id_estado_interno, es_confirmado, activo)
+                VALUES
+                    (:slug, :codigo_externo, :razon_codigo, :descripcion_externa, :id_estado_interno, :es_confirmado, :activo)
+            ");
+
+            foreach ($estados as $est) {
+                $stmtCheck->execute([':slug' => $slug, ':codigo_externo' => $est[0]]);
+                $existId = $stmtCheck->fetchColumn();
+                if (!$existId) {
+                    $stmtInsert->execute([
+                        ':slug'                => $slug,
+                        ':codigo_externo'      => $est[0],
+                        ':razon_codigo'        => $est[1],
+                        ':descripcion_externa' => $est[2],
+                        ':id_estado_interno'   => $est[3],
+                        ':es_confirmado'       => $est[4],
+                        ':activo'              => $est[5],
+                    ]);
+                }
+            }
+            return true;
+        } catch (Exception $e) {
+            error_log("ForwardingModel::sembrarEstadosHLExpress error: " . $e->getMessage());
+            return false;
+        }
+    }
+
+    /**
+     * Sembrar o precargar automáticamente la plantilla correspondiente según el slug del proveedor,
+     * o clonando de una instancia existente del mismo tipo si existe.
+     *
+     * @param int $idProvider
+     * @param string|null $slugOverride
+     * @param bool $sobrescribir
+     * @return bool
+     */
+    public static function sembrarPlantillaPorSlug($idProvider, $slugOverride = null, $sobrescribir = false)
+    {
+        $idProvider = (int)$idProvider;
+        if ($idProvider <= 0) {
+            return false;
+        }
+        $prov = self::obtenerProveedorPorId($idProvider);
+        $slug = strtolower(trim($slugOverride ?? ($prov['slug'] ?? '')));
+        $nombre = strtolower(trim($prov['nombre'] ?? ''));
+
+        if ($slug === 'shipedge' || str_contains($slug, 'shipedge')) {
+            $ok = self::sembrarPlantillaShipEdge($idProvider, $sobrescribir);
+            self::sembrarEstadosShipEdge();
+            return $ok;
+        }
+
+        if ($slug === 'hlexpress' || str_contains($slug, 'hlexpress') || str_starts_with($slug, 'hl') || str_contains($nombre, 'hl express') || str_contains($nombre, 'hlexpress')) {
+            $ok = self::sembrarPlantillaHLExpress($idProvider, $sobrescribir);
+            self::sembrarEstadosHLExpress($slug ?: 'hlexpress');
+            return $ok;
+        }
+
+        if ($slug === 'c807' || str_contains($slug, 'c807')) {
+            if (self::clonarMapeosDesdeSlug($idProvider, $slug, $sobrescribir) || self::clonarMapeosDesdeSlug($idProvider, 'c807', $sobrescribir)) {
+                return true;
+            }
+            return self::sembrarCamposDesdePlantilla($idProvider, self::getPlantillaInicialC807(), $sobrescribir);
+        }
+
+        if ($slug === 'logispro' || str_contains($slug, 'logispro')) {
+            if (self::clonarMapeosDesdeSlug($idProvider, $slug, $sobrescribir) || self::clonarMapeosDesdeSlug($idProvider, 'logispro', $sobrescribir)) {
+                return true;
+            }
+            return self::sembrarCamposDesdePlantilla($idProvider, self::getPlantillaInicialLogisPro(), $sobrescribir);
+        }
+
+        if ($slug === 'caex' || str_contains($slug, 'caex')) {
+            if (self::clonarMapeosDesdeSlug($idProvider, $slug, $sobrescribir) || self::clonarMapeosDesdeSlug($idProvider, 'caex', $sobrescribir)) {
+                return true;
+            }
+            return self::sembrarCamposDesdePlantilla($idProvider, self::getPlantillaInicialCAEX(), $sobrescribir);
+        }
+
+        // Para cualquier otro slug personalizado, intentar clonar desde otra instancia con el mismo slug
+        if (self::clonarMapeosDesdeSlug($idProvider, $slug, $sobrescribir)) {
+            return true;
+        }
+
+        return false;
     }
 
     /**

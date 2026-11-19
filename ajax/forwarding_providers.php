@@ -232,9 +232,8 @@ if ($method === 'POST') {
             $data['default_config'] = buildDefaultConfig($input, $existingProv['default_config'] ?? null);
 
             $ok = ForwardingModel::actualizarProveedor((int)$input['id'], $data);
-            if ($ok && $slugEffective === 'shipedge') {
-                ForwardingModel::sembrarPlantillaShipEdge((int)$input['id'], false);
-                ForwardingModel::sembrarEstadosShipEdge();
+            if ($ok) {
+                ForwardingModel::sembrarPlantillaPorSlug((int)$input['id'], $slugEffective, false);
             }
             echo json_encode(['success' => $ok, 'message' => $ok ? 'Proveedor actualizado' : 'Error al actualizar']);
             break;

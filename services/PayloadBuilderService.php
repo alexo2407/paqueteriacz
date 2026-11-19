@@ -47,7 +47,8 @@ class PayloadBuilderService
             ['key' => 'lat',                  'label' => 'Latitud'],
             ['key' => 'lng',                  'label' => 'Longitud'],
             ['key' => 'code_city',            'label' => 'Código de Ciudad (City DANE Code)'],
-            // Fuentes con prioridad alternativa (ShipEdge / Dinámico)
+            // Fuentes con prioridad alternativa (ShipEdge / HL Express / Dinámico)
+            ['key' => 'code_city|codigo_postal|postalCode',                     'label' => 'Código Ciudad / Postal con Prioridad (code_city → codigo_postal → postalCode)'],
             ['key' => 'municipio_nombre|municipalitiesName',                   'label' => 'Municipio con Prioridad (municipio_nombre → municipalitiesName)'],
             ['key' => 'departamento|departmentName',                           'label' => 'Departamento con Prioridad (departamento → departmentName)'],
             ['key' => 'codigo_postal|postalCode',                              'label' => 'Código Postal con Prioridad (codigo_postal → postalCode)'],

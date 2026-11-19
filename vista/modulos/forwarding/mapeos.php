@@ -5,14 +5,29 @@ require_once __DIR__ . '/../../../modelo/forwarding.php';
 $proveedores = ForwardingModel::obtenerProveedores(false); // Todos los proveedores (activos e inactivos)
 $idProvider  = (int)($_GET['id_provider'] ?? 0);
 $provActual  = $idProvider ? ForwardingModel::obtenerProveedorPorId($idProvider) : null;
-if ($provActual && ($provActual['slug'] ?? '') === 'shipedge') {
+$slugActual  = strtolower(trim($provActual['slug'] ?? ''));
+$nombreActual = strtolower(trim($provActual['nombre'] ?? ''));
+$esHLExpress = ($slugActual === 'hlexpress' || str_contains($slugActual, 'hlexpress') || str_starts_with($slugActual, 'hl') || str_contains($nombreActual, 'hl express') || str_contains($nombreActual, 'hlexpress'));
+$esShipEdge  = ($slugActual === 'shipedge' || str_contains($slugActual, 'shipedge'));
+$esC807      = ($slugActual === 'c807' || str_contains($slugActual, 'c807'));
+$esLogisPro  = ($slugActual === 'logispro' || str_contains($slugActual, 'logispro'));
+$esCAEX      = ($slugActual === 'caex' || str_contains($slugActual, 'caex'));
+
+if ($provActual) {
     $camposCheck = ForwardingModel::obtenerApiFields($idProvider);
     if (empty($camposCheck)) {
-        ForwardingModel::sembrarPlantillaShipEdge($idProvider, false);
+        ForwardingModel::sembrarPlantillaPorSlug($idProvider, $slugActual, false);
     }
-    $estadosCheck = ForwardingModel::obtenerMapeosEstados('shipedge');
-    if (empty($estadosCheck)) {
-        ForwardingModel::sembrarEstadosShipEdge();
+    if ($esShipEdge) {
+        $estadosCheck = ForwardingModel::obtenerMapeosEstados('shipedge');
+        if (empty($estadosCheck)) {
+            ForwardingModel::sembrarEstadosShipEdge();
+        }
+    } elseif ($esHLExpress) {
+        $estadosCheck = ForwardingModel::obtenerMapeosEstados($provActual['slug'] ?: 'hlexpress');
+        if (empty($estadosCheck)) {
+            ForwardingModel::sembrarEstadosHLExpress($provActual['slug'] ?: 'hlexpress');
+        }
     }
 }
 $campos          = $idProvider ? ForwardingModel::obtenerApiFields($idProvider) : [];
@@ -124,10 +139,35 @@ $estadosInternos = ForwardingModel::obtenerEstadosInternos();
                         <h6 class="fw-bold mb-0" id="lblProveedor">
                             <?= $provActual ? '📦 ' . htmlspecialchars($provActual['nombre']) : 'Selecciona un proveedor' ?>
                         </h6>
-                        <div class="d-flex gap-2">
-                            <?php if ($provActual && ($provActual['slug'] ?? '') === 'shipedge'): ?>
+                        <div class="d-flex gap-2 flex-wrap">
+                            <?php if ($provActual && $esShipEdge): ?>
                                 <button class="btn btn-sm btn-outline-success" style="border-radius:8px;" onclick="cargarPlantillaShipEdge()">
                                     <i class="bi bi-arrow-counterclockwise me-1"></i> Plantilla ShipEdge v41
+                                </button>
+                            <?php elseif ($provActual && $esHLExpress): ?>
+                                <button class="btn btn-sm btn-outline-success" style="border-radius:8px;" onclick="cargarPlantillaHLExpress()">
+                                    <i class="bi bi-lightning-charge-fill me-1"></i> Precargar Plantilla HL Express
+                                </button>
+                            <?php elseif ($provActual && $esC807): ?>
+                                <button class="btn btn-sm btn-outline-success" style="border-radius:8px;" onclick="cargarPlantillaProveedor('c807', 'C807 Xpress')">
+                                    <i class="bi bi-lightning-charge-fill me-1"></i> Precargar Plantilla C807
+                                </button>
+                            <?php elseif ($provActual && $esLogisPro): ?>
+                                <button class="btn btn-sm btn-outline-success" style="border-radius:8px;" onclick="cargarPlantillaProveedor('logispro', 'LogisPro')">
+                                    <i class="bi bi-lightning-charge-fill me-1"></i> Precargar Plantilla LogisPro
+                                </button>
+                            <?php elseif ($provActual && $esCAEX): ?>
+                                <button class="btn btn-sm btn-outline-success" style="border-radius:8px;" onclick="cargarPlantillaProveedor('caex', 'CAEX')">
+                                    <i class="bi bi-lightning-charge-fill me-1"></i> Precargar Plantilla CAEX
+                                </button>
+                            <?php elseif ($provActual): ?>
+                                <button class="btn btn-sm btn-outline-success" style="border-radius:8px;" onclick="cargarPlantillaHLExpress()">
+                                    <i class="bi bi-lightning-charge-fill me-1"></i> Precargar Plantilla HL Express
+                                </button>
+                            <?php endif; ?>
+                            <?php if ($provActual && count($proveedores) > 1): ?>
+                                <button class="btn btn-sm btn-outline-secondary" style="border-radius:8px;" data-bs-toggle="modal" data-bs-target="#modalClonarMapeo" title="Copiar mapeos de otra instancia o proveedor">
+                                    <i class="bi bi-files me-1"></i> Clonar de otra instancia
                                 </button>
                             <?php endif; ?>
                             <button class="btn btn-sm btn-primary" id="btnAgregarCampo" style="border-radius:8px;display:<?= $idProvider ? 'inline-flex' : 'none' ?>;"
@@ -142,7 +182,17 @@ $estadosInternos = ForwardingModel::obtenerEstadosInternos();
                             <div class="text-center py-5 text-muted" id="emptyCampos">
                                 <i class="bi bi-inbox fs-1 d-block mb-2 opacity-50"></i>
                                 No hay campos definidos para este proveedor.<br>
-                                <small>Usa <strong>"+ Agregar Campo"</strong> para comenzar.</small>
+                                <small class="d-block mb-3">Puedes precargar el mapeo automáticamente o usar <strong>"+ Agregar Campo"</strong> manualmente.</small>
+                                <div class="d-flex justify-content-center gap-2 flex-wrap">
+                                    <button class="btn btn-sm btn-success" style="border-radius:8px;" onclick="cargarPlantillaHLExpress()">
+                                        <i class="bi bi-lightning-charge-fill me-1"></i> Precargar Mapeo HL Express Automáticamente
+                                    </button>
+                                    <?php if (count($proveedores) > 1): ?>
+                                        <button class="btn btn-sm btn-outline-primary" style="border-radius:8px;" data-bs-toggle="modal" data-bs-target="#modalClonarMapeo">
+                                            <i class="bi bi-files me-1"></i> Clonar de otra instancia
+                                        </button>
+                                    <?php endif; ?>
+                                </div>
                             </div>
                         <?php elseif (!$idProvider): ?>
                             <div class="text-center py-5 text-muted">
@@ -490,6 +540,48 @@ $estadosInternos = ForwardingModel::obtenerEstadosInternos();
     </div>
 </div>
 
+<!-- ── Modal: Clonar Mapeos desde otra Instancia ───────────── -->
+<div class="modal fade" id="modalClonarMapeo" tabindex="-1">
+    <div class="modal-dialog">
+        <div class="modal-content" style="border:none;border-radius:16px;">
+            <div class="modal-header" style="background:linear-gradient(135deg,#0B4EA2,#061C4C);color:#fff;border-radius:16px 16px 0 0;">
+                <h5 class="modal-title"><i class="bi bi-files me-2"></i> Clonar Mapeo de otra Instancia</h5>
+                <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal"></button>
+            </div>
+            <div class="modal-body p-4">
+                <p class="text-muted small mb-3">
+                    Copia todos los campos de API y sus mapeos internos desde otra instancia existente hacia <strong><?= htmlspecialchars($provActual['nombre'] ?? 'este proveedor') ?></strong>.
+                </p>
+                <div class="mb-3">
+                    <label class="form-label fw-semibold">Instancia Origen <span class="text-danger">*</span></label>
+                    <select class="form-select" id="clonarSourceProviderId">
+                        <option value="">— Selecciona una instancia —</option>
+                        <?php foreach ($proveedores as $pItem): ?>
+                            <?php if ((int)$pItem['id'] !== (int)$idProvider): ?>
+                                <option value="<?= (int)$pItem['id'] ?>" <?= ($provActual && ($pItem['slug'] ?? '') === ($provActual['slug'] ?? '')) ? 'selected' : '' ?>>
+                                    <?= htmlspecialchars($pItem['nombre']) ?> (<?= htmlspecialchars($pItem['slug']) ?>)
+                                </option>
+                            <?php endif; ?>
+                        <?php endforeach; ?>
+                    </select>
+                </div>
+                <div class="form-check form-switch">
+                    <input class="form-check-input" type="checkbox" id="clonarSobrescribir" checked>
+                    <label class="form-check-label small fw-semibold" for="clonarSobrescribir">
+                        Sobrescribir campos existentes si coinciden en ruta
+                    </label>
+                </div>
+            </div>
+            <div class="modal-footer">
+                <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cancelar</button>
+                <button type="button" class="btn btn-primary" onclick="clonarDesdeProveedor()">
+                    <i class="bi bi-files me-1"></i>Clonar Mapeos
+                </button>
+            </div>
+        </div>
+    </div>
+</div>
+
 <?php include("vista/includes/footer.php") ?>
 
 <script>
@@ -767,6 +859,86 @@ function cargarPlantillaShipEdge() {
                 }
             });
     });
+}
+
+function cargarPlantillaHLExpress() {
+    Swal.fire({
+        title: '¿Precargar mapeo de HL Express?',
+        text: 'Se precargarán automáticamente todos los campos, mapeos y estados de HL Express (o se clonarán de la instancia previa si existe).',
+        icon: 'question',
+        showCancelButton: true,
+        confirmButtonText: 'Sí, precargar automáticamente',
+        cancelButtonText: 'Cancelar'
+    }).then(res => {
+        if (!res.isConfirmed) return;
+        const body = new FormData();
+        body.append('accion', 'cargar_plantilla_hlexpress');
+        body.append('id_provider', ID_PROVIDER);
+        body.append('sobrescribir', '1');
+        fetch(BASE + 'ajax/forwarding_mapeos.php', { method: 'POST', body, credentials: 'same-origin' })
+            .then(r => r.json())
+            .then(data => {
+                if (data.success) {
+                    Swal.fire({ icon: 'success', title: 'Mapeo precargado', text: data.message, timer: 1400, showConfirmButton: false })
+                        .then(() => location.reload());
+                } else {
+                    Swal.fire({ icon: 'error', title: 'Error', text: data.message });
+                }
+            });
+    });
+}
+
+function cargarPlantillaProveedor(tipoSlug, nombreLabel) {
+    Swal.fire({
+        title: `¿Precargar mapeo de ${nombreLabel}?`,
+        text: `Se precargarán automáticamente todos los campos y mapeos predeterminados de ${nombreLabel}.`,
+        icon: 'question',
+        showCancelButton: true,
+        confirmButtonText: 'Sí, precargar automáticamente',
+        cancelButtonText: 'Cancelar'
+    }).then(res => {
+        if (!res.isConfirmed) return;
+        const body = new FormData();
+        body.append('accion', 'cargar_plantilla_proveedor');
+        body.append('id_provider', ID_PROVIDER);
+        body.append('tipo_plantilla', tipoSlug);
+        body.append('sobrescribir', '1');
+        fetch(BASE + 'ajax/forwarding_mapeos.php', { method: 'POST', body, credentials: 'same-origin' })
+            .then(r => r.json())
+            .then(data => {
+                if (data.success) {
+                    Swal.fire({ icon: 'success', title: 'Mapeo precargado', text: data.message, timer: 1400, showConfirmButton: false })
+                        .then(() => location.reload());
+                } else {
+                    Swal.fire({ icon: 'error', title: 'Error', text: data.message });
+                }
+            });
+    });
+}
+
+function clonarDesdeProveedor() {
+    const sourceId = document.getElementById('clonarSourceProviderId')?.value;
+    const sobrescribir = document.getElementById('clonarSobrescribir')?.checked ? '1' : '0';
+    if (!sourceId) {
+        Swal.fire({ icon: 'warning', title: 'Selecciona una instancia', text: 'Elige la instancia de la cual deseas copiar el mapeo.' });
+        return;
+    }
+    const body = new FormData();
+    body.append('accion', 'clonar_desde_proveedor');
+    body.append('id_provider', ID_PROVIDER);
+    body.append('id_provider_source', sourceId);
+    body.append('sobrescribir', sobrescribir);
+
+    fetch(BASE + 'ajax/forwarding_mapeos.php', { method: 'POST', body, credentials: 'same-origin' })
+        .then(r => r.json())
+        .then(data => {
+            if (data.success) {
+                Swal.fire({ icon: 'success', title: 'Mapeos clonados', text: data.message, timer: 1400, showConfirmButton: false })
+                    .then(() => location.reload());
+            } else {
+                Swal.fire({ icon: 'error', title: 'Error', text: data.message });
+            }
+        });
 }
 
 function nuevoEstadoMapeo() {

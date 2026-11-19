@@ -528,6 +528,13 @@ function onSlugChange() {
         if (!baseU.value) baseU.value = 'https://mlacostarica.shipedge.com/apirest/v41/oms';
         if (lblUser) lblUser.textContent = 'AccountID (Encabezado ShipEdge)';
         if (lblPass) lblPass.textContent = 'Key / API Key (Encabezado ShipEdge)';
+    } else if (slug === 'hlexpress' || slug.includes('hlexpress') || slug.startsWith('hl')) {
+        if (!authEp.value || authEp.value === '/api/AccountApi') authEp.value = '/shipments/return-reasons';
+        if (!orderEp.value || orderEp.value === '/api/Orders/OrderAndOrderDetail') orderEp.value = '/shipments';
+        authM.value = 'api_key';
+        fmt.value = 'json';
+        if (lblUser) lblUser.textContent = 'Usuario API (opcional)';
+        if (lblPass) lblPass.textContent = 'API Key (X-API-KEY)';
     } else {
         if (lblUser) lblUser.textContent = 'Usuario API';
         if (lblPass) lblPass.textContent = 'Contraseña API';
