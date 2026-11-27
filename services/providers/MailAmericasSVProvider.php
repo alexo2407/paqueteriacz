@@ -713,6 +713,13 @@ class MailAmericasSVProvider extends BaseProvider
             $cfg['default_country'],
             'SV',
         ]);
+        $buyerCountryIso = self::resolveCountryIso2($buyerCountryRaw, 'SV');
+        // Si pais_nombre dice El Salvador pero pais_codigo_iso en BD era 'ES' u otro valor, forzar 'SV'.
+        // Además, los servicios domésticos SAL* (ej. SALNDW00) de MailAmericas SV exigen estrictamente country='SV' (Error 012).
+        $paisNombreNorm = self::normalizeGeoText((string)($pedido['pais_nombre'] ?? ''));
+        if (str_contains($paisNombreNorm, 'salvador') || str_starts_with(strtoupper($service), 'SAL')) {
+            $buyerCountryIso = 'SV';
+        }
 
         $buyer = [
             'name'        => $this->firstNonEmpty([$mappedBuyer['name'] ?? '', $pedido['destinatario'] ?? '']),
@@ -721,7 +728,7 @@ class MailAmericasSVProvider extends BaseProvider
             'city'        => strtoupper($buyerCity),
             'state'       => self::resolveSvStateCode($buyerStateRaw, $cfg['default_state'] ?: 'SS'),
             'postal_code' => (string)$buyerPostal,
-            'country'     => self::resolveCountryIso2($buyerCountryRaw, 'SV'),
+            'country'     => $buyerCountryIso,
             'email'       => mb_substr($buyerEmail, 0, 100, 'UTF-8'),
         ];
         if ($buyerPhone !== '') {
