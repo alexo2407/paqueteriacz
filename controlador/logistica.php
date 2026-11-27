@@ -4176,7 +4176,7 @@ class LogisticaController {
     private function instanciarMailAmericasSVProvider(PDO $db): array
     {
         require_once __DIR__ . '/../services/providers/MailAmericasSVProvider.php';
-        $st = $db->prepare("SELECT * FROM forwarding_providers WHERE slug = 'mailamericas_sv' ORDER BY activo DESC, id DESC LIMIT 1");
+        $st = $db->prepare("SELECT * FROM forwarding_providers WHERE (slug = 'mailamericas_sv' OR slug LIKE '%mailamericas%') ORDER BY activo DESC, (slug = 'mailamericas_sv') DESC, id DESC LIMIT 1");
         $st->execute();
         $provRow = $st->fetch(PDO::FETCH_ASSOC);
         if (!$provRow) {
@@ -4236,7 +4236,7 @@ class LogisticaController {
             $trackingFilter = trim((string)($_GET['tracking_number'] ?? ''));
             $incluirFinales = !empty($_GET['incluir_finales']);
 
-            $where  = ["fl.status = 'success'", "fp.slug = 'mailamericas_sv'"];
+            $where  = ["fl.status = 'success'", "(fp.slug = 'mailamericas_sv' OR fp.slug LIKE '%mailamericas%')"];
             $params = [];
 
             if (!isSuperAdmin()) {
@@ -4447,7 +4447,7 @@ class LogisticaController {
                        p.numero_traking, fl.external_order_id
                 FROM pedidos p
                 LEFT JOIN forwarding_log fl ON fl.id_pedido = p.id AND fl.status = 'success'
-                LEFT JOIN forwarding_providers fp ON fp.id = fl.id_provider AND fp.slug = 'mailamericas_sv'
+                LEFT JOIN forwarding_providers fp ON fp.id = fl.id_provider AND (fp.slug = 'mailamericas_sv' OR fp.slug LIKE '%mailamericas%')
                 WHERE p.id = :id
                 ORDER BY fl.id DESC
                 LIMIT 1
@@ -4690,7 +4690,7 @@ class LogisticaController {
                 FROM forwarding_log fl
                 INNER JOIN forwarding_providers fp ON fp.id = fl.id_provider
                 INNER JOIN pedidos p ON p.id = fl.id_pedido
-                WHERE fl.id_pedido = :id AND fp.slug = 'mailamericas_sv' AND fl.status = 'success'
+                WHERE fl.id_pedido = :id AND (fp.slug = 'mailamericas_sv' OR fp.slug LIKE '%mailamericas%') AND fl.status = 'success'
                 ORDER BY fl.id DESC
                 LIMIT 1
             ");

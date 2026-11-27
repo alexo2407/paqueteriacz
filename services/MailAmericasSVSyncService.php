@@ -54,7 +54,7 @@ class MailAmericasSVSyncService
             'details'           => [],
         ];
 
-        $sqlProv = "SELECT * FROM forwarding_providers WHERE slug = 'mailamericas_sv' AND activo = 1";
+        $sqlProv = "SELECT * FROM forwarding_providers WHERE (slug = 'mailamericas_sv' OR slug LIKE '%mailamericas%') AND activo = 1";
         $paramsProv = [];
         if ($idProviderFilter !== null && $idProviderFilter > 0) {
             $sqlProv .= " AND id = :id_prov";

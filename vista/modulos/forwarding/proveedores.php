@@ -66,8 +66,9 @@ $proveedores = ForwardingModel::obtenerProveedores();
                     <?php foreach ($proveedores as $p):
                         $pCreds = json_decode($p['credentials'] ?? '{}', true) ?: [];
                         $pDefCfg = json_decode($p['default_config'] ?? '{}', true) ?: [];
-                        $isShipEdge = (($p['slug'] ?? '') === 'shipedge');
-                        $isMlaSv    = (($p['slug'] ?? '') === 'mailamericas_sv');
+                        $pSlugLower = strtolower((string)($p['slug'] ?? ''));
+                        $isShipEdge = ($pSlugLower === 'shipedge');
+                        $isMlaSv    = ($pSlugLower === 'mailamericas_sv' || str_contains($pSlugLower, 'mailamericas'));
                         $safeShipEdgeConfig = [
                             'shipping_method'   => $pCreds['shipping_method'] ?? $pDefCfg['shipping_method'] ?? '',
                             'carrier_name'      => $pCreds['carrier_name'] ?? $pDefCfg['carrier_name'] ?? '',
@@ -708,7 +709,7 @@ function onSlugChange() {
         if (!baseU.value) baseU.value = 'https://mlacostarica.shipedge.com/apirest/v41/oms';
         if (lblUser) lblUser.textContent = 'AccountID (Encabezado ShipEdge)';
         if (lblPass) lblPass.textContent = 'Key / API Key (Encabezado ShipEdge)';
-    } else if (slug === 'mailamericas_sv') {
+    } else if (slug === 'mailamericas_sv' || slug.includes('mailamericas')) {
         if (!authEp.value || authEp.value === '/api/AccountApi' || authEp.value === '/ping' || authEp.value === '/api/v1/events') authEp.value = 'https://tracking.mlasalvador.com/api/v2/events';
         if (!orderEp.value || orderEp.value === '/api/Orders/OrderAndOrderDetail' || orderEp.value === '/orders') orderEp.value = '/api/v1/admission';
         authM.value = 'api_key';
@@ -753,7 +754,7 @@ function toggleShipEdgeSection() {
 function toggleMailAmericasSvSection() {
     const slug = document.getElementById('provSlug').value.toLowerCase().trim();
     const el = document.getElementById('mailamericasSvSection');
-    if (el) el.style.display = (slug === 'mailamericas_sv') ? 'block' : 'none';
+    if (el) el.style.display = (slug === 'mailamericas_sv' || slug.includes('mailamericas')) ? 'block' : 'none';
 }
 
 function setMlaSvEnv(env) {
@@ -982,7 +983,7 @@ function saveProvider() {
 
     // Construir mailamericas_sv_config si aplica
     let mlaSvConfig = null;
-    if (slug === 'mailamericas_sv') {
+    if (slug === 'mailamericas_sv' || slug.includes('mailamericas')) {
         mlaSvConfig = {
             access_token:         document.getElementById('provPassword').value,
             service:              document.getElementById('mlaSvService').value || 'SALNDW00',

@@ -636,10 +636,13 @@ class MailAmericasSVProvider extends BaseProvider
         }
 
         $missingShipper = [];
-        foreach (['name', 'phone', 'address1'] as $reqField) {
+        foreach (['name', 'address1'] as $reqField) {
             if ($shipper[$reqField] === '') {
                 $missingShipper[] = "shipper.{$reqField}";
             }
+        }
+        if ($shipper['phone'] === '') {
+            unset($shipper['phone']);
         }
         if (!empty($missingShipper)) {
             throw new Exception(
@@ -651,7 +654,12 @@ class MailAmericasSVProvider extends BaseProvider
         // 4. Buyer (destinatario)
         $mappedBuyer = is_array($mapped['buyer'] ?? null) ? $mapped['buyer'] : [];
 
-        $buyerAddress = $this->firstNonEmpty([$mappedBuyer['address1'] ?? '', $pedido['direccion'] ?? '']);
+        $buyerAddress = $this->firstNonEmpty([
+            $mappedBuyer['address1'] ?? '',
+            $pedido['direccion'] ?? '',
+            $pedido['Location'] ?? '',
+            $pedido['betweenStreets'] ?? '',
+        ]);
         $extraAddr = trim((string)($pedido['betweenStreets'] ?? ''));
         if ($buyerAddress !== '' && $extraAddr !== '' && stripos($buyerAddress, $extraAddr) === false) {
             $buyerAddress .= ', ' . $extraAddr;
@@ -715,8 +723,10 @@ class MailAmericasSVProvider extends BaseProvider
             'postal_code' => (string)$buyerPostal,
             'country'     => self::resolveCountryIso2($buyerCountryRaw, 'SV'),
             'email'       => mb_substr($buyerEmail, 0, 100, 'UTF-8'),
-            'phone'       => $buyerPhone,
         ];
+        if ($buyerPhone !== '') {
+            $buyer['phone'] = $buyerPhone;
+        }
 
         $buyerAddr2 = $this->firstNonEmpty([$mappedBuyer['address2'] ?? '', $pedido['Location'] ?? '', $pedido['barrio_nombre'] ?? '']);
         if ($buyerAddr2 !== '' && stripos($buyerAddress, $buyerAddr2) === false) {
@@ -734,14 +744,14 @@ class MailAmericasSVProvider extends BaseProvider
         }
 
         $missingBuyer = [];
-        foreach (['name', 'address1', 'phone'] as $reqField) {
+        foreach (['name', 'address1'] as $reqField) {
             if ($buyer[$reqField] === '') {
                 $missingBuyer[] = "buyer.{$reqField}";
             }
         }
         if (!empty($missingBuyer)) {
             throw new Exception(
-                "MailAmericas El Salvador: Pedido #{$orderId} sin campos obligatorios del destinatario (" . implode(', ', $missingBuyer) . ').'
+                "MailAmericas El Salvador: Pedido #{$orderId} sin campos obligatorios del destinatario (" . implode(', ', $missingBuyer) . '). Edita el pedido y completa el nombre y dirección de entrega.'
             );
         }
 

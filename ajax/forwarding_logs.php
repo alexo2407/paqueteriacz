@@ -426,7 +426,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 echo json_encode(['success' => false, 'message' => 'Log de forwarding no encontrado']);
                 exit;
             }
-            if (($row['slug'] ?? '') !== 'mailamericas_sv') {
+            if (!str_contains(strtolower((string)($row['slug'] ?? '')), 'mailamericas')) {
                 echo json_encode(['success' => false, 'message' => 'La consulta directa de eventos solo aplica a MailAmericas El Salvador en esta acción.']);
                 exit;
             }
@@ -487,7 +487,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             ");
             $st->execute([':id' => $logId]);
             $row = $st->fetch(PDO::FETCH_ASSOC);
-            if (!$row || ($row['slug'] ?? '') !== 'mailamericas_sv') {
+            if (!$row || !str_contains(strtolower((string)($row['slug'] ?? '')), 'mailamericas')) {
                 echo json_encode(['success' => false, 'message' => 'Log de MailAmericas El Salvador no encontrado.']);
                 exit;
             }

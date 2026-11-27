@@ -566,7 +566,7 @@ class ForwardingService
                 } catch (Exception $exUpd) {
                     error_log("ForwardingService::ejecutarForwarding error al actualizar pedido ShipEdge: " . $exUpd->getMessage());
                 }
-            } elseif ($slug === 'mailamericas_sv') {
+            } elseif (str_contains(strtolower((string)$slug), 'mailamericas')) {
                 $mlaTracking = (string)($resultado['tracking_number'] ?? $resultado['numero_guia'] ?? '');
                 $mlaCourier  = (string)($regla['provider_nombre'] ?? 'MailAmericas El Salvador');
                 try {
@@ -720,14 +720,18 @@ class ForwardingService
         $slug = $regla['slug'];
 
         // Si el slug tiene una clase dedicada, usarla.
-        // Si no, usar DynamicProvider como fallback genérico (configurable por UI).
-        if (isset(self::$providerMap[$slug])) {
-            $className = self::$providerMap[$slug];
+        // Soportar también múltiples instancias de MailAmericas SV (ej. mailamericas_sv_qa, mailamericas_sv_prod).
+        $slugNorm = strtolower(trim((string)$slug));
+        if (isset(self::$providerMap[$slugNorm])) {
+            $className = self::$providerMap[$slugNorm];
             $filePath  = __DIR__ . '/providers/' . $className . '.php';
             if (!file_exists($filePath)) {
                 throw new Exception("Archivo de provider no encontrado: $filePath");
             }
             require_once $filePath;
+        } elseif (str_contains($slugNorm, 'mailamericas')) {
+            $className = 'MailAmericasSVProvider';
+            require_once __DIR__ . '/providers/MailAmericasSVProvider.php';
         } else {
             // Fallback a DynamicProvider para cualquier slug creado desde la UI
             $className = 'DynamicProvider';
@@ -790,12 +794,15 @@ class ForwardingService
     public static function testConexion(array $providerData)
     {
         try {
-            $slug = $providerData['slug'] ?? 'logispro';
+            $slug = strtolower(trim((string)($providerData['slug'] ?? 'logispro')));
 
             // Si el slug tiene clase dedicada, usarla; si no, DynamicProvider.
             if (isset(self::$providerMap[$slug])) {
                 $className = self::$providerMap[$slug];
                 require_once __DIR__ . '/providers/' . $className . '.php';
+            } elseif (str_contains($slug, 'mailamericas')) {
+                $className = 'MailAmericasSVProvider';
+                require_once __DIR__ . '/providers/MailAmericasSVProvider.php';
             } else {
                 $className = 'DynamicProvider';
                 require_once __DIR__ . '/providers/DynamicProvider.php';
@@ -821,7 +828,7 @@ class ForwardingService
                 $className::clearAuthCache();
             }
 
-            if ($slug === 'mailamericas_sv' && method_exists($provider, 'testConnection')) {
+            if (($slug === 'mailamericas_sv' || str_contains($slug, 'mailamericas')) && method_exists($provider, 'testConnection')) {
                 return $provider->testConnection();
             }
 

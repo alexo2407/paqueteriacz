@@ -163,11 +163,12 @@ switch ($accion) {
                 ForwardingModel::sembrarEstadosShipEdge();
                 $actuales = ForwardingModel::obtenerMapeosEstados('shipedge');
             }
-        } elseif ($slug === 'mailamericas_sv') {
-            $actuales = ForwardingModel::obtenerMapeosEstados('mailamericas_sv');
+        } elseif ($slug === 'mailamericas_sv' || str_contains($slug, 'mailamericas')) {
+            $slugMla = $slug ?: 'mailamericas_sv';
+            $actuales = ForwardingModel::obtenerMapeosEstados($slugMla);
             if (empty($actuales)) {
-                ForwardingModel::sembrarEstadosMailAmericasSV('mailamericas_sv');
-                $actuales = ForwardingModel::obtenerMapeosEstados('mailamericas_sv');
+                ForwardingModel::sembrarEstadosMailAmericasSV($slugMla);
+                $actuales = ForwardingModel::obtenerMapeosEstados($slugMla);
             }
         } else {
             $actuales = ForwardingModel::obtenerMapeosEstados($slug ?: null);
@@ -348,7 +349,8 @@ switch ($accion) {
             $slug     = $provData['slug'] ?? '';
             $warnings = [];
 
-            if (empty($mapeos) && !in_array($slug, ['c807', 'shipedge', 'mailamericas_sv'], true)) {
+            $isMlaSvSlug = ($slug === 'mailamericas_sv' || str_contains(strtolower((string)$slug), 'mailamericas'));
+            if (empty($mapeos) && !in_array($slug, ['c807', 'shipedge'], true) && !$isMlaSvSlug) {
                 $respuesta = ['success' => false, 'message' => 'No hay mapeos configurados para este proveedor'];
                 break;
             }
@@ -373,7 +375,7 @@ switch ($accion) {
                 $provider = new ShipEdgeProvider($provData['base_url'] ?? 'https://mlacostarica.shipedge.com/apirest/v41/oms', $creds, $cfg);
                 $payload = $provider->mapearCampos($pedido, $pedido['productos'] ?? [], []);
                 $payload = ShipEdgeProvider::sanitizeSensitiveData($payload);
-            } elseif ($slug === 'mailamericas_sv') {
+            } elseif ($isMlaSvSlug) {
                 require_once __DIR__ . '/../services/providers/MailAmericasSVProvider.php';
                 $cfg = json_decode($provData['default_config'] ?? '{}', true) ?: [];
                 $creds = json_decode($provData['credentials'] ?? '{}', true) ?: [];

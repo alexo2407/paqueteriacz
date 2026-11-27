@@ -394,7 +394,8 @@ function renderLogs(logs, total) {
         const canAct = (l.status === 'paused' || l.status === 'failed' || l.status === 'pending' || l.status === 'cancelled');
         const canDispatch = (l.status === 'paused' || l.status === 'failed' || l.status === 'pending');
         const mlaMeta = extractMlaSvMeta(l);
-        const isMlaSvSuccess = (l.provider_slug === 'mailamericas_sv' && l.status === 'success');
+        const isMlaSvSlug = ((l.provider_slug || '').toLowerCase().includes('mailamericas'));
+        const isMlaSvSuccess = (isMlaSvSlug && l.status === 'success');
 
         return `
         <tr>
@@ -969,9 +970,10 @@ function showDetail(idx) {
             btnLabel.style.display = 'none';
         }
     }
+    const isMlaSvModal = ((l.provider_slug || '').toLowerCase().includes('mailamericas'));
     const btnEvents = document.getElementById('btnModalEvents');
     if (btnEvents) {
-        if (l.provider_slug === 'mailamericas_sv' && l.status === 'success' && l.external_order_id) {
+        if (isMlaSvModal && l.status === 'success' && l.external_order_id) {
             btnEvents.dataset.tracking = l.external_order_id;
             btnEvents.style.display = 'inline-flex';
         } else {
@@ -980,7 +982,7 @@ function showDetail(idx) {
     }
     const btnCancelLbl = document.getElementById('btnModalCancelLabel');
     if (btnCancelLbl) {
-        if (l.provider_slug === 'mailamericas_sv' && l.status === 'success' && l.external_order_id) {
+        if (isMlaSvModal && l.status === 'success' && l.external_order_id) {
             btnCancelLbl.dataset.tracking = l.external_order_id;
             btnCancelLbl.style.display = 'inline-flex';
         } else {

@@ -92,7 +92,7 @@ class CSVPedidoValidator
                     SELECT DISTINCT fr.id_cliente 
                     FROM forwarding_rules fr
                     INNER JOIN forwarding_providers fp ON fp.id = fr.id_provider
-                    WHERE fp.slug IN ('c807', 'mailamericas_sv') AND fr.activo = 1 AND fp.activo = 1
+                    WHERE (fp.slug IN ('c807', 'mailamericas_sv') OR fp.slug LIKE '%mailamericas%') AND fr.activo = 1 AND fp.activo = 1
                 ");
                 $this->clientesC807 = array_map('intval', $stC807->fetchAll(PDO::FETCH_COLUMN) ?: []);
             } catch (Exception $eIgnored) {

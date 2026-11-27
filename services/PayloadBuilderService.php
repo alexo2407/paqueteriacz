@@ -124,6 +124,17 @@ class PayloadBuilderService
         $pedido['_total_units']  = max(1, $totalUnits);
         $pedido['_now_datetime'] = date('Y-m-d\TH:i:s');
         $pedido['_today']        = date('Y-m-d');
+        if (empty($pedido['_sale_date_iso_sv'])) {
+            try {
+                $tzSv = new DateTimeZone('America/El_Salvador');
+                $rawDt = $pedido['fecha_creacion'] ?? $pedido['fecha_ingreso'] ?? $pedido['created_at'] ?? null;
+                $dtSv = (!empty($rawDt)) ? new DateTime((string)$rawDt, $tzSv) : new DateTime('now', $tzSv);
+                $dtSv->setTimezone($tzSv);
+                $pedido['_sale_date_iso_sv'] = $dtSv->format('Y-m-d\TH:i:sP');
+            } catch (Exception $eDt) {
+                $pedido['_sale_date_iso_sv'] = date('Y-m-d\TH:i:s') . '-06:00';
+            }
+        }
 
         // _tipo_servicio: CCE si precio_total_local > 0, sino SER
         $montoTotal = (float)($pedido['precio_total_local'] ?? 0);

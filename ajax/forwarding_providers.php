@@ -100,7 +100,7 @@ if ($method === 'POST') {
                 $input['userName']    = $accId;
                 $input['password']    = $apiKey;
                 $input['auth_method'] = 'api_key';
-            } elseif ($slugNorm === 'mailamericas_sv') {
+            } elseif ($slugNorm === 'mailamericas_sv' || str_contains($slugNorm, 'mailamericas')) {
                 require_once __DIR__ . '/../services/providers/MailAmericasSVProvider.php';
                 $rawBaseUrl = trim((string)($input['base_url'] ?? ''));
                 $tokenFromUrl = MailAmericasSVProvider::extractAccessTokenFromUrl($rawBaseUrl);
@@ -146,7 +146,7 @@ if ($method === 'POST') {
                 $credsToSave['default_country']   = trim((string)($shipedgeCfg['default_country'] ?? ''));
                 $credsToSave['currency_code']     = strtoupper(trim((string)($shipedgeCfg['currency_code'] ?? '')));
                 $credsToSave['enable_sold_price'] = !empty($shipedgeCfg['enable_sold_price']);
-            } elseif ($slugNorm === 'mailamericas_sv') {
+            } elseif ($slugNorm === 'mailamericas_sv' || str_contains($slugNorm, 'mailamericas')) {
                 $credsToSave['access_token'] = $input['password'];
             }
 
@@ -155,7 +155,7 @@ if ($method === 'POST') {
             if ($slugNorm === 'shipedge') {
                 $defaultAuthEp = '/ping';
                 $defaultOrderEp = '/orders';
-            } elseif ($slugNorm === 'mailamericas_sv') {
+            } elseif ($slugNorm === 'mailamericas_sv' || str_contains($slugNorm, 'mailamericas')) {
                 $defaultAuthEp = 'https://tracking.mlasalvador.com/api/v2/events';
                 $defaultOrderEp = '/api/v1/admission';
             }
@@ -197,7 +197,7 @@ if ($method === 'POST') {
                     echo json_encode(['success' => false, 'message' => $e->getMessage()]);
                     exit;
                 }
-            } elseif ($slugEffective === 'mailamericas_sv' && !empty($input['base_url'])) {
+            } elseif (($slugEffective === 'mailamericas_sv' || str_contains($slugEffective, 'mailamericas')) && !empty($input['base_url'])) {
                 require_once __DIR__ . '/../services/providers/MailAmericasSVProvider.php';
                 $tokFromUrl = MailAmericasSVProvider::extractAccessTokenFromUrl($input['base_url']);
                 if ($tokFromUrl !== '' && empty($input['password'])) {
@@ -230,7 +230,7 @@ if ($method === 'POST') {
                 $creds['password'] = $input['password'];
                 if ($slugEffective === 'shipedge') {
                     $creds['api_key'] = $input['password'];
-                } elseif ($slugEffective === 'mailamericas_sv') {
+                } elseif ($slugEffective === 'mailamericas_sv' || str_contains($slugEffective, 'mailamericas')) {
                     $creds['access_token'] = trim((string)$input['password']);
                 }
                 $updateCreds = true;
@@ -303,8 +303,9 @@ if ($method === 'POST') {
                 }
             }
 
+            $isMlaSvTest = ($slug === 'mailamericas_sv' || str_contains(strtolower((string)$slug), 'mailamericas'));
             if (empty($authMethod)) {
-                $authMethod = (in_array($slug, ['hlexpress', 'shipedge', 'mailamericas_sv'], true)) ? 'api_key' : 'bearer_jwt';
+                $authMethod = (in_array($slug, ['hlexpress', 'shipedge'], true) || $isMlaSvTest) ? 'api_key' : 'bearer_jwt';
             }
 
             if ($slug === 'shipedge') {
@@ -319,7 +320,7 @@ if ($method === 'POST') {
                     echo json_encode(['success' => false, 'message' => 'AccountID y Key son obligatorios para probar la conexión con ShipEdge (POST /ping).']);
                     exit;
                 }
-            } elseif ($slug === 'mailamericas_sv') {
+            } elseif ($isMlaSvTest) {
                 require_once __DIR__ . '/../services/providers/MailAmericasSVProvider.php';
                 $rawUrl = trim((string)($input['base_url'] ?? ''));
                 if (empty($testPass)) {
@@ -357,7 +358,7 @@ if ($method === 'POST') {
             $defaultOrderEpTest = '/api/Orders/OrderAndOrderDetail';
             if ($slug === 'shipedge') {
                 $defaultOrderEpTest = '/orders';
-            } elseif ($slug === 'mailamericas_sv') {
+            } elseif ($isMlaSvTest) {
                 $defaultOrderEpTest = '/api/v1/admission';
             }
             $orderEpTest = !empty($input['order_endpoint'])
