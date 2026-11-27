@@ -92,17 +92,23 @@ class MailAmericasSVSyncService
             }
 
             // Buscar pedidos enviados exitosamente a este proveedor cuyo estado interno no sea final
+            // Nota: se consultan p.numero_traking y fl.external_order_id por separado para evitar
+            // errores de mezcla de collations (SQLSTATE 1267) entre tablas pedidos y forwarding_log.
             $limitSql = max(1, min(500, $maxOrders));
             $stOrd = $db->prepare("
                 SELECT p.id AS id_pedido,
                        p.numero_orden,
                        p.id_estado,
-                       COALESCE(NULLIF(p.numero_traking, ''), fl.external_order_id) AS tracking_number
+                       p.numero_traking,
+                       SUBSTRING_INDEX(GROUP_CONCAT(fl.external_order_id ORDER BY fl.id DESC SEPARATOR '||'), '||', 1) AS external_order_id
                 FROM forwarding_log fl
                 INNER JOIN pedidos p ON p.id = fl.id_pedido
                 WHERE fl.id_provider = :id_provider
                   AND fl.status = 'success'
-                  AND COALESCE(NULLIF(p.numero_traking, ''), fl.external_order_id, '') <> ''
+                  AND (
+                      (p.numero_traking IS NOT NULL AND TRIM(p.numero_traking) <> '')
+                      OR (fl.external_order_id IS NOT NULL AND TRIM(fl.external_order_id) <> '')
+                  )
                   AND p.id_estado NOT IN ({$finalPlaceholders})
                 GROUP BY p.id
                 ORDER BY MAX(fl.id) DESC
@@ -118,8 +124,12 @@ class MailAmericasSVSyncService
             // Mapear tracking -> pedido
             $byTracking = [];
             foreach ($orders as $ord) {
-                $trk = trim((string)$ord['tracking_number']);
+                $trk = trim((string)($ord['numero_traking'] ?? ''));
+                if ($trk === '') {
+                    $trk = trim((string)($ord['external_order_id'] ?? ''));
+                }
                 if ($trk !== '') {
+                    $ord['tracking_number'] = $trk;
                     $byTracking[$trk] = $ord;
                 }
             }

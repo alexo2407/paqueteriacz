@@ -4262,12 +4262,13 @@ class LogisticaController {
                     p.direccion,
                     p.fecha_ingreso,
                     p.id_estado,
+                    p.numero_traking,
                     COALESCE(ep.nombre_estado, 'Sin Estado') AS estado_interno,
                     COALESCE(uc.nombre, 'N/A') AS nombre_cliente,
                     COALESCE(d.nombre, '') AS departamento_nombre,
                     COALESCE(m.nombre, '') AS municipio_nombre,
                     MAX(fl.id) AS log_id,
-                    SUBSTRING_INDEX(GROUP_CONCAT(COALESCE(NULLIF(p.numero_traking, ''), fl.external_order_id) ORDER BY fl.id DESC SEPARATOR '||'), '||', 1) AS tracking_number,
+                    SUBSTRING_INDEX(GROUP_CONCAT(fl.external_order_id ORDER BY fl.id DESC SEPARATOR '||'), '||', 1) AS external_order_id,
                     SUBSTRING_INDEX(GROUP_CONCAT(fl.response_payload ORDER BY fl.id DESC SEPARATOR '|||SEP|||'), '|||SEP|||', 1) AS response_payload
                 FROM forwarding_log fl
                 INNER JOIN forwarding_providers fp ON fp.id = fl.id_provider
@@ -4277,14 +4278,29 @@ class LogisticaController {
                 LEFT JOIN departamentos d ON d.id = p.id_departamento
                 LEFT JOIN municipios m ON m.id = p.id_municipio
                 WHERE " . implode(' AND ', $where) . "
+                  AND (
+                      (p.numero_traking IS NOT NULL AND TRIM(p.numero_traking) <> '')
+                      OR (fl.external_order_id IS NOT NULL AND TRIM(fl.external_order_id) <> '')
+                  )
                 GROUP BY p.id
-                HAVING tracking_number IS NOT NULL AND TRIM(tracking_number) <> ''
                 ORDER BY p.id DESC
                 LIMIT 100
             ";
             $stOrd = $db->prepare($sql);
             $stOrd->execute($params);
-            $rows = $stOrd->fetchAll(PDO::FETCH_ASSOC) ?: [];
+            $rawRows = $stOrd->fetchAll(PDO::FETCH_ASSOC) ?: [];
+            $rows = [];
+            foreach ($rawRows as $rr) {
+                $trkResolved = trim((string)($rr['numero_traking'] ?? ''));
+                if ($trkResolved === '') {
+                    $trkResolved = trim((string)($rr['external_order_id'] ?? ''));
+                }
+                if ($trkResolved === '') {
+                    continue;
+                }
+                $rr['tracking_number'] = $trkResolved;
+                $rows[] = $rr;
+            }
 
             if ($trackingFilter !== '') {
                 $rows = array_values(array_filter($rows, fn($r) => stripos((string)$r['tracking_number'], $trackingFilter) !== false));
@@ -4428,7 +4444,7 @@ class LogisticaController {
             $db = (new Conexion())->conectar();
             $stPed = $db->prepare("
                 SELECT p.id, p.numero_orden, p.destinatario, p.id_proveedor, p.id_cliente,
-                       COALESCE(NULLIF(p.numero_traking, ''), fl.external_order_id) AS tracking_number
+                       p.numero_traking, fl.external_order_id
                 FROM pedidos p
                 LEFT JOIN forwarding_log fl ON fl.id_pedido = p.id AND fl.status = 'success'
                 LEFT JOIN forwarding_providers fp ON fp.id = fl.id_provider AND fp.slug = 'mailamericas_sv'
@@ -4445,7 +4461,10 @@ class LogisticaController {
                 exit;
             }
 
-            $tracking = trim((string)($ped['tracking_number'] ?? ''));
+            $tracking = trim((string)($ped['numero_traking'] ?? ''));
+            if ($tracking === '') {
+                $tracking = trim((string)($ped['external_order_id'] ?? ''));
+            }
             if ($tracking === '') {
                 echo json_encode(['success' => false, 'message' => 'Este pedido aún no tiene número de tracking asignado.'], JSON_UNESCAPED_UNICODE);
                 exit;
@@ -4529,7 +4548,7 @@ class LogisticaController {
 
                 $stPed = $db->prepare("
                     SELECT p.id, p.numero_orden, p.id_estado, p.id_proveedor, p.id_cliente,
-                           COALESCE(NULLIF(p.numero_traking, ''), fl.external_order_id) AS tracking_number
+                           p.numero_traking, fl.external_order_id
                     FROM pedidos p
                     LEFT JOIN forwarding_log fl ON fl.id_pedido = p.id AND fl.status = 'success' AND fl.id_provider = :id_prov
                     WHERE p.id = :id
@@ -4544,7 +4563,13 @@ class LogisticaController {
                     continue;
                 }
 
-                $tracking = trim((string)($item['tracking_number'] ?? $ped['tracking_number'] ?? ''));
+                $tracking = trim((string)($item['tracking_number'] ?? ''));
+                if ($tracking === '') {
+                    $tracking = trim((string)($ped['numero_traking'] ?? ''));
+                }
+                if ($tracking === '') {
+                    $tracking = trim((string)($ped['external_order_id'] ?? ''));
+                }
                 $idEstadoOverride = isset($item['id_estado_nuevo']) && (int)$item['id_estado_nuevo'] > 0
                     ? (int)$item['id_estado_nuevo']
                     : 0;
