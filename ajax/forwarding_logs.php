@@ -444,7 +444,98 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             }
             $provider = new MailAmericasSVProvider($row['base_url'], $creds, $cfg);
             $eventsRes = $provider->getEvents($tracking);
+
+            // Si el usuario solicitó sincronizar el estado al pedido (o aplicar eventos nuevos)
+            if (!empty($body['sync_status']) && !empty($eventsRes['success']) && !empty($eventsRes['events'])) {
+                require_once __DIR__ . '/../services/MailAmericasSVSyncService.php';
+                $eventsRes['sync_result'] = MailAmericasSVSyncService::sincronizarPedidoIndividual(
+                    $db,
+                    (int)$row['id_pedido'],
+                    (int)$row['id_provider'],
+                    $tracking,
+                    $eventsRes['events']
+                );
+            }
+
             echo json_encode($eventsRes, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+            exit;
+        } catch (Exception $e) {
+            echo json_encode(['success' => false, 'message' => $e->getMessage()]);
+            exit;
+        }
+    }
+
+    // ── Anular etiqueta en MailAmericas El Salvador (PUT /api/v1/package/cancel) ──
+    if ($action === 'anular_etiqueta_mla_sv') {
+        $logId   = (int)($body['id'] ?? 0);
+        $details = trim((string)($body['details'] ?? 'Anulado desde PaqueteMaster'));
+        if ($logId <= 0) {
+            echo json_encode(['success' => false, 'message' => 'ID de log inválido']);
+            exit;
+        }
+        try {
+            $db = (new Conexion())->conectar();
+            $st = $db->prepare("
+                SELECT fl.id, fl.id_pedido, fl.id_provider, fl.external_order_id, fl.response_payload,
+                       fp.slug, fp.base_url, fp.credentials, fp.default_config,
+                       p.id_estado, p.numero_orden
+                FROM forwarding_log fl
+                INNER JOIN forwarding_providers fp ON fp.id = fl.id_provider
+                LEFT JOIN pedidos p ON p.id = fl.id_pedido
+                WHERE fl.id = :id
+                LIMIT 1
+            ");
+            $st->execute([':id' => $logId]);
+            $row = $st->fetch(PDO::FETCH_ASSOC);
+            if (!$row || ($row['slug'] ?? '') !== 'mailamericas_sv') {
+                echo json_encode(['success' => false, 'message' => 'Log de MailAmericas El Salvador no encontrado.']);
+                exit;
+            }
+            $resp = json_decode($row['response_payload'] ?? '{}', true) ?: [];
+            $code = trim((string)($resp['_paquetemaster_meta']['tracking_number'] ?? $row['external_order_id'] ?? $row['numero_orden'] ?? ''));
+            if ($code === '') {
+                echo json_encode(['success' => false, 'message' => 'No se encontró tracking number ni número de orden para anular.']);
+                exit;
+            }
+
+            require_once __DIR__ . '/../services/providers/MailAmericasSVProvider.php';
+            $creds = json_decode($row['credentials'] ?? '{}', true) ?: [];
+            $cfg   = json_decode($row['default_config'] ?? '{}', true) ?: [];
+            $provider = new MailAmericasSVProvider($row['base_url'], $creds, $cfg);
+            $cancelRes = $provider->cancelLabel($code, $details);
+
+            // Marcar log como cancelado
+            ForwardingModel::actualizarLog($logId, [
+                'status'        => 'cancelled',
+                'error_message' => 'Etiqueta anulada en MailAmericas (' . $code . '): ' . mb_substr($details, 0, 200, 'UTF-8'),
+            ]);
+
+            // Actualizar pedido a Cancelado (ID 6) si aún no estaba entregado ni cancelado y notificar
+            $idPedido = (int)($row['id_pedido'] ?? 0);
+            $estadoAnt = (int)($row['id_estado'] ?? 0);
+            if ($idPedido > 0 && !in_array($estadoAnt, [3, 6], true)) {
+                $db->prepare("UPDATE pedidos SET id_estado = 6 WHERE id = :id")->execute([':id' => $idPedido]);
+                try {
+                    $db->prepare("
+                        INSERT INTO pedidos_historial_estados (id_pedido, id_estado_anterior, id_estado_nuevo, id_usuario, observaciones, created_at)
+                        VALUES (:id_pedido, :ant, 6, :usr, :obs, NOW())
+                    ")->execute([
+                        ':id_pedido' => $idPedido,
+                        ':ant'       => $estadoAnt,
+                        ':usr'       => $_SESSION['user_id'] ?? null,
+                        ':obs'       => "MailAmericasSV [cancel] → [PF-5] Etiqueta {$code} anulada vía API: {$details}",
+                    ]);
+                } catch (Exception $exH) {}
+
+                require_once __DIR__ . '/../utils/LogisticaNotifHelper.php';
+                LogisticaNotifHelper::notificarPedido($idPedido, LogisticaNotifHelper::ACCION_ESTADO_CAMBIADO, 'Cancelado');
+            }
+
+            echo json_encode([
+                'success' => true,
+                'message' => $cancelRes['message'] ?? 'Etiqueta anulada correctamente en MailAmericas.',
+                'code'    => $code,
+            ], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
             exit;
         } catch (Exception $e) {
             echo json_encode(['success' => false, 'message' => $e->getMessage()]);

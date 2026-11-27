@@ -117,6 +117,9 @@ if ($tieneC807) {
     $tieneHLExpress = false;
 }
 
+// Verificar si el usuario actual tiene regla/pedidos asociados a MailAmericas El Salvador
+$tieneMailAmericasSV = tieneAccesoMailAmericasSV((int)($userId ?? 0));
+
 
 // Colores semánticos por categoría funcional (hex + texto)
 // ORDEN IMPORTA: claves específicas primero (evita match prematuro)
@@ -363,6 +366,7 @@ include "vista/includes/header.php";
     $showLiq        = ($activeTab === 'liq')        ? 'active' : '';
     $showNovedades  = ($activeTab === 'novedades')  ? 'active' : '';
     $showC807       = ($activeTab === 'c807')       ? 'active' : '';
+    $showMlaSv      = ($activeTab === 'mailamericas_sv') ? 'active' : '';
 
     $panePedidos    = ($activeTab === 'pedidos')    ? 'show active' : '';
     $paneUpdates    = ($activeTab === 'updates')    ? 'show active' : '';
@@ -370,6 +374,7 @@ include "vista/includes/header.php";
     $paneLiq        = ($activeTab === 'liq')        ? 'show active' : '';
     $paneNovedades  = ($activeTab === 'novedades')  ? 'show active' : '';
     $paneC807       = ($activeTab === 'c807')       ? 'show active' : '';
+    $paneMlaSv      = ($activeTab === 'mailamericas_sv') ? 'show active' : '';
 
     // Usar el total de pedidos de la paginación, no solo los de la página actual
     $countActivos = $data['pagination']['total'] ?? count($pedidosActivos);
@@ -480,6 +485,23 @@ include "vista/includes/header.php";
                     <span>Estados C807</span>
                     <span class="badge rounded-pill text-dark" id="badgeC807Count"
                         style="background:#f39c12;">...</span>
+                </button>
+            </li>
+        <?php endif; ?>
+
+        <!-- Tab: Control de Estados MailAmericas El Salvador (Proveedor/Usuario con regla asociada) -->
+        <?php if ($tieneMailAmericasSV): ?>
+            <li class="nav-item" role="presentation">
+                <button class="nav-link <?= $showMlaSv ?> d-flex align-items-center gap-2"
+                    id="pills-mla-sv-tab"
+                    data-bs-toggle="pill"
+                    data-bs-target="#pills-mla-sv"
+                    type="button"
+                    onclick="history.pushState(null, '', '?tab=mailamericas_sv'); cargarEstadosMlaSvTab(false);">
+                    <i class="bi bi-send-check text-primary"></i>
+                    <span>Estados MailAmericas</span>
+                    <span class="badge rounded-pill text-white" id="badgeMlaSvCount"
+                        style="background:#2563eb;">...</span>
                 </button>
             </li>
         <?php endif; ?>
@@ -5543,6 +5565,465 @@ include "vista/includes/header.php";
                             cargarEstadosC807Tab(false, 1);
                         }
                     }, 600);
+                }
+            });
+        })();
+    </script>
+<?php endif; ?>
+
+<?php if ($tieneMailAmericasSV): ?>
+    <style>
+        .mlasv-kpi-card {
+            cursor: pointer;
+            border-radius: 10px;
+            border: 1.5px solid #e9ecef;
+            background: #fff;
+            transition: all 0.2s ease;
+            user-select: none;
+        }
+        .mlasv-kpi-card:hover {
+            border-color: #2563eb;
+            transform: translateY(-2px);
+            box-shadow: 0 4px 12px rgba(37, 99, 235, 0.12);
+        }
+        .mlasv-kpi-card.active {
+            border-color: #2563eb;
+            background: #eff6ff;
+            box-shadow: 0 2px 8px rgba(37, 99, 235, 0.16);
+        }
+    </style>
+
+    <!-- Modal: Historial Completo MailAmericas SV vs Tracking Interno -->
+    <div class="modal fade" id="modalHistoriaMlaSv" tabindex="-1" aria-hidden="true">
+        <div class="modal-dialog modal-xl modal-dialog-scrollable">
+            <div class="modal-content border-0 shadow">
+                <div class="modal-header text-white" style="background: linear-gradient(135deg, #1e3a8a 0%, #2563eb 100%);">
+                    <div>
+                        <h5 class="modal-title fw-bold mb-0">
+                            <i class="bi bi-clock-history me-2"></i>Tracking MailAmericas El Salvador vs Sistema Interno
+                        </h5>
+                        <small class="opacity-75" id="modalHistoriaMlaSvSubtitulo">Consultando tracking...</small>
+                    </div>
+                    <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal" aria-label="Cerrar"></button>
+                </div>
+                <div class="modal-body bg-light" id="modalHistoriaMlaSvBody">
+                    <div class="text-center py-5">
+                        <div class="spinner-border text-primary" role="status"></div>
+                    </div>
+                </div>
+                <div class="modal-footer bg-white">
+                    <button type="button" class="btn btn-secondary btn-sm" data-bs-dismiss="modal">Cerrar</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        (function() {
+            const tabContent = document.getElementById('pills-tabContent');
+            if (!tabContent) return;
+
+            const BASE_MLA = '<?= RUTA_URL ?>';
+            let mlaSvLoadedOnce = false;
+            let mlaSvEtapa = 'todos';
+            let mlaSvItems = [];
+            let mlaSvEstadosDisponibles = [];
+
+            function escMla(s) {
+                const d = document.createElement('div');
+                d.textContent = s == null ? '' : String(s);
+                return d.innerHTML;
+            }
+
+            const mlaPane = document.createElement('div');
+            mlaPane.className = 'tab-pane fade <?= $paneMlaSv ?>';
+            mlaPane.id = 'pills-mla-sv';
+            mlaPane.setAttribute('role', 'tabpanel');
+            mlaPane.innerHTML = `
+                <div class="card border-0 shadow-sm mb-4">
+                    <div class="card-header bg-white border-bottom pt-3 pb-3 d-flex justify-content-between align-items-center flex-wrap gap-2">
+                        <div class="d-flex align-items-center gap-2 flex-wrap">
+                            <i class="bi bi-send-check fs-5 text-primary"></i>
+                            <span class="fw-bold text-dark">Control de Estados MailAmericas El Salvador (API v2)</span>
+                            <span class="badge rounded-pill bg-primary text-white" id="mlaSvHeaderCount">0</span>
+                            <small class="text-muted ms-2" id="mlaSvLastRefreshLabel"></small>
+                        </div>
+                        <div class="d-flex gap-2 align-items-center flex-wrap">
+                            <button class="btn btn-sm btn-success fw-semibold d-none" id="btnMlaSvAplicarMasivo" onclick="aplicarEstadosMlaSvSeleccionados()">
+                                <i class="bi bi-check2-all me-1"></i>Aplicar Cambios Seleccionados (<span id="mlaSvSelectedCount">0</span>)
+                            </button>
+                            <button class="btn btn-sm btn-primary fw-semibold d-flex align-items-center gap-1" onclick="cargarEstadosMlaSvTab(true)">
+                                <i class="bi bi-arrow-clockwise" id="mlaSvRefreshIcon"></i>
+                                <span>Refrescar Estados</span>
+                            </button>
+                        </div>
+                    </div>
+
+                    <div class="card-body pb-3">
+                        <div class="row g-2 mb-3" id="mlaSvKpiRow">
+                            <div class="col-6 col-md">
+                                <div class="mlasv-kpi-card p-2 text-center active" data-etapa="todos" onclick="seleccionarEtapaMlaSv('todos')">
+                                    <div class="fs-4 fw-bold text-dark" id="mlaKpiTodos">0</div>
+                                    <div class="small text-muted">Todos</div>
+                                </div>
+                            </div>
+                            <div class="col-6 col-md">
+                                <div class="mlasv-kpi-card p-2 text-center" data-etapa="pendientes" onclick="seleccionarEtapaMlaSv('pendientes')">
+                                    <div class="fs-4 fw-bold text-primary" id="mlaKpiPendientes">0</div>
+                                    <div class="small text-muted">Con cambio pendiente</div>
+                                </div>
+                            </div>
+                            <div class="col-6 col-md">
+                                <div class="mlasv-kpi-card p-2 text-center" data-etapa="en_ruta" onclick="seleccionarEtapaMlaSv('en_ruta')">
+                                    <div class="fs-4 fw-bold text-info" id="mlaKpiEnRuta">0</div>
+                                    <div class="small text-muted">En Ruta / Tránsito</div>
+                                </div>
+                            </div>
+                            <div class="col-6 col-md">
+                                <div class="mlasv-kpi-card p-2 text-center" data-etapa="entregados" onclick="seleccionarEtapaMlaSv('entregados')">
+                                    <div class="fs-4 fw-bold text-success" id="mlaKpiEntregados">0</div>
+                                    <div class="small text-muted">Entregados (PF-1)</div>
+                                </div>
+                            </div>
+                            <div class="col-6 col-md">
+                                <div class="mlasv-kpi-card p-2 text-center" data-etapa="incidencias" onclick="seleccionarEtapaMlaSv('incidencias')">
+                                    <div class="fs-4 fw-bold text-danger" id="mlaKpiIncidencias">0</div>
+                                    <div class="small text-muted">Incidencias / Dev.</div>
+                                </div>
+                            </div>
+                        </div>
+
+                        <div class="row g-2 align-items-end mb-3">
+                            <div class="col-md-3">
+                                <label class="form-label small fw-semibold mb-1">Nº Orden / Destinatario</label>
+                                <input type="text" class="form-control form-control-sm" id="mlaFiltroOrden" placeholder="Buscar orden o cliente..." onkeydown="if(event.key==='Enter') cargarEstadosMlaSvTab(true)">
+                            </div>
+                            <div class="col-md-3">
+                                <label class="form-label small fw-semibold mb-1">Tracking MailAmericas</label>
+                                <input type="text" class="form-control form-control-sm" id="mlaFiltroTracking" placeholder="Buscar tracking..." onkeydown="if(event.key==='Enter') cargarEstadosMlaSvTab(true)">
+                            </div>
+                            <div class="col-md-3 d-flex align-items-center">
+                                <div class="form-check form-switch mt-3">
+                                    <input class="form-check-input" type="checkbox" id="mlaIncluirFinales" onchange="cargarEstadosMlaSvTab(true)">
+                                    <label class="form-check-label small" for="mlaIncluirFinales">Incluir finalizados (Entregado/Cancelado)</label>
+                                </div>
+                            </div>
+                            <div class="col-md-3 text-md-end">
+                                <button class="btn btn-sm btn-outline-primary" onclick="cargarEstadosMlaSvTab(true)">
+                                    <i class="bi bi-funnel me-1"></i>Consultar API
+                                </button>
+                                <button class="btn btn-sm btn-outline-success ms-1" onclick="seleccionarTodosPendientesMlaSv()" title="Marcar todos los pedidos que tienen un estado nuevo en MailAmericas">
+                                    <i class="bi bi-check-square me-1"></i>Marcar pendientes
+                                </button>
+                            </div>
+                        </div>
+
+                        <div id="mlaSvAlerts"></div>
+
+                        <div class="table-responsive">
+                            <table class="table table-hover align-middle mb-0">
+                                <thead class="table-light">
+                                    <tr>
+                                        <th style="width:36px;"><input type="checkbox" class="form-check-input" id="mlaChkAll" onchange="toggleSelectAllMlaSv(this)"></th>
+                                        <th>Orden / Destinatario</th>
+                                        <th>Tracking / Etiqueta</th>
+                                        <th>Estado Interno Actual</th>
+                                        <th>Último Evento MailAmericas (v2)</th>
+                                        <th style="min-width:190px;">Estado a Aplicar</th>
+                                        <th class="text-end">Acciones</th>
+                                    </tr>
+                                </thead>
+                                <tbody id="mlaSvTableBody">
+                                    <tr><td colspan="7" class="text-center text-muted py-4">Presiona <strong>Refrescar Estados</strong> o entra a esta pestaña para consultar la API de MailAmericas.</td></tr>
+                                </tbody>
+                            </table>
+                        </div>
+                    </div>
+                </div>
+            `;
+            tabContent.appendChild(mlaPane);
+
+            window.seleccionarEtapaMlaSv = function(etapa) {
+                mlaSvEtapa = etapa;
+                document.querySelectorAll('#mlaSvKpiRow .mlasv-kpi-card').forEach(c => {
+                    c.classList.toggle('active', c.dataset.etapa === etapa);
+                });
+                cargarEstadosMlaSvTab(true);
+            };
+
+            window.cargarEstadosMlaSvTab = function(forceRefresh) {
+                if (mlaSvLoadedOnce && !forceRefresh) return;
+                const tbody = document.getElementById('mlaSvTableBody');
+                const icon  = document.getElementById('mlaSvRefreshIcon');
+                const alerts = document.getElementById('mlaSvAlerts');
+                if (icon) icon.classList.add('spin-icon');
+                if (tbody) tbody.innerHTML = '<tr><td colspan="7" class="text-center text-muted py-4"><span class="spinner-border spinner-border-sm me-2"></span>Consultando eventos en vivo en MailAmericas El Salvador...</td></tr>';
+
+                const params = new URLSearchParams();
+                params.set('etapa', mlaSvEtapa);
+                const ord = document.getElementById('mlaFiltroOrden')?.value.trim() || '';
+                const trk = document.getElementById('mlaFiltroTracking')?.value.trim() || '';
+                const inc = document.getElementById('mlaIncluirFinales')?.checked ? '1' : '0';
+                if (ord) params.set('order_number', ord);
+                if (trk) params.set('tracking_number', trk);
+                params.set('incluir_finales', inc);
+
+                fetch(BASE_MLA + 'logistica/listarEstadosMailAmericasSV?' + params.toString(), { credentials: 'same-origin' })
+                    .then(r => r.json())
+                    .then(data => {
+                        mlaSvLoadedOnce = true;
+                        if (!data.success) {
+                            tbody.innerHTML = `<tr><td colspan="7" class="text-center text-danger py-4">${escMla(data.message || 'Error al consultar')}</td></tr>`;
+                            return;
+                        }
+                        mlaSvItems = data.items || [];
+                        mlaSvEstadosDisponibles = data.estados_disponibles || [];
+                        const k = data.kpis || {};
+                        document.getElementById('mlaKpiTodos').textContent = k.todos ?? 0;
+                        document.getElementById('mlaKpiPendientes').textContent = k.pendientes ?? 0;
+                        document.getElementById('mlaKpiEnRuta').textContent = k.en_ruta ?? 0;
+                        document.getElementById('mlaKpiEntregados').textContent = k.entregados ?? 0;
+                        document.getElementById('mlaKpiIncidencias').textContent = k.incidencias ?? 0;
+                        document.getElementById('mlaSvHeaderCount').textContent = mlaSvItems.length;
+                        const badgeTab = document.getElementById('badgeMlaSvCount');
+                        if (badgeTab) badgeTab.textContent = (k.pendientes > 0) ? k.pendientes : (k.todos ?? 0);
+                        document.getElementById('mlaSvLastRefreshLabel').textContent = data.last_refresh ? ('Actualizado: ' + data.last_refresh) : '';
+
+                        if (alerts) {
+                            alerts.innerHTML = (data.api_warnings && data.api_warnings.length > 0)
+                                ? `<div class="alert alert-warning py-2 small"><i class="bi bi-exclamation-triangle me-1"></i>${escMla(data.api_warnings.join(' | '))}</div>`
+                                : '';
+                        }
+                        renderMlaSvTable();
+                    })
+                    .catch(err => {
+                        tbody.innerHTML = `<tr><td colspan="7" class="text-center text-danger py-4">Error de red: ${escMla(err.message)}</td></tr>`;
+                    })
+                    .finally(() => {
+                        if (icon) icon.classList.remove('spin-icon');
+                    });
+            };
+
+            function renderMlaSvTable() {
+                const tbody = document.getElementById('mlaSvTableBody');
+                document.getElementById('mlaChkAll').checked = false;
+                actualizarContadorSeleccionMlaSv();
+
+                if (!mlaSvItems.length) {
+                    tbody.innerHTML = '<tr><td colspan="7" class="text-center text-muted py-4">No hay pedidos de MailAmericas El Salvador que coincidan con este filtro.</td></tr>';
+                    return;
+                }
+
+                const estOptions = (selectedId) => {
+                    let html = '<option value="">— Mantener actual —</option>';
+                    mlaSvEstadosDisponibles.forEach(e => {
+                        const sel = (selectedId && Number(selectedId) === Number(e.id)) ? 'selected' : '';
+                        html += `<option value="${e.id}" ${sel}>${escMla(e.nombre_estado)}</option>`;
+                    });
+                    return html;
+                };
+
+                tbody.innerHTML = mlaSvItems.map(it => {
+                    const rowClass = it.tiene_cambio_pendiente ? 'table-primary bg-opacity-10' : '';
+                    const eventoHtml = it.ultimo_evento_codigo
+                        ? `<div>
+                               <span class="badge bg-dark me-1">${escMla(it.ultimo_evento_codigo)}</span>
+                               ${it.ultimo_evento_categoria ? `<span class="badge bg-light text-dark border">${escMla(it.ultimo_evento_categoria)}</span>` : ''}
+                           </div>
+                           <div class="small mt-1">${escMla(it.ultimo_evento_desc || '')}</div>
+                           <div class="text-muted" style="font-size:0.74rem;">${escMla(it.ultimo_evento_fecha || '')}${it.ultimo_evento_location ? ' · ' + escMla(it.ultimo_evento_location) : ''}</div>
+                           ${it.received_by ? `<div class="small text-success"><i class="bi bi-person-check me-1"></i>${escMla(it.received_by)}</div>` : ''}
+                           ${it.delivery_proof_link ? `<div class="mt-1"><a href="${escMla(it.delivery_proof_link)}" target="_blank" rel="noopener" class="badge bg-success text-decoration-none"><i class="bi bi-image me-1"></i>Ver POD</a></div>` : ''}`
+                        : '<span class="text-muted small">Sin eventos reportados aún</span>';
+
+                    return `
+                    <tr class="${rowClass}">
+                        <td>
+                            <input type="checkbox" class="form-check-input mla-sv-chk"
+                                   data-id="${it.id}"
+                                   data-pendiente="${it.tiene_cambio_pendiente ? '1' : '0'}"
+                                   onchange="actualizarContadorSeleccionMlaSv()">
+                        </td>
+                        <td>
+                            <div class="fw-bold">#${escMla(it.numero_orden)}</div>
+                            <div class="small">${escMla(it.destinatario)}</div>
+                            ${it.ubicacion ? `<div class="text-muted" style="font-size:0.74rem;">${escMla(it.ubicacion)}</div>` : ''}
+                        </td>
+                        <td>
+                            <div><code class="small">${escMla(it.tracking_number)}</code></div>
+                            ${it.has_label ? `<a href="${BASE_MLA}logistica/descargarEtiquetaMailAmericasSV/${it.id}" target="_blank" class="btn btn-xs btn-outline-danger py-0 px-2 mt-1" style="font-size:0.72rem;"><i class="bi bi-file-earmark-pdf me-1"></i>Etiqueta PDF</a>` : ''}
+                        </td>
+                        <td><span class="badge bg-secondary">${escMla(it.estado_actual)}</span></td>
+                        <td>${eventoHtml}</td>
+                        <td>
+                            <select class="form-select form-select-sm mla-sv-sel-estado" id="mlaSelEst_${it.id}">
+                                ${estOptions(it.tiene_cambio_pendiente ? it.estado_sugerido_id : '')}
+                            </select>
+                            ${it.tiene_cambio_pendiente ? `<div class="text-primary mt-1" style="font-size:0.72rem;"><i class="bi bi-stars me-1"></i>Sugerido: <strong>${escMla(it.estado_sugerido_nombre || '')}</strong></div>` : ''}
+                        </td>
+                        <td class="text-end">
+                            <div class="btn-group btn-group-sm">
+                                <button class="btn btn-outline-primary" onclick="verHistoriaMlaSv(${it.id})" title="Ver historial completo MailAmericas vs Interno">
+                                    <i class="bi bi-clock-history"></i>
+                                </button>
+                                <button class="btn btn-outline-success" onclick="aplicarEstadoSingleMlaSv(${it.id})" title="Aplicar estado al pedido y notificar">
+                                    <i class="bi bi-check-lg"></i>
+                                </button>
+                            </div>
+                        </td>
+                    </tr>`;
+                }).join('');
+            }
+
+            window.toggleSelectAllMlaSv = function(master) {
+                document.querySelectorAll('.mla-sv-chk').forEach(c => c.checked = master.checked);
+                actualizarContadorSeleccionMlaSv();
+            };
+
+            window.seleccionarTodosPendientesMlaSv = function() {
+                document.querySelectorAll('.mla-sv-chk').forEach(c => {
+                    c.checked = (c.dataset.pendiente === '1');
+                });
+                actualizarContadorSeleccionMlaSv();
+            };
+
+            window.actualizarContadorSeleccionMlaSv = function() {
+                const count = document.querySelectorAll('.mla-sv-chk:checked').length;
+                const btn = document.getElementById('btnMlaSvAplicarMasivo');
+                const sp  = document.getElementById('mlaSvSelectedCount');
+                if (sp) sp.textContent = count;
+                if (btn) btn.classList.toggle('d-none', count === 0);
+            };
+
+            function buildCambioPayload(idPedido) {
+                const item = mlaSvItems.find(x => Number(x.id) === Number(idPedido));
+                const selVal = document.getElementById('mlaSelEst_' + idPedido)?.value || '';
+                const obs = item && item.ultimo_evento_codigo
+                    ? `[${item.ultimo_evento_codigo}] ${item.ultimo_evento_desc || ''}${item.delivery_proof_link ? ' (POD: ' + item.delivery_proof_link + ')' : ''}`
+                    : '';
+                return {
+                    id_pedido: Number(idPedido),
+                    tracking_number: item ? item.tracking_number : '',
+                    id_estado_nuevo: selVal ? Number(selVal) : 0,
+                    observaciones: obs
+                };
+            }
+
+            window.aplicarEstadoSingleMlaSv = function(idPedido) {
+                enviarCambiosMlaSv([buildCambioPayload(idPedido)]);
+            };
+
+            window.aplicarEstadosMlaSvSeleccionados = function() {
+                const checked = Array.from(document.querySelectorAll('.mla-sv-chk:checked'));
+                if (!checked.length) return;
+                const cambios = checked.map(c => buildCambioPayload(c.dataset.id));
+                enviarCambiosMlaSv(cambios);
+            };
+
+            function enviarCambiosMlaSv(cambios) {
+                Swal.fire({
+                    title: 'Sincronizando estados...',
+                    text: `Actualizando ${cambios.length} pedido(s) y enviando notificaciones...`,
+                    allowOutsideClick: false,
+                    didOpen: () => Swal.showLoading()
+                });
+                fetch(BASE_MLA + 'logistica/aplicarEstadosMailAmericasSV', {
+                    method: 'POST',
+                    credentials: 'same-origin',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ cambios })
+                })
+                .then(r => r.json())
+                .then(data => {
+                    if (data.success) {
+                        Swal.fire({ icon: 'success', title: '¡Sincronizado!', text: data.message, timer: 2200, showConfirmButton: false })
+                            .then(() => cargarEstadosMlaSvTab(true));
+                    } else {
+                        Swal.fire({ icon: 'error', title: 'Aviso', text: data.message || 'No se pudieron aplicar los cambios.' });
+                    }
+                })
+                .catch(err => Swal.fire({ icon: 'error', title: 'Error de red', text: err.message }));
+            }
+
+            window.verHistoriaMlaSv = function(idPedido) {
+                const modalEl = document.getElementById('modalHistoriaMlaSv');
+                const subEl   = document.getElementById('modalHistoriaMlaSvSubtitulo');
+                const bodyEl  = document.getElementById('modalHistoriaMlaSvBody');
+                subEl.textContent = 'Consultando API v2 de MailAmericas...';
+                bodyEl.innerHTML = '<div class="text-center py-5"><div class="spinner-border text-primary"></div></div>';
+                new bootstrap.Modal(modalEl).show();
+
+                fetch(BASE_MLA + 'logistica/consultarEventosMailAmericasSV/' + idPedido, { credentials: 'same-origin' })
+                    .then(r => r.json())
+                    .then(data => {
+                        if (!data.success) {
+                            bodyEl.innerHTML = `<div class="alert alert-danger">${escMla(data.message || 'Error')}</div>`;
+                            return;
+                        }
+                        subEl.textContent = `Orden #${data.numero_orden} · ${data.destinatario} · Tracking: ${data.tracking_number}`;
+                        const evMla = data.eventos_mla || [];
+                        const evInt = data.historial_interno || [];
+
+                        const htmlMla = evMla.length === 0
+                            ? '<p class="text-muted small p-3 mb-0">Sin eventos reportados aún en MailAmericas.</p>'
+                            : '<div class="list-group list-group-flush">' + evMla.map(ev => `
+                                <div class="list-group-item px-3 py-2">
+                                    <div class="d-flex justify-content-between align-items-center">
+                                        <div>
+                                            <span class="badge bg-dark me-1">${escMla(ev.code || '')}</span>
+                                            <span class="badge bg-light text-dark border">${escMla(ev.category_es || ev.category || '')}</span>
+                                        </div>
+                                        <small class="text-muted">${escMla(ev.date || '')}</small>
+                                    </div>
+                                    <div class="small mt-1">${escMla(ev.description_es || ev.description || '')}</div>
+                                    ${ev.location ? `<div class="text-muted small"><i class="bi bi-geo-alt me-1"></i>${escMla(ev.location)}</div>` : ''}
+                                    ${ev.received_by ? `<div class="text-success small"><i class="bi bi-person-check me-1"></i>Recibido por: ${escMla(ev.received_by)}</div>` : ''}
+                                    ${ev.delivery_proof_link ? `<div class="mt-1"><a href="${escMla(ev.delivery_proof_link)}" target="_blank" rel="noopener" class="btn btn-xs btn-outline-success py-0 px-2"><i class="bi bi-image me-1"></i>Ver Prueba de Entrega (POD)</a></div>` : ''}
+                                </div>`).join('') + '</div>';
+
+                        const htmlInt = evInt.length === 0
+                            ? '<p class="text-muted small p-3 mb-0">Sin historial interno registrado.</p>'
+                            : '<div class="list-group list-group-flush">' + evInt.map(hi => `
+                                <div class="list-group-item px-3 py-2">
+                                    <div class="d-flex justify-content-between align-items-center">
+                                        <span class="badge bg-primary">${escMla(hi.nombre_estado || '')}</span>
+                                        <small class="text-muted">${escMla(hi.created_at || '')}</small>
+                                    </div>
+                                    ${hi.observaciones ? `<div class="small mt-1">${escMla(hi.observaciones)}</div>` : ''}
+                                    ${hi.usuario_nombre ? `<div class="text-muted" style="font-size:0.72rem;">Por: ${escMla(hi.usuario_nombre)}</div>` : ''}
+                                </div>`).join('') + '</div>';
+
+                        bodyEl.innerHTML = `
+                            <div class="row g-3">
+                                <div class="col-md-7">
+                                    <div class="card border-0 shadow-sm h-100">
+                                        <div class="card-header bg-white fw-bold small"><i class="bi bi-cloud-download text-primary me-1"></i>Eventos en MailAmericas (${evMla.length})</div>
+                                        <div class="card-body p-0" style="max-height:420px;overflow-y:auto;">${htmlMla}</div>
+                                    </div>
+                                </div>
+                                <div class="col-md-5">
+                                    <div class="card border-0 shadow-sm h-100">
+                                        <div class="card-header bg-white fw-bold small"><i class="bi bi-hdd-stack text-success me-1"></i>Nuestro Tracking Interno (${evInt.length})</div>
+                                        <div class="card-body p-0" style="max-height:420px;overflow-y:auto;">${htmlInt}</div>
+                                    </div>
+                                </div>
+                            </div>`;
+                    })
+                    .catch(err => {
+                        bodyEl.innerHTML = `<div class="alert alert-danger">Error de red: ${escMla(err.message)}</div>`;
+                    });
+            };
+
+            document.addEventListener('DOMContentLoaded', function() {
+                const urlParams = new URLSearchParams(window.location.search);
+                if (urlParams.get('tab') === 'mailamericas_sv') {
+                    cargarEstadosMlaSvTab(true);
+                } else {
+                    setTimeout(() => {
+                        if (!mlaSvLoadedOnce) {
+                            cargarEstadosMlaSvTab(true);
+                        }
+                    }, 800);
                 }
             });
         })();

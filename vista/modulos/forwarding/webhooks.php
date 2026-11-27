@@ -12,8 +12,8 @@ $filtroDesde  = trim($_GET['desde']  ?? '');
 $filtroHasta  = trim($_GET['hasta']  ?? '');
 
 // Construir WHERE
-// Capturar webhooks de cualquier proveedor externo (LogisPro, RutaEx, ShipEdge, C807, etc.)
-$where  = ["(h.observaciones LIKE 'LogisPro [%]%' OR h.observaciones LIKE 'RutaEx [%]%' OR h.observaciones LIKE 'ShipEdge [%]%' OR h.observaciones LIKE 'C807%')"];
+// Capturar webhooks y sincronizaciones de cualquier proveedor externo (LogisPro, RutaEx, ShipEdge, MailAmericasSV, C807, etc.)
+$where  = ["(h.observaciones LIKE 'LogisPro [%]%' OR h.observaciones LIKE 'RutaEx [%]%' OR h.observaciones LIKE 'ShipEdge [%]%' OR h.observaciones LIKE 'MailAmericasSV [%]%' OR h.observaciones LIKE 'C807%')"];
 $params = [];
 
 if ($filtroOrden) {
@@ -67,7 +67,7 @@ try {
     $estados = $db->query("SELECT id, nombre_estado AS nombre FROM estados_pedidos ORDER BY nombre_estado")->fetchAll(PDO::FETCH_ASSOC);
 
     // KPIs rápidos
-    $whereKpi  = "(observaciones LIKE 'LogisPro [%]%' OR observaciones LIKE 'RutaEx [%]%' OR observaciones LIKE 'ShipEdge [%]%' OR observaciones LIKE 'C807%')";
+    $whereKpi  = "(observaciones LIKE 'LogisPro [%]%' OR observaciones LIKE 'RutaEx [%]%' OR observaciones LIKE 'ShipEdge [%]%' OR observaciones LIKE 'MailAmericasSV [%]%' OR observaciones LIKE 'C807%')";
     $totalHoy  = $db->query("SELECT COUNT(*) FROM pedidos_historial_estados WHERE $whereKpi AND DATE(created_at) = CURDATE()")->fetchColumn();
     $totalSem  = $db->query("SELECT COUNT(*) FROM pedidos_historial_estados WHERE $whereKpi AND created_at >= DATE_SUB(NOW(), INTERVAL 7 DAY)")->fetchColumn();
     $totalAll  = $db->query("SELECT COUNT(*) FROM pedidos_historial_estados WHERE $whereKpi")->fetchColumn();
@@ -102,7 +102,7 @@ try {
                         </div>
                         <div>
                             <h3>Webhooks Recibidos</h3>
-                            <p class="mb-0 opacity-75">Actualizaciones de estado recibidas vía webhook (ShipEdge · C807 · LogisPro · RutaEx)</p>
+                            <p class="mb-0 opacity-75">Actualizaciones de estado recibidas vía webhook o sincronización (MailAmericas SV · ShipEdge · C807 · LogisPro · RutaEx)</p>
                         </div>
                     </div>
                 </div>
@@ -229,11 +229,11 @@ try {
                     <tbody>
                     <?php foreach ($registros as $r):
                         // Extraer proveedor y auditUser de la observación
-                        // Soporta: "ShipEdge [webhook] → ...", "LogisPro [user] → ...", "RutaEx [user] → ...", "C807 ..."
-                        preg_match('/^(ShipEdge|LogisPro|RutaEx|C807)\s*(?:\[([^\]]+)\])?/', $r['observaciones'] ?? '', $mAudit);
+                        // Soporta: "MailAmericasSV [sync] → ...", "ShipEdge [webhook] → ...", "LogisPro [user] → ...", "RutaEx [user] → ...", "C807 ..."
+                        preg_match('/^(MailAmericasSV|ShipEdge|LogisPro|RutaEx|C807)\s*(?:\[([^\]]+)\])?/', $r['observaciones'] ?? '', $mAudit);
                         $proveedor = $mAudit[1] ?? 'Desconocido';
                         $auditUser = $mAudit[2] ?? '-';
-                        $badgeColor = ($proveedor === 'RutaEx') ? '#0ea5e9' : (($proveedor === 'ShipEdge') ? '#2563eb' : '#e65100');
+                        $badgeColor = ($proveedor === 'RutaEx') ? '#0ea5e9' : (($proveedor === 'ShipEdge') ? '#2563eb' : (($proveedor === 'MailAmericasSV') ? '#7c3aed' : '#e65100'));
                     ?>
                         <tr>
                             <td>

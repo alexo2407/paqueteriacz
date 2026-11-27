@@ -4164,4 +4164,521 @@ class LogisticaController {
             exit;
         }
     }
+
+    // =========================================================================
+    // MÓDULO DE ESTADOS MAILAMERICAS EL SALVADOR (PERFIL PROVEEDOR / REGLA)
+    // =========================================================================
+
+    /**
+     * Instancia MailAmericasSVProvider leyendo la configuración activa de `forwarding_providers`.
+     * @return array{0: MailAmericasSVProvider, 1: array}
+     */
+    private function instanciarMailAmericasSVProvider(PDO $db): array
+    {
+        require_once __DIR__ . '/../services/providers/MailAmericasSVProvider.php';
+        $st = $db->prepare("SELECT * FROM forwarding_providers WHERE slug = 'mailamericas_sv' ORDER BY activo DESC, id DESC LIMIT 1");
+        $st->execute();
+        $provRow = $st->fetch(PDO::FETCH_ASSOC);
+        if (!$provRow) {
+            throw new Exception('No existe un proveedor MailAmericas El Salvador configurado en Forwarding.');
+        }
+        return [new MailAmericasSVProvider($provRow), $provRow];
+    }
+
+    /**
+     * GET logistica/listarEstadosMailAmericasSV
+     * Lista los pedidos del proveedor/usuario despachados a MailAmericas El Salvador,
+     * consulta sus eventos en vivo en lote (hasta 50 por petición a /api/v2/events),
+     * y devuelve KPIs, último evento oficial, POD y estado interno sugerido.
+     */
+    public function listarEstadosMailAmericasSV(): void
+    {
+        header('Content-Type: application/json; charset=utf-8');
+        require_once __DIR__ . '/../utils/permissions.php';
+        require_once __DIR__ . '/../modelo/conexion.php';
+        require_once __DIR__ . '/../modelo/forwarding.php';
+
+        $userId = (int)($_SESSION['idUsuario'] ?? $_SESSION['user_id'] ?? 0);
+        if (!tieneAccesoMailAmericasSV($userId) && !isSuperAdmin()) {
+            http_response_code(403);
+            echo json_encode(['success' => false, 'message' => 'No tienes permisos para acceder a este módulo.'], JSON_UNESCAPED_UNICODE);
+            exit;
+        }
+
+        try {
+            $db = (new Conexion())->conectar();
+            [$provider, $provRow] = $this->instanciarMailAmericasSVProvider($db);
+            $idProvMla = (int)$provRow['id'];
+
+            // Cargar estados internos y homologación oficial de 44 códigos
+            $stEst = $db->query("SELECT id, nombre_estado FROM estados_pedidos ORDER BY id ASC");
+            $estadosDisponibles = $stEst ? $stEst->fetchAll(PDO::FETCH_ASSOC) : [];
+            $estadosById = [];
+            foreach ($estadosDisponibles as $ed) {
+                $estadosById[(int)$ed['id']] = $ed['nombre_estado'];
+            }
+
+            $mapeosRaw = ForwardingModel::obtenerMapeosEstados('mailamericas_sv');
+            if (empty($mapeosRaw)) {
+                ForwardingModel::sembrarEstadosMailAmericasSV('mailamericas_sv');
+                $mapeosRaw = ForwardingModel::obtenerMapeosEstados('mailamericas_sv');
+            }
+            $statusMap = [];
+            foreach ($mapeosRaw as $mr) {
+                if ((int)($mr['activo'] ?? 1) === 1) {
+                    $statusMap[strtoupper(trim((string)$mr['codigo_externo']))] = $mr;
+                }
+            }
+
+            // Filtros
+            $etapaFiltro    = trim((string)($_GET['etapa'] ?? 'todos')); // todos|pendientes|en_ruta|entregados|incidencias
+            $orderNumber    = trim((string)($_GET['order_number'] ?? ''));
+            $trackingFilter = trim((string)($_GET['tracking_number'] ?? ''));
+            $incluirFinales = !empty($_GET['incluir_finales']);
+
+            $where  = ["fl.status = 'success'", "fp.slug = 'mailamericas_sv'"];
+            $params = [];
+
+            if (!isSuperAdmin()) {
+                $where[] = "(p.id_proveedor = :uid1 OR p.id_cliente = :uid2)";
+                $params[':uid1'] = $userId;
+                $params[':uid2'] = $userId;
+            }
+            if (!$incluirFinales) {
+                $where[] = "p.id_estado NOT IN (3, 6, 7)";
+            }
+            if ($orderNumber !== '') {
+                $where[] = "(CAST(p.numero_orden AS CHAR) LIKE :ord1 OR p.destinatario LIKE :ord2)";
+                $params[':ord1'] = '%' . $orderNumber . '%';
+                $params[':ord2'] = '%' . $orderNumber . '%';
+            }
+
+            $sql = "
+                SELECT
+                    p.id,
+                    p.numero_orden,
+                    p.destinatario,
+                    p.telefono,
+                    p.direccion,
+                    p.fecha_ingreso,
+                    p.id_estado,
+                    COALESCE(ep.nombre_estado, 'Sin Estado') AS estado_interno,
+                    COALESCE(uc.nombre, 'N/A') AS nombre_cliente,
+                    COALESCE(d.nombre, '') AS departamento_nombre,
+                    COALESCE(m.nombre, '') AS municipio_nombre,
+                    MAX(fl.id) AS log_id,
+                    SUBSTRING_INDEX(GROUP_CONCAT(COALESCE(NULLIF(p.numero_traking, ''), fl.external_order_id) ORDER BY fl.id DESC SEPARATOR '||'), '||', 1) AS tracking_number,
+                    SUBSTRING_INDEX(GROUP_CONCAT(fl.response_payload ORDER BY fl.id DESC SEPARATOR '|||SEP|||'), '|||SEP|||', 1) AS response_payload
+                FROM forwarding_log fl
+                INNER JOIN forwarding_providers fp ON fp.id = fl.id_provider
+                INNER JOIN pedidos p ON p.id = fl.id_pedido
+                LEFT JOIN estados_pedidos ep ON ep.id = p.id_estado
+                LEFT JOIN usuarios uc ON uc.id = p.id_cliente
+                LEFT JOIN departamentos d ON d.id = p.id_departamento
+                LEFT JOIN municipios m ON m.id = p.id_municipio
+                WHERE " . implode(' AND ', $where) . "
+                GROUP BY p.id
+                HAVING tracking_number IS NOT NULL AND TRIM(tracking_number) <> ''
+                ORDER BY p.id DESC
+                LIMIT 100
+            ";
+            $stOrd = $db->prepare($sql);
+            $stOrd->execute($params);
+            $rows = $stOrd->fetchAll(PDO::FETCH_ASSOC) ?: [];
+
+            if ($trackingFilter !== '') {
+                $rows = array_values(array_filter($rows, fn($r) => stripos((string)$r['tracking_number'], $trackingFilter) !== false));
+            }
+
+            // Consultar eventos en lote (50 guías por petición HTTP)
+            $allTrackings = array_values(array_unique(array_filter(array_map(fn($r) => trim((string)$r['tracking_number']), $rows))));
+            $packagesByTracking = [];
+            $apiErrors = [];
+
+            foreach (array_chunk($allTrackings, 50) as $chunk) {
+                try {
+                    $batch = $provider->getEventsBatch($chunk, false);
+                    foreach (($batch['packages'] ?? []) as $trk => $pkg) {
+                        $packagesByTracking[$trk] = $pkg;
+                    }
+                } catch (Exception $eApi) {
+                    $apiErrors[] = $eApi->getMessage();
+                }
+            }
+
+            $kpis = [
+                'todos'       => 0,
+                'pendientes'  => 0,
+                'en_ruta'     => 0,
+                'entregados'  => 0,
+                'incidencias' => 0,
+            ];
+
+            $itemsAll = [];
+            foreach ($rows as $r) {
+                $trk = trim((string)$r['tracking_number']);
+                $pkg = $packagesByTracking[$trk] ?? null;
+                $latest = $pkg['latest_event'] ?? null;
+                $code = $latest ? strtoupper(trim((string)($latest['code'] ?? ''))) : '';
+                $mapping = ($code !== '' && isset($statusMap[$code])) ? $statusMap[$code] : null;
+                $sugId = $mapping ? (int)$mapping['id_estado_interno'] : null;
+                $sugNombre = $sugId ? ($estadosById[$sugId] ?? ($mapping['estado_interno_nombre'] ?? null)) : null;
+
+                $estadoActualId = (int)$r['id_estado'];
+                $tieneCambio = ($sugId !== null && $sugId > 0 && $sugId !== $estadoActualId);
+
+                // Detectar si tiene etiqueta descargable en response_payload
+                $respDecoded = json_decode((string)($r['response_payload'] ?? '{}'), true) ?: [];
+                $metaLbl = is_array($respDecoded['_paquetemaster_meta'] ?? null) ? $respDecoded['_paquetemaster_meta'] : [];
+                $hasLabel = !empty($metaLbl['label_file']) || !empty($metaLbl['label_url']);
+
+                // Clasificación KPI
+                $kpis['todos']++;
+                if ($tieneCambio) {
+                    $kpis['pendientes']++;
+                }
+                if ($code === 'PF-1' || $sugId === 3) {
+                    $kpis['entregados']++;
+                } elseif (in_array($sugId, [4, 6, 7], true) || in_array($code, ['LM-3','LM-5','LM-6','LM-7','LM-8','LM-9','LM10','PF-2','PF-3','PF-4','PF-5','PF6','PF7','PD-1','AD-2','AD-5','AD-6','WH-4','AV-2'], true)) {
+                    $kpis['incidencias']++;
+                } elseif ($sugId === 2 || $sugId === 12) {
+                    $kpis['en_ruta']++;
+                }
+
+                $item = [
+                    'id'                      => (int)$r['id'],
+                    'log_id'                  => (int)$r['log_id'],
+                    'numero_orden'            => (string)$r['numero_orden'],
+                    'destinatario'            => (string)$r['destinatario'],
+                    'telefono'                => (string)($r['telefono'] ?? ''),
+                    'nombre_cliente'          => (string)($r['nombre_cliente'] ?? ''),
+                    'ubicacion'               => trim(($r['departamento_nombre'] ?? '') . ($r['municipio_nombre'] ? ' / ' . $r['municipio_nombre'] : '')),
+                    'fecha_ingreso'           => (string)($r['fecha_ingreso'] ?? ''),
+                    'tracking_number'         => $trk,
+                    'has_label'               => $hasLabel,
+                    'id_estado_actual'        => $estadoActualId,
+                    'estado_actual'           => (string)$r['estado_interno'],
+                    'ultimo_evento_codigo'    => $code ?: null,
+                    'ultimo_evento_categoria' => $latest['category_es'] ?? $latest['category'] ?? null,
+                    'ultimo_evento_desc'      => $latest['description_es'] ?? $latest['description'] ?? null,
+                    'ultimo_evento_fecha'     => $latest['date'] ?? null,
+                    'ultimo_evento_location'  => $latest['location'] ?? null,
+                    'received_by'             => $latest['received_by'] ?? null,
+                    'delivery_proof_link'     => $latest['delivery_proof_link'] ?? null,
+                    'total_eventos'           => count($pkg['events'] ?? []),
+                    'estado_sugerido_id'      => $sugId,
+                    'estado_sugerido_nombre'  => $sugNombre,
+                    'tiene_cambio_pendiente'  => $tieneCambio,
+                ];
+                $itemsAll[] = $item;
+            }
+
+            // Filtrar por etapa KPI seleccionada
+            $itemsFiltered = array_values(array_filter($itemsAll, function ($it) use ($etapaFiltro) {
+                switch ($etapaFiltro) {
+                    case 'pendientes':
+                        return !empty($it['tiene_cambio_pendiente']);
+                    case 'entregados':
+                        return $it['ultimo_evento_codigo'] === 'PF-1' || (int)$it['estado_sugerido_id'] === 3;
+                    case 'incidencias':
+                        return in_array((int)$it['estado_sugerido_id'], [4, 6, 7], true);
+                    case 'en_ruta':
+                        return in_array((int)$it['estado_sugerido_id'], [2, 12], true);
+                    default:
+                        return true;
+                }
+            }));
+
+            echo json_encode([
+                'success'             => true,
+                'id_provider'         => $idProvMla,
+                'items'               => $itemsFiltered,
+                'kpis'                => $kpis,
+                'estados_disponibles' => $estadosDisponibles,
+                'api_warnings'        => $apiErrors,
+                'last_refresh'        => date('d/m/Y H:i:s'),
+            ], JSON_INVALID_UTF8_SUBSTITUTE | JSON_UNESCAPED_UNICODE);
+            exit;
+        } catch (Throwable $e) {
+            error_log('LogisticaController::listarEstadosMailAmericasSV error: ' . $e->getMessage());
+            http_response_code(500);
+            echo json_encode(['success' => false, 'message' => $e->getMessage()], JSON_UNESCAPED_UNICODE);
+            exit;
+        }
+    }
+
+    /**
+     * GET logistica/consultarEventosMailAmericasSV/{idPedido}
+     * Retorna línea de tiempo en vivo de MailAmericas v2 comparada con el historial interno.
+     */
+    public function consultarEventosMailAmericasSV(int $idPedido): void
+    {
+        header('Content-Type: application/json; charset=utf-8');
+        require_once __DIR__ . '/../utils/permissions.php';
+        require_once __DIR__ . '/../modelo/conexion.php';
+
+        $userId = (int)($_SESSION['idUsuario'] ?? $_SESSION['user_id'] ?? 0);
+        if (!tieneAccesoMailAmericasSV($userId) && !isSuperAdmin()) {
+            http_response_code(403);
+            echo json_encode(['success' => false, 'message' => 'Sin permisos.'], JSON_UNESCAPED_UNICODE);
+            exit;
+        }
+
+        try {
+            $db = (new Conexion())->conectar();
+            $stPed = $db->prepare("
+                SELECT p.id, p.numero_orden, p.destinatario, p.id_proveedor, p.id_cliente,
+                       COALESCE(NULLIF(p.numero_traking, ''), fl.external_order_id) AS tracking_number
+                FROM pedidos p
+                LEFT JOIN forwarding_log fl ON fl.id_pedido = p.id AND fl.status = 'success'
+                LEFT JOIN forwarding_providers fp ON fp.id = fl.id_provider AND fp.slug = 'mailamericas_sv'
+                WHERE p.id = :id
+                ORDER BY fl.id DESC
+                LIMIT 1
+            ");
+            $stPed->execute([':id' => $idPedido]);
+            $ped = $stPed->fetch(PDO::FETCH_ASSOC);
+
+            if (!$ped || (!isSuperAdmin() && (int)$ped['id_proveedor'] !== $userId && (int)$ped['id_cliente'] !== $userId)) {
+                http_response_code(403);
+                echo json_encode(['success' => false, 'message' => 'Pedido no encontrado o sin acceso.'], JSON_UNESCAPED_UNICODE);
+                exit;
+            }
+
+            $tracking = trim((string)($ped['tracking_number'] ?? ''));
+            if ($tracking === '') {
+                echo json_encode(['success' => false, 'message' => 'Este pedido aún no tiene número de tracking asignado.'], JSON_UNESCAPED_UNICODE);
+                exit;
+            }
+
+            [$provider] = $this->instanciarMailAmericasSVProvider($db);
+            $evRes = $provider->getEvents($tracking);
+
+            $stHist = $db->prepare("
+                SELECT ph.created_at, ph.observaciones,
+                       COALESCE(ep.nombre_estado, 'Estado') AS nombre_estado,
+                       u.nombre AS usuario_nombre
+                FROM pedidos_historial_estados ph
+                LEFT JOIN estados_pedidos ep ON ep.id = COALESCE(ph.id_estado_nuevo, ph.id_estado)
+                LEFT JOIN usuarios u ON u.id = ph.id_usuario
+                WHERE ph.id_pedido = :id
+                ORDER BY ph.created_at DESC, ph.id DESC
+                LIMIT 50
+            ");
+            $stHist->execute([':id' => $idPedido]);
+            $histInterno = $stHist->fetchAll(PDO::FETCH_ASSOC) ?: [];
+
+            echo json_encode([
+                'success'           => true,
+                'numero_orden'      => (string)$ped['numero_orden'],
+                'destinatario'      => (string)$ped['destinatario'],
+                'tracking_number'   => $tracking,
+                'eventos_mla'       => $evRes['events'] ?? [],
+                'historial_interno' => $histInterno,
+            ], JSON_INVALID_UTF8_SUBSTITUTE | JSON_UNESCAPED_UNICODE);
+            exit;
+        } catch (Throwable $e) {
+            error_log('LogisticaController::consultarEventosMailAmericasSV error: ' . $e->getMessage());
+            http_response_code(500);
+            echo json_encode(['success' => false, 'message' => $e->getMessage()], JSON_UNESCAPED_UNICODE);
+            exit;
+        }
+    }
+
+    /**
+     * POST logistica/aplicarEstadosMailAmericasSV
+     * Aplica en PaqueteMaster los estados seleccionados/homologados de MailAmericas El Salvador,
+     * registra historial + auditoría + POD y dispara notificaciones al cliente/proveedor/admins.
+     */
+    public function aplicarEstadosMailAmericasSV(): void
+    {
+        header('Content-Type: application/json; charset=utf-8');
+        require_once __DIR__ . '/../utils/permissions.php';
+        require_once __DIR__ . '/../modelo/conexion.php';
+        require_once __DIR__ . '/../services/MailAmericasSVSyncService.php';
+        require_once __DIR__ . '/../utils/LogisticaNotifHelper.php';
+
+        $userId = (int)($_SESSION['idUsuario'] ?? $_SESSION['user_id'] ?? 0);
+        if (!tieneAccesoMailAmericasSV($userId) && !isSuperAdmin()) {
+            http_response_code(403);
+            echo json_encode(['success' => false, 'message' => 'Sin permisos para realizar esta acción.'], JSON_UNESCAPED_UNICODE);
+            exit;
+        }
+
+        try {
+            $body = json_decode(file_get_contents('php://input'), true) ?: $_POST;
+            $cambios = is_array($body['cambios'] ?? null) ? $body['cambios'] : [];
+            if (empty($cambios)) {
+                echo json_encode(['success' => false, 'message' => 'Selecciona al menos un pedido para sincronizar.'], JSON_UNESCAPED_UNICODE);
+                exit;
+            }
+
+            $db = (new Conexion())->conectar();
+            [$provider, $provRow] = $this->instanciarMailAmericasSVProvider($db);
+            $idProvMla = (int)$provRow['id'];
+
+            $actualizados = 0;
+            $notificados  = 0;
+            $errores      = [];
+
+            foreach ($cambios as $item) {
+                $idPedido = (int)($item['id_pedido'] ?? 0);
+                if ($idPedido <= 0) {
+                    continue;
+                }
+
+                $stPed = $db->prepare("
+                    SELECT p.id, p.numero_orden, p.id_estado, p.id_proveedor, p.id_cliente,
+                           COALESCE(NULLIF(p.numero_traking, ''), fl.external_order_id) AS tracking_number
+                    FROM pedidos p
+                    LEFT JOIN forwarding_log fl ON fl.id_pedido = p.id AND fl.status = 'success' AND fl.id_provider = :id_prov
+                    WHERE p.id = :id
+                    ORDER BY fl.id DESC
+                    LIMIT 1
+                ");
+                $stPed->execute([':id' => $idPedido, ':id_prov' => $idProvMla]);
+                $ped = $stPed->fetch(PDO::FETCH_ASSOC);
+
+                if (!$ped || (!isSuperAdmin() && (int)$ped['id_proveedor'] !== $userId && (int)$ped['id_cliente'] !== $userId)) {
+                    $errores[] = "Pedido #{$idPedido}: sin acceso.";
+                    continue;
+                }
+
+                $tracking = trim((string)($item['tracking_number'] ?? $ped['tracking_number'] ?? ''));
+                $idEstadoOverride = isset($item['id_estado_nuevo']) && (int)$item['id_estado_nuevo'] > 0
+                    ? (int)$item['id_estado_nuevo']
+                    : 0;
+                $obsManual = trim((string)($item['observaciones'] ?? ''));
+
+                if ($idEstadoOverride > 0 && $idEstadoOverride !== (int)$ped['id_estado']) {
+                    // Aplicar el estado seleccionado en la tabla (normalmente el sugerido por MailAmericas)
+                    $stUpd = $db->prepare("UPDATE pedidos SET id_estado = :est WHERE id = :id");
+                    $stUpd->execute([':est' => $idEstadoOverride, ':id' => $idPedido]);
+
+                    $obs = $obsManual !== ''
+                        ? "MailAmericasSV [sync] → {$obsManual}"
+                        : "MailAmericasSV [sync] → Estado sincronizado desde panel de proveedor (Tracking: {$tracking})";
+                    try {
+                        $db->prepare("
+                            INSERT INTO pedidos_historial_estados (id_pedido, id_estado_anterior, id_estado_nuevo, id_usuario, observaciones, created_at)
+                            VALUES (:id_pedido, :ant, :nvo, :usr, :obs, NOW())
+                        ")->execute([
+                            ':id_pedido' => $idPedido,
+                            ':ant'       => (int)$ped['id_estado'],
+                            ':nvo'       => $idEstadoOverride,
+                            ':usr'       => $userId ?: null,
+                            ':obs'       => mb_substr($obs, 0, 500, 'UTF-8'),
+                        ]);
+                    } catch (Throwable $exH) {}
+
+                    $stNom = $db->prepare("SELECT nombre_estado FROM estados_pedidos WHERE id = :id LIMIT 1");
+                    $stNom->execute([':id' => $idEstadoOverride]);
+                    $nomEst = (string)($stNom->fetchColumn() ?: 'Actualizado');
+
+                    LogisticaNotifHelper::notificarPedido($idPedido, LogisticaNotifHelper::ACCION_ESTADO_CAMBIADO, $nomEst);
+                    $actualizados++;
+                    $notificados++;
+                } elseif ($tracking !== '') {
+                    // Sincronizar automáticamente desde los eventos en vivo de MailAmericas
+                    try {
+                        $evRes = $provider->getEvents($tracking);
+                        if (!empty($evRes['events'])) {
+                            $syncRes = MailAmericasSVSyncService::sincronizarPedidoIndividual($db, $idPedido, $idProvMla, $tracking, $evRes['events']);
+                            if (!empty($syncRes['status_updated'])) {
+                                $actualizados++;
+                            }
+                            if (!empty($syncRes['notified'])) {
+                                $notificados++;
+                            }
+                        }
+                    } catch (Exception $eEv) {
+                        $errores[] = "Orden #{$ped['numero_orden']}: " . $eEv->getMessage();
+                    }
+                }
+            }
+
+            echo json_encode([
+                'success'      => $actualizados > 0 || empty($errores),
+                'actualizados' => $actualizados,
+                'notificados'  => $notificados,
+                'errores'      => $errores,
+                'message'      => $actualizados > 0
+                    ? "Se actualizaron {$actualizados} pedido(s) y se enviaron {$notificados} notificación(es)."
+                    : (empty($errores) ? 'Los pedidos seleccionados ya tenían el estado al día.' : implode(' | ', $errores)),
+            ], JSON_INVALID_UTF8_SUBSTITUTE | JSON_UNESCAPED_UNICODE);
+            exit;
+        } catch (Throwable $e) {
+            error_log('LogisticaController::aplicarEstadosMailAmericasSV error: ' . $e->getMessage());
+            http_response_code(500);
+            echo json_encode(['success' => false, 'message' => $e->getMessage()], JSON_UNESCAPED_UNICODE);
+            exit;
+        }
+    }
+
+    /**
+     * GET logistica/descargarEtiquetaMailAmericasSV/{idPedido}
+     * Permite al proveedor de mensajería / usuario con regla descargar la etiqueta PDF/ZPL de su pedido.
+     */
+    public function descargarEtiquetaMailAmericasSV(int $idPedido): void
+    {
+        require_once __DIR__ . '/../utils/permissions.php';
+        require_once __DIR__ . '/../modelo/conexion.php';
+        require_once __DIR__ . '/../services/providers/MailAmericasSVProvider.php';
+
+        $userId = (int)($_SESSION['idUsuario'] ?? $_SESSION['user_id'] ?? 0);
+        if (!tieneAccesoMailAmericasSV($userId) && !isSuperAdmin()) {
+            http_response_code(403);
+            echo 'Sin permisos para descargar esta etiqueta.';
+            exit;
+        }
+
+        try {
+            $db = (new Conexion())->conectar();
+            $st = $db->prepare("
+                SELECT p.id_proveedor, p.id_cliente, fl.response_payload
+                FROM forwarding_log fl
+                INNER JOIN forwarding_providers fp ON fp.id = fl.id_provider
+                INNER JOIN pedidos p ON p.id = fl.id_pedido
+                WHERE fl.id_pedido = :id AND fp.slug = 'mailamericas_sv' AND fl.status = 'success'
+                ORDER BY fl.id DESC
+                LIMIT 1
+            ");
+            $st->execute([':id' => $idPedido]);
+            $row = $st->fetch(PDO::FETCH_ASSOC);
+
+            if (!$row || (!isSuperAdmin() && (int)$row['id_proveedor'] !== $userId && (int)$row['id_cliente'] !== $userId)) {
+                http_response_code(404);
+                echo 'Etiqueta no encontrada o sin acceso.';
+                exit;
+            }
+
+            $resp = json_decode((string)($row['response_payload'] ?? '{}'), true) ?: [];
+            $meta = is_array($resp['_paquetemaster_meta'] ?? null) ? $resp['_paquetemaster_meta'] : [];
+            $labelFile = (string)($meta['label_file'] ?? '');
+            $labelUrl  = (string)($meta['label_url'] ?? '');
+
+            if ($labelFile !== '') {
+                $abs = MailAmericasSVProvider::resolveLabelAbsolutePath($labelFile);
+                if ($abs !== null) {
+                    $ext = strtolower(pathinfo($abs, PATHINFO_EXTENSION));
+                    header('Content-Type: ' . ($ext === 'zpl' ? 'text/plain; charset=utf-8' : 'application/pdf'));
+                    header('Content-Disposition: inline; filename="' . basename($abs) . '"');
+                    header('Content-Length: ' . filesize($abs));
+                    readfile($abs);
+                    exit;
+                }
+            }
+            if ($labelUrl !== '' && preg_match('#^https?://#i', $labelUrl)) {
+                header('Location: ' . $labelUrl);
+                exit;
+            }
+            http_response_code(404);
+            echo 'No hay etiqueta almacenada para este pedido.';
+            exit;
+        } catch (Throwable $e) {
+            http_response_code(500);
+            echo 'Error al obtener etiqueta.';
+            exit;
+        }
+    }
 }

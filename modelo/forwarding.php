@@ -1399,22 +1399,23 @@ class ForwardingModel
             ['field_path' => 'buyer.email',          'label' => 'Destinatario → Correo (buyer.email)',          'field_type' => 'string', 'is_required' => 1, 'default_value' => null,       'sort_order' => 210, 'internal_key' => 'correo',                       'transform_rule' => 'Fallback email config'],
             ['field_path' => 'buyer.phone',          'label' => 'Destinatario → Teléfono (buyer.phone)',        'field_type' => 'string', 'is_required' => 1, 'default_value' => null,       'sort_order' => 220, 'internal_key' => 'telefono',                     'transform_rule' => null],
             // Package
-            ['field_path' => 'package.measurement_unit', 'label' => 'Paquete → Unidad Dimensión',               'field_type' => 'string', 'is_required' => 1, 'default_value' => 'cm',       'sort_order' => 230, 'internal_key' => 'constante:cm',                 'transform_rule' => null],
-            ['field_path' => 'package.height',       'label' => 'Paquete → Alto (package.height)',              'field_type' => 'float',  'is_required' => 1, 'default_value' => '10',       'sort_order' => 240, 'internal_key' => 'constante:10',                 'transform_rule' => 'Configurable en proveedor'],
-            ['field_path' => 'package.width',        'label' => 'Paquete → Ancho (package.width)',              'field_type' => 'float',  'is_required' => 1, 'default_value' => '10',       'sort_order' => 250, 'internal_key' => 'constante:10',                 'transform_rule' => 'Configurable en proveedor'],
-            ['field_path' => 'package.length',       'label' => 'Paquete → Largo (package.length)',             'field_type' => 'float',  'is_required' => 1, 'default_value' => '10',       'sort_order' => 260, 'internal_key' => 'constante:10',                 'transform_rule' => 'Configurable en proveedor'],
+            ['field_path' => 'package.measurement_unit', 'label' => 'Paquete → Unidad Dimensión',               'field_type' => 'string', 'is_required' => 1, 'default_value' => 'cm',       'sort_order' => 230, 'internal_key' => '_config_measurement_unit',     'transform_rule' => 'Configurable en proveedor'],
+            ['field_path' => 'package.height',       'label' => 'Paquete → Alto (package.height)',              'field_type' => 'float',  'is_required' => 1, 'default_value' => '10',       'sort_order' => 240, 'internal_key' => '_config_default_height',       'transform_rule' => 'Configurable en proveedor'],
+            ['field_path' => 'package.width',        'label' => 'Paquete → Ancho (package.width)',              'field_type' => 'float',  'is_required' => 1, 'default_value' => '10',       'sort_order' => 250, 'internal_key' => '_config_default_width',        'transform_rule' => 'Configurable en proveedor'],
+            ['field_path' => 'package.length',       'label' => 'Paquete → Largo (package.length)',             'field_type' => 'float',  'is_required' => 1, 'default_value' => '10',       'sort_order' => 260, 'internal_key' => '_config_default_length',       'transform_rule' => 'Configurable en proveedor'],
             ['field_path' => 'package.weight',       'label' => 'Paquete → Peso bruto kg (package.weight)',     'field_type' => 'float',  'is_required' => 1, 'default_value' => '0.5',      'sort_order' => 270, 'internal_key' => 'peso',                         'transform_rule' => 'Conversión automática a kg'],
             ['field_path' => 'package.net_weight',   'label' => 'Paquete → Peso neto kg (package.net_weight)',  'field_type' => 'float',  'is_required' => 1, 'default_value' => '0.5',      'sort_order' => 280, 'internal_key' => 'peso',                         'transform_rule' => 'Igual a peso neto en kg'],
-            ['field_path' => 'package.weight_unit',  'label' => 'Paquete → Unidad Peso (package.weight_unit)',  'field_type' => 'string', 'is_required' => 1, 'default_value' => 'kg',       'sort_order' => 290, 'internal_key' => 'constante:kg',                 'transform_rule' => null],
+            ['field_path' => 'package.weight_unit',  'label' => 'Paquete → Unidad Peso (package.weight_unit)',  'field_type' => 'string', 'is_required' => 1, 'default_value' => 'kg',       'sort_order' => 290, 'internal_key' => '_config_weight_unit',          'transform_rule' => 'Configurable en proveedor'],
             ['field_path' => 'package.declared_value', 'label' => 'Paquete → Valor declarado (declared_value)', 'field_type' => 'float',  'is_required' => 1, 'default_value' => '10',       'sort_order' => 300, 'internal_key' => 'precio_total_local',           'transform_rule' => 'USD'],
-            ['field_path' => 'package.freight',      'label' => 'Paquete → Flete (package.freight)',            'field_type' => 'float',  'is_required' => 1, 'default_value' => '0',        'sort_order' => 310, 'internal_key' => 'constante:0',                  'transform_rule' => 'Configurable en proveedor'],
-            ['field_path' => 'package.insurance',    'label' => 'Paquete → Seguro (package.insurance)',         'field_type' => 'float',  'is_required' => 1, 'default_value' => '0',        'sort_order' => 320, 'internal_key' => 'constante:0',                  'transform_rule' => 'Configurable en proveedor'],
+            ['field_path' => 'package.freight',      'label' => 'Paquete → Flete (package.freight)',            'field_type' => 'float',  'is_required' => 1, 'default_value' => '0',        'sort_order' => 310, 'internal_key' => '_config_default_freight',      'transform_rule' => 'Configurable en proveedor'],
+            ['field_path' => 'package.insurance',    'label' => 'Paquete → Seguro (package.insurance)',         'field_type' => 'float',  'is_required' => 1, 'default_value' => '0',        'sort_order' => 320, 'internal_key' => '_config_default_insurance',    'transform_rule' => 'Configurable en proveedor'],
             ['field_path' => 'package.CIF',          'label' => 'Paquete → Valor CIF (package.CIF)',            'field_type' => 'float',  'is_required' => 1, 'default_value' => '10',       'sort_order' => 330, 'internal_key' => 'precio_total_local',           'transform_rule' => 'declared_value + freight + insurance'],
             // Items
+            ['field_path' => 'items[].sku',            'label' => 'Ítems → SKU (items[].sku)',                      'field_type' => 'string', 'is_required' => 0, 'default_value' => null,       'sort_order' => 335, 'internal_key' => 'productos[].sku',                 'transform_rule' => 'Opcional si existe'],
             ['field_path' => 'items[].description',    'label' => 'Ítems → Descripción (items[].description)',      'field_type' => 'string', 'is_required' => 1, 'default_value' => 'Producto', 'sort_order' => 340, 'internal_key' => 'productos[].producto_nombre',     'transform_rule' => null],
             ['field_path' => 'items[].quantity',       'label' => 'Ítems → Cantidad (items[].quantity)',            'field_type' => 'int',    'is_required' => 1, 'default_value' => '1',        'sort_order' => 350, 'internal_key' => 'productos[].cantidad_neta',       'transform_rule' => 'to_int'],
             ['field_path' => 'items[].declared_value', 'label' => 'Ítems → Valor declarado (items[].declared_value)', 'field_type' => 'float', 'is_required' => 1, 'default_value' => '1',       'sort_order' => 360, 'internal_key' => 'productos[].precio_unitario_usd', 'transform_rule' => 'to_float'],
-            ['field_path' => 'items[].net_weight',     'label' => 'Ítems → Peso neto kg (items[].net_weight)',      'field_type' => 'float',  'is_required' => 1, 'default_value' => '0.1',      'sort_order' => 370, 'internal_key' => 'constante:0.1',                   'transform_rule' => 'Distribuido proporcionalmente'],
+            ['field_path' => 'items[].net_weight',     'label' => 'Ítems → Peso neto kg (items[].net_weight)',      'field_type' => 'float',  'is_required' => 1, 'default_value' => '0.1',      'sort_order' => 370, 'internal_key' => '_config_default_weight',          'transform_rule' => 'Distribuido proporcionalmente'],
             ['field_path' => 'items[].hs_code',        'label' => 'Ítems → Código arancelario (items[].hs_code)',   'field_type' => 'string', 'is_required' => 1, 'default_value' => '999999',   'sort_order' => 380, 'internal_key' => '_config_default_hs_code',         'transform_rule' => 'HS Code configurable'],
         ];
     }
@@ -1431,7 +1432,8 @@ class ForwardingModel
     }
 
     /**
-     * Sembrar la homologación inicial de estados externos de MailAmericas El Salvador.
+     * Sembrar los 44 códigos oficiales de eventos y subeventos de MailAmericas
+     * (Sección 3 de la Guía Oficial MailAmericas API Integration Guide) en forwarding_status_mapping.
      * @param string $providerSlug
      * @return bool
      */
@@ -1443,18 +1445,68 @@ class ForwardingModel
             $stmtDev = $db->query("SELECT id FROM estados_pedidos WHERE nombre_estado = 'Devolución' LIMIT 1");
             $idDevolucion = (int)($stmtDev ? $stmtDev->fetchColumn() : 0) ?: 7;
 
+            // Catálogo oficial completo de 44 códigos únicos de MailAmericas
             $estados = [
-                ['CREATED',            null, 'Etiqueta / admisión creada en MailAmericas SV', 1,  0, 1],
-                ['ADMITTED',           null, 'Paquete admitido en centro operativo',          12, 0, 1],
-                ['PICKED_UP',          null, 'Recolectado por MailAmericas El Salvador',      12, 0, 1],
-                ['IN_TRANSIT',         null, 'En tránsito hacia destino',                     2,  0, 1],
-                ['OUT_FOR_DELIVERY',   null, 'En reparto / ruta de entrega',                  2,  0, 1],
-                ['DELIVERED',          null, 'Entregado al destinatario',                     3,  1, 1],
-                ['DELIVERY_ATTEMPT',   null, 'Intento de entrega fallido / incidencia',       4,  0, 1],
-                ['INCIDENT',           null, 'Incidencia reportada por courier',              4,  0, 1],
-                ['CANCELLED',          null, 'Envío cancelado',                               6,  0, 1],
-                ['RETURNED',           null, 'Devuelto a origen / remitente',      $idDevolucion, 0, 1],
+                // Orden creada
+                ['OC-1', null, 'Orden creada — Etiqueta impresa',                                  1,  1, 1],
+                // Almacén de origen
+                ['WH-1', null, 'Almacén de origen — Recibido',                                     12, 1, 1],
+                ['WH-2', null, 'Almacén de origen — Despachado',                                   2,  1, 1],
+                ['WH-3', null, 'Almacén de origen — Procesado',                                    1,  1, 1],
+                ['WH-4', null, 'Almacén de origen — En Espera',                                    4,  1, 1],
+                // Tránsito a país destino
+                ['TD-1', null, 'Tránsito a país destino — Camino al aeropuerto',                   2,  1, 1],
+                ['TD-2', null, 'Tránsito a país destino — Aduana en origen',                       2,  1, 1],
+                ['TD-3', null, 'Tránsito a país destino — Trasbordo / Escala',                     2,  1, 1],
+                ['TD-4', null, 'Tránsito a país destino — Vuelo',                                  2,  1, 1],
+                ['TD-5', null, 'Tránsito a país destino — Camino al freight forwarder',            2,  1, 1],
+                ['TD-6', null, 'Tránsito a país destino — En tránsito marítimo',                   2,  1, 1],
+                // Arribado a país destino
+                ['AR-1', null, 'Arribado a país destino — Entregado por Aerolínea',                2,  1, 1],
+                ['AR-2', null, 'Arribado a país destino — Recepción y presentación aduanal',       2,  1, 1],
+                ['AR-3', null, 'Arribado a país destino — Entregado por freight forwarder',        2,  1, 1],
+                // Aduana de destino
+                ['AD-1', null, 'Aduana de destino — Recibido',                                     2,  1, 1],
+                ['AD-2', null, 'Aduana de destino — Demorado por revisión aduanal',                4,  1, 1],
+                ['AD-3', null, 'Aduana de destino — Liberado',                                     2,  1, 1],
+                ['AD-4', null, 'Aduana de destino — Pago de impuestos acreditado',                 2,  1, 1],
+                ['AD-5', null, 'Aduana de destino — Se requiere prepago de impuestos aduaneros',   4,  1, 1],
+                ['AD-6', null, 'Aduana de destino — Demorado en aduana por falta de documentación',4,  1, 1],
+                // Recepción Correo de destino
+                ['RC-1', null, 'Recepción Correo de destino — Recibido',                           2,  1, 1],
+                ['RC-2', null, 'Recepción Correo de destino — Centro de clasificación',            2,  1, 1],
+                ['RC-3', null, 'Recepción Correo de destino — Tránsito a sucursal de destino',     2,  1, 1],
+                ['RC-4', null, 'Recepción Correo de destino — Rectificación de ruta',              2,  1, 1],
+                // Sucursal de entrega (Last Mile)
+                ['LM-1', null, 'Sucursal de entrega — Recibido',                                   2,  1, 1],
+                ['LM-2', null, 'Sucursal de entrega — En manos del cartero',                       2,  1, 1],
+                ['LM-3', null, 'Sucursal de entrega — Visita a domicilio (intento de entrega)',    4,  1, 1],
+                ['LM-4', null, 'Sucursal de entrega — Disponible para retiro en sucursal',         2,  1, 1],
+                ['LM-5', null, 'Sucursal de entrega — Retornado por entrega fallida',    $idDevolucion, 1, 1],
+                ['LM-6', null, 'Sucursal de entrega — Zona de entrega intransitable',              4,  1, 1],
+                ['LM-7', null, 'Sucursal de entrega — Destinatario ausente',                       4,  1, 1],
+                ['LM-8', null, 'Sucursal de entrega — Llegó a domicilio y se rechazó el paquete',  7,  1, 1],
+                ['LM-9', null, 'Sucursal de entrega — Domicilio de entrega incorrecto',            4,  1, 1],
+                ['LM10', null, 'Sucursal de entrega — Persona no autorizada para recepción',       4,  1, 1],
+                // Proceso finalizado
+                ['PF-1', null, 'Proceso finalizado — Entregado',                                   3,  1, 1],
+                ['PF-2', null, 'Proceso finalizado — Entregado en dirección de retorno', $idDevolucion, 1, 1],
+                ['PF-3', null, 'Proceso finalizado — Siniestrado',                                 4,  1, 1],
+                ['PF-4', null, 'Proceso finalizado — Intervenido por aduanas',                     4,  1, 1],
+                ['PF-5', null, 'Proceso finalizado — Orden cancelada',                             6,  1, 1],
+                ['PF6',  null, 'Proceso finalizado — Retenido en origen',                          4,  1, 1],
+                ['PF7',  null, 'Proceso finalizado — Pago de impuestos no realizado',              4,  1, 1],
+                // Proceso demorado y Aviso
+                ['PD-1', null, 'Proceso demorado — Retenido hasta pago de impuestos',              4,  1, 1],
+                ['AV-1', null, 'Aviso — Información adicional',                                    2,  1, 1],
+                ['AV-2', null, 'Aviso — En investigación',                                         4,  1, 1],
             ];
+
+            // Limpiar códigos provisionales antiguos si existieran
+            $legacyCodes = ['CREATED','ADMITTED','PICKED_UP','IN_TRANSIT','OUT_FOR_DELIVERY','DELIVERED','DELIVERY_ATTEMPT','INCIDENT','CANCELLED','RETURNED'];
+            $ph = implode(',', array_fill(0, count($legacyCodes), '?'));
+            $stmtClean = $db->prepare("DELETE FROM forwarding_status_mapping WHERE provider_slug = ? AND codigo_externo IN ($ph)");
+            $stmtClean->execute(array_merge([$slug], $legacyCodes));
 
             $stmtCheck = $db->prepare("
                 SELECT id FROM forwarding_status_mapping
@@ -1467,10 +1519,22 @@ class ForwardingModel
                 VALUES
                     (:slug, :codigo_externo, :razon_codigo, :descripcion_externa, :id_estado_interno, :es_confirmado, :activo)
             ");
+            $stmtUpdate = $db->prepare("
+                UPDATE forwarding_status_mapping
+                SET descripcion_externa = :descripcion_externa, es_confirmado = :es_confirmado
+                WHERE id = :id
+            ");
 
             foreach ($estados as $est) {
                 $stmtCheck->execute([':slug' => $slug, ':codigo_externo' => $est[0]]);
-                if (!$stmtCheck->fetchColumn()) {
+                $existId = $stmtCheck->fetchColumn();
+                if ($existId) {
+                    $stmtUpdate->execute([
+                        ':descripcion_externa' => $est[2],
+                        ':es_confirmado'       => $est[4],
+                        ':id'                  => (int)$existId,
+                    ]);
+                } else {
                     $stmtInsert->execute([
                         ':slug'                => $slug,
                         ':codigo_externo'      => $est[0],

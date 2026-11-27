@@ -1736,6 +1736,83 @@ if (isset($ruta[0]) && $ruta[0] === 'logistica' && isset($ruta[1]) && $ruta[1] =
 }
 
 // -----------------------
+// Rutas MailAmericas El Salvador (Proveedor de mensajería / usuario con regla asociada)
+// -----------------------
+if (isset($ruta[0]) && $ruta[0] === 'logistica' && isset($ruta[1]) && $ruta[1] === 'listarEstadosMailAmericasSV' && $_SERVER['REQUEST_METHOD'] === 'GET') {
+    require_once __DIR__ . '/../controlador/logistica.php';
+    require_once __DIR__ . '/../utils/session.php';
+    require_once __DIR__ . '/../utils/permissions.php';
+    start_secure_session();
+
+    $userId = (int)($_SESSION['idUsuario'] ?? $_SESSION['user_id'] ?? 0);
+    if (!tieneAccesoMailAmericasSV($userId) && !isSuperAdmin()) {
+        header('Content-Type: application/json', true, 403);
+        echo json_encode(['success' => false, 'message' => 'No tienes permisos para acceder a este módulo.'], JSON_INVALID_UTF8_SUBSTITUTE | JSON_UNESCAPED_UNICODE);
+        exit;
+    }
+
+    $ctrl = new LogisticaController();
+    $ctrl->listarEstadosMailAmericasSV();
+    exit;
+}
+
+if (isset($ruta[0]) && $ruta[0] === 'logistica' && isset($ruta[1]) && $ruta[1] === 'consultarEventosMailAmericasSV' && $_SERVER['REQUEST_METHOD'] === 'GET') {
+    require_once __DIR__ . '/../controlador/logistica.php';
+    require_once __DIR__ . '/../utils/session.php';
+    require_once __DIR__ . '/../utils/permissions.php';
+    start_secure_session();
+
+    $userId = (int)($_SESSION['idUsuario'] ?? $_SESSION['user_id'] ?? 0);
+    if (!tieneAccesoMailAmericasSV($userId) && !isSuperAdmin()) {
+        header('Content-Type: application/json', true, 403);
+        echo json_encode(['success' => false, 'message' => 'No tienes permisos para acceder a este módulo.'], JSON_INVALID_UTF8_SUBSTITUTE | JSON_UNESCAPED_UNICODE);
+        exit;
+    }
+
+    $id = isset($ruta[2]) ? (int)$ruta[2] : 0;
+    $ctrl = new LogisticaController();
+    $ctrl->consultarEventosMailAmericasSV($id);
+    exit;
+}
+
+if (isset($ruta[0]) && $ruta[0] === 'logistica' && isset($ruta[1]) && $ruta[1] === 'aplicarEstadosMailAmericasSV' && $_SERVER['REQUEST_METHOD'] === 'POST') {
+    require_once __DIR__ . '/../controlador/logistica.php';
+    require_once __DIR__ . '/../utils/session.php';
+    require_once __DIR__ . '/../utils/permissions.php';
+    start_secure_session();
+
+    $userId = (int)($_SESSION['idUsuario'] ?? $_SESSION['user_id'] ?? 0);
+    if (!tieneAccesoMailAmericasSV($userId) && !isSuperAdmin()) {
+        header('Content-Type: application/json', true, 403);
+        echo json_encode(['success' => false, 'message' => 'No tienes permisos para realizar esta acción.'], JSON_INVALID_UTF8_SUBSTITUTE | JSON_UNESCAPED_UNICODE);
+        exit;
+    }
+
+    $ctrl = new LogisticaController();
+    $ctrl->aplicarEstadosMailAmericasSV();
+    exit;
+}
+
+if (isset($ruta[0]) && $ruta[0] === 'logistica' && isset($ruta[1]) && $ruta[1] === 'descargarEtiquetaMailAmericasSV' && $_SERVER['REQUEST_METHOD'] === 'GET') {
+    require_once __DIR__ . '/../controlador/logistica.php';
+    require_once __DIR__ . '/../utils/session.php';
+    require_once __DIR__ . '/../utils/permissions.php';
+    start_secure_session();
+
+    $userId = (int)($_SESSION['idUsuario'] ?? $_SESSION['user_id'] ?? 0);
+    if (!tieneAccesoMailAmericasSV($userId) && !isSuperAdmin()) {
+        http_response_code(403);
+        echo 'No tienes permisos para descargar esta etiqueta.';
+        exit;
+    }
+
+    $id = isset($ruta[2]) ? (int)$ruta[2] : 0;
+    $ctrl = new LogisticaController();
+    $ctrl->descargarEtiquetaMailAmericasSV($id);
+    exit;
+}
+
+// -----------------------
 // Manejo de Logística (POST a ?enlace=logistica/<accion>)
 // -----------------------
 if (isset($ruta[0]) && $ruta[0] === 'logistica' && $_SERVER['REQUEST_METHOD'] === 'POST') {

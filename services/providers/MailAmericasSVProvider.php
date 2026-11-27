@@ -30,6 +30,8 @@ class MailAmericasSVProvider extends BaseProvider
     public const DEFAULT_PROD_BASE_URL     = 'https://shipping.mlasalvador.com';
     public const DEFAULT_ORDER_ENDPOINT    = '/api/v1/admission';
     public const DEFAULT_EVENTS_ENDPOINT   = 'https://tracking.mlasalvador.com/api/v2/events';
+    public const DEFAULT_CANCEL_PROD_URL   = 'https://tracking.mlasalvador.com/api/v1/package/cancel';
+    public const DEFAULT_CANCEL_QA_URL     = 'https://qa.tracking.mlasalvador.com/api/v1/package/cancel';
     public const DEFAULT_SERVICE_CODE      = 'SALNDW00';
     public const LABELS_RELATIVE_DIR       = 'cache/labels/mailamericas_sv';
 
@@ -220,15 +222,25 @@ class MailAmericasSVProvider extends BaseProvider
             $eventsEpRaw = self::DEFAULT_EVENTS_ENDPOINT;
         }
 
+        $defaultCancelUrl = (stripos($this->baseUrl, 'qa.') !== false)
+            ? self::DEFAULT_CANCEL_QA_URL
+            : self::DEFAULT_CANCEL_PROD_URL;
+        $cancelEpRaw = trim((string)($merged['cancel_endpoint'] ?? '')) ?: $defaultCancelUrl;
+
         return [
             'order_endpoint'       => trim((string)($merged['order_endpoint'] ?? self::DEFAULT_ORDER_ENDPOINT)) ?: self::DEFAULT_ORDER_ENDPOINT,
             'events_endpoint'      => $eventsEpRaw,
+            'cancel_endpoint'      => $cancelEpRaw,
             'service'              => $service,
             'label_format'         => $labelFormat,
             'returns_allowed'      => $returnsAllowed,
             'delivery_duties_paid' => $ddp,
+            'enable_cod'           => filter_var($merged['enable_cod'] ?? false, FILTER_VALIDATE_BOOLEAN),
+            'cod_currency'         => strtoupper(trim((string)($merged['cod_currency'] ?? 'USD'))) ?: 'USD',
             // Shipper defaults (respaldo cuando el pedido no tiene pedido_recoleccion)
             'shipper_name'         => trim((string)(($merged['shipper_name'] ?? '') !== '' ? $merged['shipper_name'] : ($merged['store_channel'] ?? ''))),
+            'shipper_contact_name' => trim((string)($merged['shipper_contact_name'] ?? '')),
+            'shipper_email'        => trim((string)($merged['shipper_email'] ?? '')),
             'shipper_phone'        => trim((string)($merged['shipper_phone'] ?? '')),
             'shipper_address1'     => trim((string)($merged['shipper_address1'] ?? '')),
             'shipper_city'         => trim((string)($merged['shipper_city'] ?? 'SAN SALVADOR')) ?: 'SAN SALVADOR',
@@ -616,6 +628,12 @@ class MailAmericasSVProvider extends BaseProvider
                 $cfg['shipper_country'] ?: 'SV'
             ),
         ];
+        if ($cfg['shipper_contact_name'] !== '') {
+            $shipper['contact_name'] = $cfg['shipper_contact_name'];
+        }
+        if ($cfg['shipper_email'] !== '' && filter_var($cfg['shipper_email'], FILTER_VALIDATE_EMAIL)) {
+            $shipper['email'] = mb_substr($cfg['shipper_email'], 0, 100, 'UTF-8');
+        }
 
         $missingShipper = [];
         foreach (['name', 'phone', 'address1'] as $reqField) {
@@ -696,9 +714,24 @@ class MailAmericasSVProvider extends BaseProvider
             'state'       => self::resolveSvStateCode($buyerStateRaw, $cfg['default_state'] ?: 'SS'),
             'postal_code' => (string)$buyerPostal,
             'country'     => self::resolveCountryIso2($buyerCountryRaw, 'SV'),
-            'email'       => $buyerEmail,
+            'email'       => mb_substr($buyerEmail, 0, 100, 'UTF-8'),
             'phone'       => $buyerPhone,
         ];
+
+        $buyerAddr2 = $this->firstNonEmpty([$mappedBuyer['address2'] ?? '', $pedido['Location'] ?? '', $pedido['barrio_nombre'] ?? '']);
+        if ($buyerAddr2 !== '' && stripos($buyerAddress, $buyerAddr2) === false) {
+            $buyer['address2'] = $buyerAddr2;
+        }
+
+        // Coordenadas GPS opcionales (docs oficiales: buyer.gcs.latitude / longitude, máx 11 chars)
+        $latVal = isset($pedido['lat']) && is_numeric($pedido['lat']) ? (float)$pedido['lat'] : 0.0;
+        $lngVal = isset($pedido['lng']) && is_numeric($pedido['lng']) ? (float)$pedido['lng'] : 0.0;
+        if ($latVal != 0.0 && $lngVal != 0.0 && abs($latVal) <= 90 && abs($lngVal) <= 180) {
+            $buyer['gcs'] = [
+                'latitude'  => substr(sprintf('%.6f', $latVal), 0, 11),
+                'longitude' => substr(sprintf('%.6f', $lngVal), 0, 11),
+            ];
+        }
 
         $missingBuyer = [];
         foreach (['name', 'address1', 'phone'] as $reqField) {
@@ -743,6 +776,7 @@ class MailAmericasSVProvider extends BaseProvider
                 continue;
             }
             $validProducts[] = [
+                'sku'         => trim((string)($p['sku'] ?? '')),
                 'description' => trim((string)($p['producto_nombre'] ?? $p['nombre'] ?? 'Producto')) ?: 'Producto',
                 'quantity'    => $qty,
                 'unit_price'  => isset($p['precio_unitario_usd']) && is_numeric($p['precio_unitario_usd']) && (float)$p['precio_unitario_usd'] > 0
@@ -757,6 +791,7 @@ class MailAmericasSVProvider extends BaseProvider
         if (empty($validProducts)) {
             $fallbackDesc = trim((string)($pedido['comentario'] ?? '')) ?: 'Mercaderia general';
             $validProducts[] = [
+                'sku'         => '',
                 'description' => mb_substr($fallbackDesc, 0, 120, 'UTF-8'),
                 'quantity'    => 1,
                 'unit_price'  => $declaredValue > 0 ? $declaredValue : (float)$cfg['default_declared_value'],
@@ -803,13 +838,17 @@ class MailAmericasSVProvider extends BaseProvider
                 $remainingWeight = max(0.001, $remainingWeight - $itemWeight);
             }
 
-            $items[] = [
+            $itemEntry = [
                 'description'    => $vp['description'],
                 'quantity'       => (int)$vp['quantity'],
                 'declared_value' => $itemDeclared,
                 'net_weight'     => $itemWeight,
                 'hs_code'        => (string)$vp['hs_code'],
             ];
+            if (!empty($vp['sku'])) {
+                $itemEntry['sku'] = mb_substr($vp['sku'], 0, 255, 'UTF-8');
+            }
+            $items[] = $itemEntry;
         }
 
         $package = [
@@ -826,7 +865,7 @@ class MailAmericasSVProvider extends BaseProvider
             'CIF'              => $cif,
         ];
 
-        return [
+        $resultPayload = [
             'order_id'             => $orderId,
             'sale_date'            => $saleDate,
             'service'              => $service,
@@ -838,6 +877,22 @@ class MailAmericasSVProvider extends BaseProvider
             'package'              => $package,
             'items'                => $items,
         ];
+
+        // Bloque COD opcional (según guía oficial: solo enviar si está habilitado para el servicio)
+        if (!empty($cfg['enable_cod'])) {
+            $codAmount = isset($pedido['precio_total_local']) && is_numeric($pedido['precio_total_local'])
+                ? round((float)$pedido['precio_total_local'], 2)
+                : 0.0;
+            if ($codAmount > 0) {
+                $resultPayload['cod'] = [
+                    'amount'   => $codAmount,
+                    'currency' => $cfg['cod_currency'],
+                    'isCod'    => true,
+                ];
+            }
+        }
+
+        return $resultPayload;
     }
 
     /**
@@ -963,17 +1018,170 @@ class MailAmericasSVProvider extends BaseProvider
             throw new Exception("MailAmericas El Salvador getEvents falló (HTTP {$httpStatus}): {$errMsg}", $httpStatus);
         }
 
-        $events = $this->normalizeEvents($data);
+        $events = $this->normalizeEvents($data, $tracking);
         $latest = !empty($events) ? $events[0] : null;
+        $pkgMeta = $this->extractPackageMetaFromEventsResponse($data, $tracking);
 
         return [
             'success'      => true,
-            'found'        => true,
-            'tracking'     => $tracking,
+            'found'        => !empty($events) || !empty($pkgMeta),
+            'tracking'     => $pkgMeta['tracking'] ?? $tracking,
+            'origin'       => $pkgMeta['origin'] ?? null,
+            'destination'  => $pkgMeta['destination'] ?? null,
+            'state'        => $pkgMeta['state'] ?? null,
             'events'       => $events,
             'latest_event' => $latest,
             'raw'          => $data,
             'http_status'  => $httpStatus,
+        ];
+    }
+
+    /**
+     * Consultar eventos en lote para múltiples números de tracking (o sales_order_number)
+     * separados por coma, en una única petición HTTP según guía oficial v2.
+     *
+     * @param array  $identifiers   Lista de tracking numbers o sales_order_numbers (hasta 50 por lote)
+     * @param bool   $bySalesOrder  Si true usa ?sales_order_number=... en lugar de ?tracking=...
+     * @param array  $authData
+     * @return array ['success' => bool, 'packages' => array<string, array>, 'http_status' => int, 'raw' => array]
+     * @throws Exception
+     */
+    public function getEventsBatch(array $identifiers, bool $bySalesOrder = false, array $authData = []): array
+    {
+        $cleanIds = array_values(array_unique(array_filter(array_map(fn($v) => trim((string)$v), $identifiers), fn($v) => $v !== '')));
+        if (empty($cleanIds)) {
+            return ['success' => true, 'packages' => [], 'http_status' => 200, 'raw' => []];
+        }
+
+        $token = trim((string)($authData['token'] ?? $this->getAccessToken()));
+        if ($token === '') {
+            throw new Exception('MailAmericas El Salvador: access_token no configurado para consulta masiva de eventos.', 401);
+        }
+
+        $cfg = $this->getEffectiveConfig();
+        $ep  = $cfg['events_endpoint'] ?: self::DEFAULT_EVENTS_ENDPOINT;
+        // Limpiar placeholders si el endpoint venía con plantilla
+        $epBase = preg_replace('/\?.*$/', '', $ep);
+        $paramName = $bySalesOrder ? 'sales_order_number' : 'tracking';
+        $url = $this->buildEndpointUrl($epBase, [$paramName => implode(',', $cleanIds)], $token);
+
+        $response = $this->executeRequest('GET', $url, ['Accept: application/json'], null, 30);
+        if (!empty($response['error'])) {
+            throw new Exception('MailAmericas El Salvador getEventsBatch error de red: ' . self::sanitizeSensitiveData($response['error']));
+        }
+
+        $httpStatus = (int)$response['http_status'];
+        $data = is_array($response['decoded']) ? $response['decoded'] : [];
+
+        if ($httpStatus === 401) {
+            throw new Exception('MailAmericas El Salvador (HTTP 401): access_token inválido.', 401);
+        }
+        if ($httpStatus === 403) {
+            throw new Exception('MailAmericas El Salvador (HTTP 403): Acceso bloqueado por firewall/WAF del servidor.', 403);
+        }
+        if ($httpStatus === 404) {
+            return ['success' => true, 'packages' => [], 'http_status' => 404, 'raw' => $data];
+        }
+        if ($httpStatus < 200 || $httpStatus >= 300) {
+            $errMsg = $this->extractErrorMessage($data, $response['body'], $httpStatus);
+            throw new Exception("MailAmericas El Salvador getEventsBatch falló (HTTP {$httpStatus}): {$errMsg}", $httpStatus);
+        }
+
+        $packages = [];
+        $dataList = (isset($data['data']) && is_array($data['data']) && array_is_list($data['data']))
+            ? $data['data']
+            : [];
+
+        foreach ($dataList as $pkg) {
+            if (!is_array($pkg) || empty($pkg['tracking'])) {
+                continue;
+            }
+            $trk = trim((string)$pkg['tracking']);
+            $evs = $this->normalizeRawEventsList(is_array($pkg['events'] ?? null) ? $pkg['events'] : []);
+            $packages[$trk] = [
+                'tracking'     => $trk,
+                'origin'       => $pkg['origin'] ?? null,
+                'destination'  => $pkg['destination'] ?? null,
+                'state'        => $pkg['state'] ?? null,
+                'events'       => $evs,
+                'latest_event' => !empty($evs) ? $evs[0] : null,
+            ];
+        }
+
+        return [
+            'success'     => true,
+            'packages'    => $packages,
+            'http_status' => $httpStatus,
+            'raw'         => $data,
+        ];
+    }
+
+    /**
+     * Anular una etiqueta generada en MailAmericas (Sección 4 de la guía oficial).
+     * PUT https://tracking.mlasalvador.com/api/v1/package/cancel
+     * Header: Authorization: <ACCESS_TOKEN> (SIN prefijo Bearer).
+     *
+     * @param string $code     Tracking number o order_id a cancelar
+     * @param string $details  Motivo opcional de cancelación
+     * @param array  $authData
+     * @return array ['success' => bool, 'message' => string, 'http_status' => int, 'response' => array]
+     * @throws Exception
+     */
+    public function cancelLabel(string $code, string $details = '', array $authData = []): array
+    {
+        $cleanCode = trim($code);
+        if ($cleanCode === '') {
+            throw new Exception('MailAmericas El Salvador cancelLabel: El tracking number o order_id es obligatorio.');
+        }
+
+        $token = trim((string)($authData['token'] ?? $this->getAccessToken()));
+        if ($token === '') {
+            throw new Exception('MailAmericas El Salvador cancelLabel: access_token no configurado.', 401);
+        }
+
+        $cfg = $this->getEffectiveConfig();
+        $cancelUrl = $cfg['cancel_endpoint'];
+
+        // Según guía oficial (sección 4): Authorization sin prefijo Bearer
+        $headers = [
+            'Content-Type: application/json',
+            'Accept: application/json',
+            'Authorization: ' . $token,
+        ];
+
+        $payload = ['code' => $cleanCode];
+        if (trim($details) !== '') {
+            $payload['details'] = trim($details);
+        }
+
+        $response = $this->executeRequest('PUT', $cancelUrl, $headers, $payload, 25);
+        if (!empty($response['error'])) {
+            throw new Exception('MailAmericas El Salvador cancelLabel error de red: ' . self::sanitizeSensitiveData($response['error']));
+        }
+
+        $httpStatus = (int)$response['http_status'];
+        $data = is_array($response['decoded']) ? $response['decoded'] : [];
+
+        if ($httpStatus === 401) {
+            throw new Exception('MailAmericas El Salvador cancelLabel (HTTP 401): access_token inválido.', 401);
+        }
+        if ($httpStatus === 403) {
+            throw new Exception('MailAmericas El Salvador cancelLabel (HTTP 403): Acceso bloqueado por firewall/WAF.', 403);
+        }
+
+        $hasError = ($httpStatus < 200 || $httpStatus >= 300)
+            || (isset($data['error']) && $data['error'] !== false && $data['error'] !== null && $data['error'] !== '');
+
+        if ($hasError) {
+            $errMsg = $this->extractErrorMessage($data, $response['body'], $httpStatus);
+            throw new Exception("MailAmericas El Salvador cancelLabel falló (HTTP {$httpStatus}): {$errMsg}", $httpStatus ?: 400);
+        }
+
+        return [
+            'success'     => true,
+            'message'     => is_string($data['data'] ?? null) ? $data['data'] : 'Etiqueta anulada correctamente en MailAmericas.',
+            'http_status' => $httpStatus,
+            'response'    => $data,
         ];
     }
 
@@ -1233,38 +1441,125 @@ class MailAmericasSVProvider extends BaseProvider
     }
 
     /**
-     * Normalizar lista de eventos devuelta por la API de tracking/eventos de MailAmericas.
+     * Extrae metadata de paquete (tracking, origin, destination, state) del formato oficial v2:
+     * { "data": [ { "tracking": "...", "origin": "...", "destination": "...", "state": "...", "events": [...] } ] }
      */
-    private function normalizeEvents(array $data): array
+    private function extractPackageMetaFromEventsResponse(array $data, ?string $targetTracking = null): array
+    {
+        if (isset($data['data']) && is_array($data['data']) && array_is_list($data['data'])) {
+            foreach ($data['data'] as $pkg) {
+                if (!is_array($pkg) || !isset($pkg['events'])) {
+                    continue;
+                }
+                if ($targetTracking === null || strcasecmp((string)($pkg['tracking'] ?? ''), $targetTracking) === 0) {
+                    return [
+                        'tracking'    => (string)($pkg['tracking'] ?? ''),
+                        'origin'      => $pkg['origin'] ?? null,
+                        'destination' => $pkg['destination'] ?? null,
+                        'state'       => $pkg['state'] ?? null,
+                    ];
+                }
+            }
+            if (!empty($data['data'][0]) && is_array($data['data'][0]) && isset($data['data'][0]['events'])) {
+                $pkg = $data['data'][0];
+                return [
+                    'tracking'    => (string)($pkg['tracking'] ?? ''),
+                    'origin'      => $pkg['origin'] ?? null,
+                    'destination' => $pkg['destination'] ?? null,
+                    'state'       => $pkg['state'] ?? null,
+                ];
+            }
+        }
+        return [];
+    }
+
+    /**
+     * Normalizar lista de eventos devuelta por la API v2 de MailAmericas.
+     * Soporta el formato oficial:
+     *   { "data": [ { "tracking": "...", "events": [ { "code": "PF-1", "description_es": "Entregado", ... } ] } ] }
+     * y también formatos planos alternativos.
+     */
+    private function normalizeEvents(array $data, ?string $targetTracking = null): array
     {
         $rawList = [];
-        if (isset($data['events']) && is_array($data['events'])) {
+
+        // 1. Formato oficial API v2: data es una lista de paquetes y cada paquete trae 'events'
+        if (isset($data['data']) && is_array($data['data']) && array_is_list($data['data'])) {
+            $matchedPkg = null;
+            foreach ($data['data'] as $entry) {
+                if (is_array($entry) && isset($entry['events']) && is_array($entry['events'])) {
+                    if ($targetTracking === null || strcasecmp((string)($entry['tracking'] ?? ''), $targetTracking) === 0) {
+                        $matchedPkg = $entry;
+                        break;
+                    }
+                    if ($matchedPkg === null) {
+                        $matchedPkg = $entry;
+                    }
+                }
+            }
+            if ($matchedPkg !== null) {
+                $rawList = $matchedPkg['events'];
+            } elseif (!empty($data['data'][0]) && is_array($data['data'][0]) && isset($data['data'][0]['code'])) {
+                $rawList = $data['data'];
+            }
+        } elseif (isset($data['events']) && is_array($data['events'])) {
             $rawList = $data['events'];
         } elseif (isset($data['data']['events']) && is_array($data['data']['events'])) {
             $rawList = $data['data']['events'];
         } elseif (isset($data['tracking_events']) && is_array($data['tracking_events'])) {
             $rawList = $data['tracking_events'];
-        } elseif (isset($data['data']) && is_array($data['data']) && array_is_list($data['data'])) {
-            $rawList = $data['data'];
         } elseif (array_is_list($data)) {
             $rawList = $data;
         }
 
+        return $this->normalizeRawEventsList($rawList);
+    }
+
+    /**
+     * Normaliza un arreglo crudo de eventos oficiales de MailAmericas.
+     */
+    private function normalizeRawEventsList(array $rawList): array
+    {
         $normalized = [];
         foreach ($rawList as $ev) {
             if (!is_array($ev)) {
                 continue;
             }
+            $office = trim((string)($ev['office'] ?? ''));
+            $city   = trim((string)($ev['city'] ?? ''));
+            $locParts = array_filter([$office, $city], fn($s) => $s !== '');
+            $location = !empty($locParts) ? implode(' — ', $locParts) : trim((string)($ev['location'] ?? ''));
+
+            $podObj  = is_array($ev['delivery_proof'] ?? null) ? $ev['delivery_proof'] : null;
+            $podLink = $podObj ? trim((string)($podObj['link'] ?? '')) : '';
+            $podDet  = $podObj ? ($podObj['details'] ?? null) : null;
+
+            $descEs  = trim((string)($ev['description_es'] ?? ''));
+            $descEn  = trim((string)($ev['description'] ?? ''));
+            $descAlt = trim((string)($ev['description_alt'] ?? ''));
+            $catEs   = trim((string)($ev['category_es'] ?? ''));
+            $catEn   = trim((string)($ev['category'] ?? ''));
+
             $normalized[] = [
-                'code'        => (string)($ev['code'] ?? $ev['event_code'] ?? $ev['status_code'] ?? $ev['status'] ?? ''),
-                'description' => (string)($ev['description'] ?? $ev['event'] ?? $ev['detail'] ?? $ev['message'] ?? $ev['status'] ?? ''),
-                'date'        => (string)($ev['date'] ?? $ev['event_date'] ?? $ev['created_at'] ?? $ev['timestamp'] ?? ''),
-                'location'    => (string)($ev['location'] ?? $ev['city'] ?? $ev['office'] ?? ''),
-                'raw'         => $ev,
+                'code'                   => trim((string)($ev['code'] ?? $ev['event_code'] ?? $ev['status_code'] ?? $ev['status'] ?? '')),
+                'category_es'            => $catEs,
+                'category'               => $catEn,
+                'description'            => $descEs !== '' ? $descEs : ($descEn !== '' ? $descEn : ($descAlt !== '' ? $descAlt : (string)($ev['event'] ?? $ev['message'] ?? ''))),
+                'description_es'         => $descEs,
+                'description_en'         => $descEn,
+                'description_alt'        => $descAlt,
+                'date'                   => trim((string)($ev['date'] ?? $ev['event_date'] ?? $ev['created_at'] ?? $ev['timestamp'] ?? '')),
+                'received_by'            => trim((string)($ev['received_by'] ?? '')),
+                'office'                 => $office,
+                'city'                   => $city,
+                'location'               => $location,
+                'delivery_proof_link'    => $podLink !== '' ? $podLink : null,
+                'delivery_proof_details' => $podDet,
+                'raw'                    => $ev,
             ];
         }
 
-        // Ordenar del más reciente al más antiguo si traen fecha parseable
+        // Ordenar del más reciente al más antiguo
         usort($normalized, function ($a, $b) {
             $ta = $a['date'] !== '' ? strtotime($a['date']) : 0;
             $tb = $b['date'] !== '' ? strtotime($b['date']) : 0;
@@ -1288,6 +1583,14 @@ class MailAmericasSVProvider extends BaseProvider
         $pedido['_config_delivery_duties_paid'] = $cfg['delivery_duties_paid'];
         $pedido['_config_default_country']      = $cfg['default_country'];
         $pedido['_config_default_hs_code']      = $cfg['default_hs_code'];
+        $pedido['_config_measurement_unit']     = $cfg['measurement_unit'];
+        $pedido['_config_weight_unit']          = $cfg['weight_unit'];
+        $pedido['_config_default_height']       = $cfg['default_height'];
+        $pedido['_config_default_width']        = $cfg['default_width'];
+        $pedido['_config_default_length']       = $cfg['default_length'];
+        $pedido['_config_default_weight']       = $cfg['default_weight'];
+        $pedido['_config_default_freight']      = $cfg['default_freight'];
+        $pedido['_config_default_insurance']    = $cfg['default_insurance'];
 
         $pedido['_shipper_name']        = $this->firstNonEmpty([$rec['contacto'] ?? '', $cfg['shipper_name']]);
         $pedido['_shipper_phone']       = $this->firstNonEmpty([$rec['telefono'] ?? '', $cfg['shipper_phone']]);

@@ -242,7 +242,10 @@ $initialStatus  = isset($_GET['status']) ? htmlspecialchars($_GET['status']) : '
                     <i class="bi bi-file-earmark-pdf me-1"></i>Etiqueta PDF
                 </a>
                 <button type="button" class="btn btn-outline-info btn-sm" id="btnModalEvents" onclick="consultarEventosFromModal()" style="display:none;">
-                    <i class="bi bi-clock-history me-1"></i>Ver Eventos
+                    <i class="bi bi-clock-history me-1"></i>Ver / Sincronizar Eventos
+                </button>
+                <button type="button" class="btn btn-outline-danger btn-sm" id="btnModalCancelLabel" onclick="anularEtiquetaMlaSvFromModal()" style="display:none;">
+                    <i class="bi bi-slash-circle me-1"></i>Anular Etiqueta
                 </button>
                 <a href="#" id="btnModalGoPedido" class="btn btn-outline-primary btn-sm" target="_blank">
                     <i class="bi bi-box-arrow-up-right me-1"></i>Ir al pedido
@@ -975,6 +978,15 @@ function showDetail(idx) {
             btnEvents.style.display = 'none';
         }
     }
+    const btnCancelLbl = document.getElementById('btnModalCancelLabel');
+    if (btnCancelLbl) {
+        if (l.provider_slug === 'mailamericas_sv' && l.status === 'success' && l.external_order_id) {
+            btnCancelLbl.dataset.tracking = l.external_order_id;
+            btnCancelLbl.style.display = 'inline-flex';
+        } else {
+            btnCancelLbl.style.display = 'none';
+        }
+    }
 
     const canDispatch = (l.status === 'paused' || l.status === 'failed' || l.status === 'pending');
     const btnRetry = document.getElementById('btnModalRetry');
@@ -1001,9 +1013,9 @@ function consultarEventosFromModal() {
     consultarEventosLog(currentModalLogId, trk);
 }
 
-function consultarEventosLog(logId, trackingLabel) {
+function consultarEventosLog(logId, trackingLabel, syncStatus = false) {
     Swal.fire({
-        title: 'Consultando eventos...',
+        title: syncStatus ? 'Sincronizando estado...' : 'Consultando eventos...',
         text: `Tracking: ${trackingLabel || logId}`,
         allowOutsideClick: false,
         didOpen: () => Swal.showLoading()
@@ -1013,7 +1025,7 @@ function consultarEventosLog(logId, trackingLabel) {
         method: 'POST',
         credentials: 'same-origin',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'consultar_eventos', id: logId })
+        body: JSON.stringify({ action: 'consultar_eventos', id: logId, sync_status: syncStatus ? 1 : 0 })
     })
     .then(r => r.json())
     .then(data => {
@@ -1030,26 +1042,82 @@ function consultarEventosLog(logId, trackingLabel) {
             });
             return;
         }
-        const html = '<div class="text-start" style="max-height:320px;overflow-y:auto;">' +
-            events.map(ev => `
+        let syncBanner = '';
+        if (data.sync_result) {
+            const sr = data.sync_result;
+            syncBanner = sr.status_updated
+                ? `<div class="alert alert-success py-2 small mb-2"><i class="bi bi-check-circle-fill me-1"></i>Pedido actualizado a <strong>${escHtml(sr.new_state_name || '')}</strong> y notificación enviada.</div>`
+                : `<div class="alert alert-light border py-2 small mb-2"><i class="bi bi-info-circle me-1"></i>Eventos sincronizados (${sr.events_recorded || 0} nuevos). El pedido ya tenía el estado correspondiente.</div>`;
+        }
+        const html = syncBanner + '<div class="text-start" style="max-height:340px;overflow-y:auto;">' +
+            events.map(ev => {
+                const cat = ev.category_es ? `<span class="badge bg-light text-dark border ms-1">${escHtml(ev.category_es)}</span>` : '';
+                const rec = ev.received_by ? `<div class="small text-success"><i class="bi bi-person-check me-1"></i>Recibido por: ${escHtml(ev.received_by)}</div>` : '';
+                const pod = ev.delivery_proof_link ? `<div class="small mt-1"><a href="${escHtml(ev.delivery_proof_link)}" target="_blank" rel="noopener" class="btn btn-xs btn-outline-primary py-0 px-2"><i class="bi bi-image me-1"></i>Ver Prueba de Entrega (POD)</a></div>` : '';
+                return `
                 <div class="border-bottom py-2">
-                    <div class="d-flex justify-content-between">
-                        <strong>${escHtml(ev.code || 'EVENTO')}</strong>
+                    <div class="d-flex justify-content-between align-items-center">
+                        <div><strong>${escHtml(ev.code || 'EVENTO')}</strong>${cat}</div>
                         <small class="text-muted">${escHtml(ev.date || '-')}</small>
                     </div>
-                    <div class="small">${escHtml(ev.description || '')}</div>
+                    <div class="small mt-1">${escHtml(ev.description_es || ev.description || '')}</div>
                     ${ev.location ? `<div class="small text-muted"><i class="bi bi-geo-alt me-1"></i>${escHtml(ev.location)}</div>` : ''}
-                </div>
-            `).join('') +
+                    ${rec}
+                    ${pod}
+                </div>`;
+            }).join('') +
             '</div>';
         Swal.fire({
             icon: 'success',
             title: `Eventos — ${escHtml(data.tracking || trackingLabel)}`,
             html: html,
-            width: 600
+            width: 660,
+            showCancelButton: !syncStatus,
+            confirmButtonText: syncStatus ? 'Cerrar' : '<i class="bi bi-arrow-repeat me-1"></i>Sincronizar Estado al Pedido',
+            cancelButtonText: 'Cerrar'
+        }).then(res => {
+            if (!syncStatus && res.isConfirmed) {
+                consultarEventosLog(logId, trackingLabel, true);
+            }
         });
     })
     .catch(err => Swal.fire({ icon: 'error', title: 'Error de red', text: err.message }));
+}
+
+function anularEtiquetaMlaSvFromModal() {
+    if (!currentModalLogId) return;
+    const trk = document.getElementById('btnModalCancelLabel')?.dataset.tracking || '';
+    Swal.fire({
+        title: `¿Anular etiqueta ${escHtml(trk)} en MailAmericas?`,
+        text: 'Se ejecutará PUT /api/v1/package/cancel, se marcará el log como cancelado y el pedido pasará a Cancelado (notificando al cliente).',
+        input: 'text',
+        inputPlaceholder: 'Motivo de anulación (opcional)',
+        icon: 'warning',
+        showCancelButton: true,
+        confirmButtonColor: '#dc3545',
+        confirmButtonText: 'Sí, anular etiqueta',
+        cancelButtonText: 'Volver'
+    }).then(res => {
+        if (!res.isConfirmed) return;
+        Swal.showLoading();
+        fetch(BASE + 'ajax/forwarding_logs.php', {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ action: 'anular_etiqueta_mla_sv', id: currentModalLogId, details: res.value || 'Anulado desde PaqueteMaster' })
+        })
+        .then(r => r.json())
+        .then(data => {
+            if (data.success) {
+                bootstrap.Modal.getInstance(document.getElementById('modalDetail'))?.hide();
+                Swal.fire({ icon: 'success', title: 'Etiqueta anulada', text: data.message, timer: 2200, showConfirmButton: false })
+                    .then(() => loadLogs());
+            } else {
+                Swal.fire({ icon: 'error', title: 'No se pudo anular', text: data.message || 'Error al cancelar etiqueta.' });
+            }
+        })
+        .catch(err => Swal.fire({ icon: 'error', title: 'Error de red', text: err.message }));
+    });
 }
 
 function retryFromModal() {

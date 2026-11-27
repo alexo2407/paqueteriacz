@@ -404,6 +404,28 @@ if ($method === 'POST') {
             }
             break;
 
+        case 'sincronizar_eventos_mla_sv':
+            try {
+                require_once __DIR__ . '/../services/MailAmericasSVSyncService.php';
+                $db = (new Conexion())->conectar();
+                $idProv = !empty($input['id']) ? (int)$input['id'] : null;
+                $summary = MailAmericasSVSyncService::sincronizarOrdenesPendientes($db, $idProv, 100);
+                echo json_encode([
+                    'success' => empty($summary['errors']),
+                    'message' => sprintf(
+                        'Sincronización completada: %d órdenes consultadas, %d eventos nuevos, %d estados actualizados, %d notificaciones enviadas.',
+                        $summary['orders_checked'],
+                        $summary['events_processed'],
+                        $summary['orders_updated'],
+                        $summary['notifications_sent']
+                    ),
+                    'summary' => $summary,
+                ], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+            } catch (Exception $e) {
+                echo json_encode(['success' => false, 'message' => $e->getMessage()]);
+            }
+            break;
+
         case 'consultar_eventos_mla_sv':
             try {
                 require_once __DIR__ . '/../services/providers/MailAmericasSVProvider.php';
@@ -552,13 +574,18 @@ function buildDefaultConfig(array $input, ?string $existingJson = null): ?string
     // Mergear mailamericas_sv_config si viene en el request
     if (!empty($input['mailamericas_sv_config']) && is_array($input['mailamericas_sv_config'])) {
         $mlaStringFields = [
-            'service', 'label_format', 'returns_allowed', 'delivery_duties_paid', 'events_endpoint',
-            'shipper_name', 'shipper_phone', 'shipper_address1', 'shipper_city', 'shipper_state',
+            'service', 'label_format', 'returns_allowed', 'delivery_duties_paid',
+            'events_endpoint', 'cancel_endpoint', 'cod_currency',
+            'shipper_name', 'shipper_contact_name', 'shipper_email',
+            'shipper_phone', 'shipper_address1', 'shipper_city', 'shipper_state',
             'shipper_postal_code', 'shipper_country',
             'default_buyer_id', 'default_buyer_email', 'default_city', 'default_state',
             'default_postal_code', 'default_country',
             'measurement_unit', 'weight_unit', 'default_hs_code',
         ];
+        if (array_key_exists('enable_cod', $input['mailamericas_sv_config'])) {
+            $config['enable_cod'] = !empty($input['mailamericas_sv_config']['enable_cod']) ? 1 : 0;
+        }
         $mlaFloatFields = [
             'default_height', 'default_width', 'default_length',
             'default_weight', 'default_declared_value', 'default_freight', 'default_insurance',

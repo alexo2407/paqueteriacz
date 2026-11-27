@@ -225,8 +225,12 @@ $proveedores = ForwardingModel::obtenerProveedores();
                                 <div class="btn-group btn-group-sm">
                                     <button type="button" class="btn btn-outline-primary" onclick="setMlaSvEnv('qa')">Usar QA</button>
                                     <button type="button" class="btn btn-outline-success" onclick="setMlaSvEnv('prod')">Usar Producción</button>
+                                    <button type="button" class="btn btn-outline-dark" id="btnSyncMlaSv" onclick="sincronizarEstadosMlaSv()">
+                                        <i class="bi bi-arrow-repeat me-1"></i>Sincronizar Estados
+                                    </button>
                                 </div>
                             </div>
+                            <div id="mlaSvSyncResult" class="small mb-2"></div>
                             <div class="alert alert-light border small py-2 mb-3">
                                 <i class="bi bi-key me-1 text-primary"></i>
                                 Autenticación por parámetro query <code>?access_token=...</code> (ingrésalo en el campo <strong>Access Token</strong> arriba; el campo Usuario puede quedar vacío).
@@ -243,7 +247,6 @@ $proveedores = ForwardingModel::obtenerProveedores();
                                     <label class="form-label fw-semibold small">Etiqueta</label>
                                     <select class="form-select form-select-sm" id="mlaSvLabelFormat">
                                         <option value="pdf" selected>PDF</option>
-                                        <option value="png">PNG</option>
                                         <option value="zpl">ZPL</option>
                                     </select>
                                 </div>
@@ -264,6 +267,18 @@ $proveedores = ForwardingModel::obtenerProveedores();
                                 <div class="col-md-3">
                                     <label class="form-label fw-semibold small">Endpoint Eventos (v2 Prod)</label>
                                     <input type="text" class="form-control form-control-sm" id="mlaSvEventsEndpoint" value="https://tracking.mlasalvador.com/api/v2/events" placeholder="https://tracking.mlasalvador.com/api/v2/events">
+                                </div>
+                                <div class="col-md-7">
+                                    <label class="form-label fw-semibold small">Endpoint Anulación Etiqueta (<code>PUT /api/v1/package/cancel</code>)</label>
+                                    <input type="text" class="form-control form-control-sm" id="mlaSvCancelEndpoint" value="https://tracking.mlasalvador.com/api/v1/package/cancel" placeholder="https://tracking.mlasalvador.com/api/v1/package/cancel">
+                                </div>
+                                <div class="col-md-5 d-flex align-items-end">
+                                    <div class="form-check form-switch mb-1">
+                                        <input class="form-check-input" type="checkbox" id="mlaSvEnableCod" value="1">
+                                        <label class="form-check-label fw-semibold small" for="mlaSvEnableCod">
+                                            Enviar bloque <code>cod</code> (solo si tu servicio lo requiere)
+                                        </label>
+                                    </div>
                                 </div>
                             </div>
 
@@ -757,6 +772,40 @@ function setMlaSvEnv(env) {
     }
 }
 
+function sincronizarEstadosMlaSv() {
+    const btn = document.getElementById('btnSyncMlaSv');
+    const res = document.getElementById('mlaSvSyncResult');
+    if (!btn || !res) return;
+    btn.disabled = true;
+    btn.innerHTML = '<i class="bi bi-arrow-repeat spin-icon me-1"></i>Sincronizando...';
+    res.innerHTML = '<span class="text-primary"><i class="bi bi-hourglass-split me-1"></i>Consultando eventos v2 y actualizando pedidos...</span>';
+
+    fetch(BASE + 'ajax/forwarding_providers.php', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        credentials: 'same-origin',
+        body: JSON.stringify({
+            action: 'sincronizar_eventos_mla_sv',
+            id: document.getElementById('providerId').value || undefined,
+        })
+    })
+    .then(r => r.json())
+    .then(data => {
+        if (data.success) {
+            res.innerHTML = `<span class="text-success"><i class="bi bi-check-circle-fill me-1"></i>${data.message}</span>`;
+        } else {
+            res.innerHTML = `<span class="text-danger"><i class="bi bi-exclamation-triangle-fill me-1"></i>${data.message || 'Error al sincronizar'}</span>`;
+        }
+    })
+    .catch(err => {
+        res.innerHTML = `<span class="text-danger">Error de red: ${err.message}</span>`;
+    })
+    .finally(() => {
+        btn.disabled = false;
+        btn.innerHTML = '<i class="bi bi-arrow-repeat me-1"></i>Sincronizar Estados';
+    });
+}
+
 function consultarEventosMlaSvModal() {
     const tracking = document.getElementById('mlaSvProbeTracking').value.trim();
     const resDiv = document.getElementById('mlaSvEventsResult');
@@ -793,8 +842,13 @@ function consultarEventosMlaSvModal() {
             resDiv.innerHTML = `<span class="text-muted"><i class="bi bi-info-circle me-1"></i>${data.message || 'Sin eventos registrados para este tracking.'} (HTTP ${data.http_status || 200})</span>`;
             return;
         }
-        resDiv.innerHTML = '<div class="border rounded bg-white p-2 mt-1" style="max-height:160px;overflow-y:auto;">' +
-            events.map(ev => `<div class="border-bottom py-1"><strong>${ev.code || 'EVENTO'}</strong> — ${ev.description || ''} <span class="text-muted">(${ev.date || '-'})</span></div>`).join('') +
+        resDiv.innerHTML = '<div class="border rounded bg-white p-2 mt-1" style="max-height:190px;overflow-y:auto;">' +
+            events.map(ev => {
+                const cat = ev.category_es ? `<span class="badge bg-light text-dark border me-1">${ev.category_es}</span>` : '';
+                const rec = ev.received_by ? ` · <em>Recibido: ${ev.received_by}</em>` : '';
+                const pod = ev.delivery_proof_link ? ` · <a href="${ev.delivery_proof_link}" target="_blank" rel="noopener">Ver POD</a>` : '';
+                return `<div class="border-bottom py-1"><strong>${ev.code || 'EVENTO'}</strong> ${cat}— ${ev.description_es || ev.description || ''} <span class="text-muted">(${ev.date || '-'})</span>${rec}${pod}</div>`;
+            }).join('') +
             '</div>';
     })
     .catch(err => {
@@ -936,6 +990,8 @@ function saveProvider() {
             returns_allowed:      document.getElementById('mlaSvReturnsAllowed').value || 'N',
             delivery_duties_paid: document.getElementById('mlaSvDdp').value || 'Y',
             events_endpoint:      document.getElementById('mlaSvEventsEndpoint').value || 'https://tracking.mlasalvador.com/api/v2/events',
+            cancel_endpoint:      document.getElementById('mlaSvCancelEndpoint')?.value || 'https://tracking.mlasalvador.com/api/v1/package/cancel',
+            enable_cod:           document.getElementById('mlaSvEnableCod')?.checked ? 1 : 0,
             shipper_name:         document.getElementById('mlaSvShipperName').value,
             shipper_phone:        document.getElementById('mlaSvShipperPhone').value,
             shipper_address1:     document.getElementById('mlaSvShipperAddress1').value,
@@ -1054,6 +1110,15 @@ document.querySelectorAll('.btn-edit-provider').forEach(btn => {
                 document.getElementById('mlaSvDdp').value            = cfg.delivery_duties_paid || 'Y';
                 const rawEvEp = cfg.events_endpoint || this.dataset.authep || '';
                 document.getElementById('mlaSvEventsEndpoint').value = (rawEvEp && rawEvEp !== '/api/v1/events') ? rawEvEp : 'https://tracking.mlasalvador.com/api/v2/events';
+                if (document.getElementById('mlaSvCancelEndpoint')) {
+                    document.getElementById('mlaSvCancelEndpoint').value = cfg.cancel_endpoint || 'https://tracking.mlasalvador.com/api/v1/package/cancel';
+                }
+                if (document.getElementById('mlaSvEnableCod')) {
+                    document.getElementById('mlaSvEnableCod').checked = !!cfg.enable_cod;
+                }
+                if (document.getElementById('mlaSvSyncResult')) {
+                    document.getElementById('mlaSvSyncResult').innerHTML = '';
+                }
                 document.getElementById('mlaSvShipperName').value    = cfg.shipper_name || '';
                 document.getElementById('mlaSvShipperPhone').value   = cfg.shipper_phone || '';
                 document.getElementById('mlaSvShipperAddress1').value= cfg.shipper_address1 || '';
@@ -1209,6 +1274,9 @@ document.getElementById('modalProvider').addEventListener('show.bs.modal', funct
             document.getElementById('mlaSvReturnsAllowed').value = 'N';
             document.getElementById('mlaSvDdp').value = 'Y';
             document.getElementById('mlaSvEventsEndpoint').value = 'https://tracking.mlasalvador.com/api/v2/events';
+            if (document.getElementById('mlaSvCancelEndpoint')) document.getElementById('mlaSvCancelEndpoint').value = 'https://tracking.mlasalvador.com/api/v1/package/cancel';
+            if (document.getElementById('mlaSvEnableCod')) document.getElementById('mlaSvEnableCod').checked = false;
+            if (document.getElementById('mlaSvSyncResult')) document.getElementById('mlaSvSyncResult').innerHTML = '';
             document.getElementById('mlaSvShipperCity').value = 'SAN SALVADOR';
             document.getElementById('mlaSvShipperState').value = 'SS';
             document.getElementById('mlaSvShipperPostal').value = '1101';
