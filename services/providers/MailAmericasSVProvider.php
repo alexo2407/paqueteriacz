@@ -729,8 +729,16 @@ class MailAmericasSVProvider extends BaseProvider
         }
 
         $buyerAddr2 = $this->firstNonEmpty([$mappedBuyer['address2'] ?? '', $pedido['Location'] ?? '', $pedido['barrio_nombre'] ?? '']);
+        $buyerComentario = trim((string)($pedido['comentario'] ?? ''));
+        if ($buyerAddr2 === '' && $buyerComentario !== '') {
+            $buyerAddr2 = mb_substr($buyerComentario, 0, 200, 'UTF-8');
+        }
         if ($buyerAddr2 !== '' && stripos($buyerAddress, $buyerAddr2) === false) {
             $buyer['address2'] = $buyerAddr2;
+        }
+        $buyerAddr3 = $this->firstNonEmpty([$mappedBuyer['address3'] ?? '', $buyerComentario]);
+        if ($buyerAddr3 !== '' && stripos($buyerAddress, $buyerAddr3) === false && ($buyer['address2'] ?? '') !== $buyerAddr3) {
+            $buyer['address3'] = mb_substr($buyerAddr3, 0, 200, 'UTF-8');
         }
 
         // Coordenadas GPS opcionales (docs oficiales: buyer.gcs.latitude / longitude, máx 11 chars)
@@ -905,9 +913,12 @@ class MailAmericasSVProvider extends BaseProvider
 
         // Bloque COD opcional (según guía oficial: solo enviar si está habilitado para el servicio)
         if (!empty($cfg['enable_cod'])) {
-            $codAmount = isset($pedido['precio_total_local']) && is_numeric($pedido['precio_total_local'])
-                ? round((float)$pedido['precio_total_local'], 2)
-                : 0.0;
+            $codAmount = 0.0;
+            if (isset($pedido['precio_total_local']) && is_numeric($pedido['precio_total_local']) && (float)$pedido['precio_total_local'] > 0) {
+                $codAmount = round((float)$pedido['precio_total_local'], 2);
+            } elseif (isset($pedido['precio_total_usd']) && is_numeric($pedido['precio_total_usd']) && (float)$pedido['precio_total_usd'] > 0) {
+                $codAmount = round((float)$pedido['precio_total_usd'], 2);
+            }
             if ($codAmount > 0) {
                 $resultPayload['cod'] = [
                     'amount'   => $codAmount,
