@@ -593,7 +593,7 @@ class MailAmericasSVProvider extends BaseProvider
 
         $saleDate = trim((string)($mapped['sale_date'] ?? ''));
         if ($saleDate === '') {
-            $saleDate = self::formatSaleDate($pedido['fecha_creacion'] ?? $pedido['created_at'] ?? null);
+            $saleDate = self::formatSaleDate($pedido['fecha_creacion'] ?? $pedido['fecha_ingreso'] ?? $pedido['created_at'] ?? null);
         }
 
         $service = trim((string)($mapped['service'] ?? $cfg['service'] ?? self::DEFAULT_SERVICE_CODE)) ?: self::DEFAULT_SERVICE_CODE;
@@ -1576,7 +1576,7 @@ class MailAmericasSVProvider extends BaseProvider
     {
         $rec = is_array($pedido['recoleccion'] ?? null) ? $pedido['recoleccion'] : [];
 
-        $pedido['_sale_date_iso_sv']            = self::formatSaleDate($pedido['fecha_creacion'] ?? $pedido['created_at'] ?? null);
+        $pedido['_sale_date_iso_sv']            = self::formatSaleDate($pedido['fecha_creacion'] ?? $pedido['fecha_ingreso'] ?? $pedido['created_at'] ?? null);
         $pedido['_config_service']              = $cfg['service'];
         $pedido['_config_label_format']         = $cfg['label_format'];
         $pedido['_config_returns_allowed']      = $cfg['returns_allowed'];

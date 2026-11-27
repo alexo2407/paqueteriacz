@@ -4551,24 +4551,50 @@ class LogisticaController {
                 $obsManual = trim((string)($item['observaciones'] ?? ''));
 
                 if ($idEstadoOverride > 0 && $idEstadoOverride !== (int)$ped['id_estado']) {
+                    $obs = $obsManual !== ''
+                        ? "MailAmericasSV [sync] → {$obsManual}"
+                        : "MailAmericasSV [sync] → Estado sincronizado desde panel de proveedor (Tracking: {$tracking})";
+                    $obsClean = mb_substr($obs, 0, 500, 'UTF-8');
+
+                    // Configurar variables para trigger SQL `after_pedido_update_estado` (evita duplicados)
+                    try {
+                        $stVars = $db->prepare("SET @current_user_id = :uid, @current_observaciones = :obs");
+                        $stVars->execute([':uid' => $userId ?: 1, ':obs' => $obsClean]);
+                    } catch (Throwable $eVar) {}
+
                     // Aplicar el estado seleccionado en la tabla (normalmente el sugerido por MailAmericas)
                     $stUpd = $db->prepare("UPDATE pedidos SET id_estado = :est WHERE id = :id");
                     $stUpd->execute([':est' => $idEstadoOverride, ':id' => $idPedido]);
 
-                    $obs = $obsManual !== ''
-                        ? "MailAmericasSV [sync] → {$obsManual}"
-                        : "MailAmericasSV [sync] → Estado sincronizado desde panel de proveedor (Tracking: {$tracking})";
                     try {
-                        $db->prepare("
-                            INSERT INTO pedidos_historial_estados (id_pedido, id_estado_anterior, id_estado_nuevo, id_usuario, observaciones, created_at)
-                            VALUES (:id_pedido, :ant, :nvo, :usr, :obs, NOW())
-                        ")->execute([
-                            ':id_pedido' => $idPedido,
-                            ':ant'       => (int)$ped['id_estado'],
-                            ':nvo'       => $idEstadoOverride,
-                            ':usr'       => $userId ?: null,
-                            ':obs'       => mb_substr($obs, 0, 500, 'UTF-8'),
-                        ]);
+                        $db->exec("SET @current_user_id = NULL, @current_observaciones = NULL");
+                    } catch (Throwable $eVar) {}
+
+                    // Verificar si el trigger SQL ya insertó el historial en los últimos 3 segundos; si no, insertar 1 vez
+                    try {
+                        $stChk = $db->prepare("
+                            SELECT id FROM pedidos_historial_estados
+                            WHERE id_pedido = :id_pedido AND id_estado_nuevo = :nvo
+                              AND created_at >= (NOW() - INTERVAL 3 SECOND)
+                            ORDER BY id DESC LIMIT 1
+                        ");
+                        $stChk->execute([':id_pedido' => $idPedido, ':nvo' => $idEstadoOverride]);
+                        $histId = $stChk->fetchColumn();
+                        if ($histId) {
+                            $db->prepare("UPDATE pedidos_historial_estados SET observaciones = :obs, id_usuario = :usr WHERE id = :id")
+                               ->execute([':obs' => $obsClean, ':usr' => $userId ?: 1, ':id' => (int)$histId]);
+                        } else {
+                            $db->prepare("
+                                INSERT INTO pedidos_historial_estados (id_pedido, id_estado_anterior, id_estado_nuevo, id_usuario, observaciones, created_at)
+                                VALUES (:id_pedido, :ant, :nvo, :usr, :obs, NOW())
+                            ")->execute([
+                                ':id_pedido' => $idPedido,
+                                ':ant'       => (int)$ped['id_estado'],
+                                ':nvo'       => $idEstadoOverride,
+                                ':usr'       => $userId ?: 1,
+                                ':obs'       => $obsClean,
+                            ]);
+                        }
                     } catch (Throwable $exH) {}
 
                     $stNom = $db->prepare("SELECT nombre_estado FROM estados_pedidos WHERE id = :id LIMIT 1");

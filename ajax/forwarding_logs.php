@@ -514,17 +514,44 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $idPedido = (int)($row['id_pedido'] ?? 0);
             $estadoAnt = (int)($row['id_estado'] ?? 0);
             if ($idPedido > 0 && !in_array($estadoAnt, [3, 6], true)) {
-                $db->prepare("UPDATE pedidos SET id_estado = 6 WHERE id = :id")->execute([':id' => $idPedido]);
+                $obsCancel = mb_substr("MailAmericasSV [cancel] → [PF-5] Etiqueta {$code} anulada vía API: {$details}", 0, 500, 'UTF-8');
+                $uidCancel = (int)($_SESSION['idUsuario'] ?? $_SESSION['user_id'] ?? 1);
+
                 try {
-                    $db->prepare("
-                        INSERT INTO pedidos_historial_estados (id_pedido, id_estado_anterior, id_estado_nuevo, id_usuario, observaciones, created_at)
-                        VALUES (:id_pedido, :ant, 6, :usr, :obs, NOW())
-                    ")->execute([
-                        ':id_pedido' => $idPedido,
-                        ':ant'       => $estadoAnt,
-                        ':usr'       => $_SESSION['user_id'] ?? null,
-                        ':obs'       => "MailAmericasSV [cancel] → [PF-5] Etiqueta {$code} anulada vía API: {$details}",
-                    ]);
+                    $stVars = $db->prepare("SET @current_user_id = :uid, @current_observaciones = :obs");
+                    $stVars->execute([':uid' => $uidCancel, ':obs' => $obsCancel]);
+                } catch (Throwable $eVar) {}
+
+                $db->prepare("UPDATE pedidos SET id_estado = 6 WHERE id = :id")->execute([':id' => $idPedido]);
+
+                try {
+                    $db->exec("SET @current_user_id = NULL, @current_observaciones = NULL");
+                } catch (Throwable $eVar) {}
+
+                // Deduplicar respecto al trigger SQL `after_pedido_update_estado`
+                try {
+                    $stChk = $db->prepare("
+                        SELECT id FROM pedidos_historial_estados
+                        WHERE id_pedido = :id_pedido AND id_estado_nuevo = 6
+                          AND created_at >= (NOW() - INTERVAL 3 SECOND)
+                        ORDER BY id DESC LIMIT 1
+                    ");
+                    $stChk->execute([':id_pedido' => $idPedido]);
+                    $histId = $stChk->fetchColumn();
+                    if ($histId) {
+                        $db->prepare("UPDATE pedidos_historial_estados SET observaciones = :obs, id_usuario = :usr WHERE id = :id")
+                           ->execute([':obs' => $obsCancel, ':usr' => $uidCancel, ':id' => (int)$histId]);
+                    } else {
+                        $db->prepare("
+                            INSERT INTO pedidos_historial_estados (id_pedido, id_estado_anterior, id_estado_nuevo, id_usuario, observaciones, created_at)
+                            VALUES (:id_pedido, :ant, 6, :usr, :obs, NOW())
+                        ")->execute([
+                            ':id_pedido' => $idPedido,
+                            ':ant'       => $estadoAnt,
+                            ':usr'       => $uidCancel,
+                            ':obs'       => $obsCancel,
+                        ]);
+                    }
                 } catch (Exception $exH) {}
 
                 require_once __DIR__ . '/../utils/LogisticaNotifHelper.php';

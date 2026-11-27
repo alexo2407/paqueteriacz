@@ -276,11 +276,22 @@ class MailAmericasSVSyncService
             }
 
             if ($estadoAnteriorId !== $nuevoEstadoId) {
+                // Propagar variables de sesión para el trigger SQL `after_pedido_update_estado`
+                // evitando filas duplicadas y asegurando la observación exacta de MailAmericas SV.
+                try {
+                    $stVars = $db->prepare("SET @current_user_id = :uid, @current_observaciones = :obs");
+                    $stVars->execute([':uid' => 1, ':obs' => $obsText]);
+                } catch (Throwable $eVar) {}
+
                 $stUpd = $db->prepare("UPDATE pedidos SET id_estado = :estado WHERE id = :id");
                 $stUpd->execute([
                     ':estado' => $nuevoEstadoId,
                     ':id'     => $idPedido,
                 ]);
+
+                try {
+                    $db->exec("SET @current_user_id = NULL, @current_observaciones = NULL");
+                } catch (Throwable $eVar) {}
 
                 self::registrarHistorialEstado($db, $idPedido, $estadoAnteriorId, $nuevoEstadoId, $obsText);
                 $changed = true;
