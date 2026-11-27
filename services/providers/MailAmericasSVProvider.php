@@ -29,7 +29,7 @@ class MailAmericasSVProvider extends BaseProvider
     public const DEFAULT_QA_BASE_URL       = 'https://qa.shipping.mlasalvador.com';
     public const DEFAULT_PROD_BASE_URL     = 'https://shipping.mlasalvador.com';
     public const DEFAULT_ORDER_ENDPOINT    = '/api/v1/admission';
-    public const DEFAULT_EVENTS_ENDPOINT   = '/api/v1/events';
+    public const DEFAULT_EVENTS_ENDPOINT   = 'https://tracking.mlasalvador.com/api/v2/events';
     public const DEFAULT_SERVICE_CODE      = 'SALNDW00';
     public const LABELS_RELATIVE_DIR       = 'cache/labels/mailamericas_sv';
 
@@ -215,9 +215,14 @@ class MailAmericasSVProvider extends BaseProvider
             $service = self::DEFAULT_SERVICE_CODE;
         }
 
+        $eventsEpRaw = trim((string)($merged['events_endpoint'] ?? $merged['auth_endpoint'] ?? ''));
+        if ($eventsEpRaw === '' || $eventsEpRaw === '/api/v1/events') {
+            $eventsEpRaw = self::DEFAULT_EVENTS_ENDPOINT;
+        }
+
         return [
             'order_endpoint'       => trim((string)($merged['order_endpoint'] ?? self::DEFAULT_ORDER_ENDPOINT)) ?: self::DEFAULT_ORDER_ENDPOINT,
-            'events_endpoint'      => trim((string)($merged['events_endpoint'] ?? $merged['auth_endpoint'] ?? self::DEFAULT_EVENTS_ENDPOINT)) ?: self::DEFAULT_EVENTS_ENDPOINT,
+            'events_endpoint'      => $eventsEpRaw,
             'service'              => $service,
             'label_format'         => $labelFormat,
             'returns_allowed'      => $returnsAllowed,
@@ -984,12 +989,16 @@ class MailAmericasSVProvider extends BaseProvider
         $ep  = $cfg['events_endpoint'] ?: self::DEFAULT_EVENTS_ENDPOINT;
         $enc = rawurlencode($trackingNumber);
 
-        if (strpos($ep, '{tracking_number}') !== false || strpos($ep, '{tracking}') !== false) {
-            $resolved = str_replace(['{tracking_number}', '{tracking}'], $enc, $ep);
+        // Si el usuario pegó placeholders tipo <TRACKING_NUMBER> o <ACCESS_TOKEN>, limpiarlos/reemplazarlos
+        if (strpos($ep, '<ACCESS_TOKEN>') !== false) {
+            $ep = str_replace('<ACCESS_TOKEN>', rawurlencode($token ?? $this->getAccessToken()), $ep);
+        }
+        if (strpos($ep, '<TRACKING_NUMBER>') !== false || strpos($ep, '{tracking_number}') !== false || strpos($ep, '{tracking}') !== false) {
+            $resolved = str_replace(['<TRACKING_NUMBER>', '{tracking_number}', '{tracking}'], $enc, $ep);
             return $this->buildEndpointUrl($resolved, [], $token);
         }
 
-        // Si el endpoint termina en '=' (ej. /api/v1/events?tracking=), pegar directamente
+        // Si el endpoint termina en '=' (ej. /api/v2/events?tracking=), pegar directamente
         if (substr($ep, -1) === '=') {
             return $this->buildEndpointUrl($ep . $enc, [], $token);
         }

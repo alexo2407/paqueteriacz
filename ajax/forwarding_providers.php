@@ -156,7 +156,7 @@ if ($method === 'POST') {
                 $defaultAuthEp = '/ping';
                 $defaultOrderEp = '/orders';
             } elseif ($slugNorm === 'mailamericas_sv') {
-                $defaultAuthEp = '/api/v1/events';
+                $defaultAuthEp = 'https://tracking.mlasalvador.com/api/v2/events';
                 $defaultOrderEp = '/api/v1/admission';
             }
 

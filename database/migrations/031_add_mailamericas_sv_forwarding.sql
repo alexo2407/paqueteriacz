@@ -19,11 +19,11 @@ SELECT
     'MailAmericas El Salvador',
     'mailamericas_sv',
     'https://qa.shipping.mlasalvador.com',
-    '/api/v1/events',
+    'https://tracking.mlasalvador.com/api/v2/events',
     '/api/v1/admission',
     'api_key',
     '{"userName":"","password":"","access_token":"","webhook_secret":""}',
-    '{"service":"SALNDW00","label_format":"pdf","returns_allowed":"N","delivery_duties_paid":"Y","events_endpoint":"/api/v1/events","shipper_name":"","shipper_phone":"","shipper_address1":"","shipper_city":"SAN SALVADOR","shipper_state":"SS","shipper_postal_code":"1101","shipper_country":"SV","default_buyer_id":"","default_buyer_email":"notificaciones@rutaex.com","default_city":"SAN SALVADOR","default_state":"SS","default_postal_code":"1101","default_country":"SV","measurement_unit":"cm","weight_unit":"kg","default_height":10,"default_width":10,"default_length":10,"default_weight":0.5,"default_declared_value":10,"default_freight":0,"default_insurance":0,"default_hs_code":"999999"}',
+    '{"service":"SALNDW00","label_format":"pdf","returns_allowed":"N","delivery_duties_paid":"Y","events_endpoint":"https://tracking.mlasalvador.com/api/v2/events","shipper_name":"","shipper_phone":"","shipper_address1":"","shipper_city":"SAN SALVADOR","shipper_state":"SS","shipper_postal_code":"1101","shipper_country":"SV","default_buyer_id":"","default_buyer_email":"notificaciones@rutaex.com","default_city":"SAN SALVADOR","default_state":"SS","default_postal_code":"1101","default_country":"SV","measurement_unit":"cm","weight_unit":"kg","default_height":10,"default_width":10,"default_length":10,"default_weight":0.5,"default_declared_value":10,"default_freight":0,"default_insurance":0,"default_hs_code":"999999"}',
     0
 FROM DUAL
 WHERE NOT EXISTS (

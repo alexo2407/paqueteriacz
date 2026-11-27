@@ -262,8 +262,8 @@ $proveedores = ForwardingModel::obtenerProveedores();
                                     </select>
                                 </div>
                                 <div class="col-md-3">
-                                    <label class="form-label fw-semibold small">Endpoint Eventos</label>
-                                    <input type="text" class="form-control form-control-sm" id="mlaSvEventsEndpoint" value="/api/v1/events" placeholder="/api/v1/events">
+                                    <label class="form-label fw-semibold small">Endpoint Eventos (v2 Prod)</label>
+                                    <input type="text" class="form-control form-control-sm" id="mlaSvEventsEndpoint" value="https://tracking.mlasalvador.com/api/v2/events" placeholder="https://tracking.mlasalvador.com/api/v2/events">
                                 </div>
                             </div>
 
@@ -694,7 +694,7 @@ function onSlugChange() {
         if (lblUser) lblUser.textContent = 'AccountID (Encabezado ShipEdge)';
         if (lblPass) lblPass.textContent = 'Key / API Key (Encabezado ShipEdge)';
     } else if (slug === 'mailamericas_sv') {
-        if (!authEp.value || authEp.value === '/api/AccountApi' || authEp.value === '/ping') authEp.value = '/api/v1/events';
+        if (!authEp.value || authEp.value === '/api/AccountApi' || authEp.value === '/ping' || authEp.value === '/api/v1/events') authEp.value = 'https://tracking.mlasalvador.com/api/v2/events';
         if (!orderEp.value || orderEp.value === '/api/Orders/OrderAndOrderDetail' || orderEp.value === '/orders') orderEp.value = '/api/v1/admission';
         authM.value = 'api_key';
         fmt.value = 'json';
@@ -747,8 +747,13 @@ function setMlaSvEnv(env) {
         ? 'https://shipping.mlasalvador.com'
         : 'https://qa.shipping.mlasalvador.com';
     document.getElementById('provOrderEp').value = '/api/v1/admission';
-    if (!document.getElementById('provAuthEp').value) {
-        document.getElementById('provAuthEp').value = '/api/v1/events';
+    const authEp = document.getElementById('provAuthEp');
+    if (!authEp.value || authEp.value === '/api/v1/events') {
+        authEp.value = 'https://tracking.mlasalvador.com/api/v2/events';
+    }
+    const evEp = document.getElementById('mlaSvEventsEndpoint');
+    if (evEp && (!evEp.value || evEp.value === '/api/v1/events')) {
+        evEp.value = 'https://tracking.mlasalvador.com/api/v2/events';
     }
 }
 
@@ -930,7 +935,7 @@ function saveProvider() {
             label_format:         document.getElementById('mlaSvLabelFormat').value || 'pdf',
             returns_allowed:      document.getElementById('mlaSvReturnsAllowed').value || 'N',
             delivery_duties_paid: document.getElementById('mlaSvDdp').value || 'Y',
-            events_endpoint:      document.getElementById('mlaSvEventsEndpoint').value || '/api/v1/events',
+            events_endpoint:      document.getElementById('mlaSvEventsEndpoint').value || 'https://tracking.mlasalvador.com/api/v2/events',
             shipper_name:         document.getElementById('mlaSvShipperName').value,
             shipper_phone:        document.getElementById('mlaSvShipperPhone').value,
             shipper_address1:     document.getElementById('mlaSvShipperAddress1').value,
@@ -1047,7 +1052,8 @@ document.querySelectorAll('.btn-edit-provider').forEach(btn => {
                 document.getElementById('mlaSvLabelFormat').value    = cfg.label_format || 'pdf';
                 document.getElementById('mlaSvReturnsAllowed').value = cfg.returns_allowed || 'N';
                 document.getElementById('mlaSvDdp').value            = cfg.delivery_duties_paid || 'Y';
-                document.getElementById('mlaSvEventsEndpoint').value = cfg.events_endpoint || this.dataset.authep || '/api/v1/events';
+                const rawEvEp = cfg.events_endpoint || this.dataset.authep || '';
+                document.getElementById('mlaSvEventsEndpoint').value = (rawEvEp && rawEvEp !== '/api/v1/events') ? rawEvEp : 'https://tracking.mlasalvador.com/api/v2/events';
                 document.getElementById('mlaSvShipperName').value    = cfg.shipper_name || '';
                 document.getElementById('mlaSvShipperPhone').value   = cfg.shipper_phone || '';
                 document.getElementById('mlaSvShipperAddress1').value= cfg.shipper_address1 || '';
@@ -1202,7 +1208,7 @@ document.getElementById('modalProvider').addEventListener('show.bs.modal', funct
             document.getElementById('mlaSvLabelFormat').value = 'pdf';
             document.getElementById('mlaSvReturnsAllowed').value = 'N';
             document.getElementById('mlaSvDdp').value = 'Y';
-            document.getElementById('mlaSvEventsEndpoint').value = '/api/v1/events';
+            document.getElementById('mlaSvEventsEndpoint').value = 'https://tracking.mlasalvador.com/api/v2/events';
             document.getElementById('mlaSvShipperCity').value = 'SAN SALVADOR';
             document.getElementById('mlaSvShipperState').value = 'SS';
             document.getElementById('mlaSvShipperPostal').value = '1101';
