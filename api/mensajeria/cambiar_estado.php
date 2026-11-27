@@ -63,11 +63,13 @@ try {
         exit;
     }
 
-    $idPedido = isset($data['id_pedido']) ? (int)$data['id_pedido'] : 0;
-    $numeroOrden = isset($data['numero_orden']) ? trim($data['numero_orden']) : null;
-    $nuevoEstado = isset($data['estado']) ? (int)$data['estado'] : 0;
-    $observaciones = isset($data['motivo']) ? trim($data['motivo']) : 
-                    (isset($data['observaciones']) ? trim($data['observaciones']) : null);
+    $idPedido = isset($data['id_pedido']) ? (int)$data['id_pedido'] :
+                (isset($data['id']) ? (int)$data['id'] : 0);
+    $numeroOrden = isset($data['numero_orden']) ? trim((string)$data['numero_orden']) : null;
+    $nuevoEstado = isset($data['estado']) ? (int)$data['estado'] :
+                   (isset($data['id_estado']) ? (int)$data['id_estado'] : 0);
+    $observaciones = isset($data['motivo']) ? trim((string)$data['motivo']) :
+                    (isset($data['observaciones']) ? trim((string)$data['observaciones']) : null);
 
     if (($idPedido <= 0 && empty($numeroOrden)) || $nuevoEstado <= 0) {
         http_response_code(400);

@@ -851,7 +851,93 @@
                             <span class="badge-endpoint badge-get">GET</span> /api/pedidos/ver?id=100
                             <span class="badge bg-primary float-end">🔐 <span data-lang="en">Authenticated</span><span data-lang="es">Autenticado</span></span>
                         </div>
-                        <p class="small text-muted">Returns full details of a specific order by Internal ID.</p>
+                        <p class="small text-muted" data-lang="en">Returns full details of a specific order by Internal ID (<code>id</code>). To look up an order by external order number, use <code>GET /api/pedidos/buscar?numero_orden=XXXX</code>.</p>
+                        <p class="small text-muted" data-lang="es">Devuelve el detalle completo de un pedido por su ID interno (<code>id</code>). Para consultar por número de orden externo usa <code>GET /api/pedidos/buscar?numero_orden=XXXX</code>.</p>
+                    </div>
+                </div>
+
+                <!-- Download PDF Label / Guide -->
+                <div class="section-container">
+                    <h2 class="section-title" data-lang="en">🏷️ Download Shipping Label / Guide (PDF)</h2>
+                    <h2 class="section-title" data-lang="es">🏷️ Descargar Guía / Etiqueta en PDF</h2>
+
+                    <p data-lang="en">Generates and downloads the thermal shipping label (PDF) with Code 128 barcode, tracking QR code, recipient details, and COD amount for one or multiple orders (up to 50 per request). Returns binary <code>application/pdf</code> by default or JSON with <code>pdf_base64</code>.</p>
+                    <p data-lang="es">Genera y descarga la guía/etiqueta térmica en PDF con código de barras Code 128, código QR de rastreo, datos del destinatario y monto a cobrar (COD) para uno o varios pedidos (hasta 50 por solicitud). Devuelve binario <code>application/pdf</code> por defecto o JSON con <code>pdf_base64</code>.</p>
+
+                    <div class="code-block">
+                        <span class="badge-endpoint badge-get">GET</span> /api/pedidos/etiqueta?numero_orden=88002
+                        <span class="badge bg-primary float-end">🔐 <span data-lang="en">Authenticated</span><span data-lang="es">Autenticado</span></span>
+                        <span class="badge bg-warning text-dark float-end me-1">📄 <span data-lang="en">PDF / Base64</span><span data-lang="es">PDF / Base64</span></span>
+                    </div>
+
+                    <h5 class="mt-4" data-lang="en">Query Parameters</h5>
+                    <h5 class="mt-4" data-lang="es">Parámetros de Consulta</h5>
+                    <div class="table-responsive">
+                        <table class="table table-bordered table-sm">
+                            <thead>
+                                <tr>
+                                    <th><span data-lang="en">Parameter</span><span data-lang="es">Parámetro</span></th>
+                                    <th><span data-lang="en">Type</span><span data-lang="es">Tipo</span></th>
+                                    <th><span data-lang="en">Req.</span><span data-lang="es">Req.</span></th>
+                                    <th><span data-lang="en">Description</span><span data-lang="es">Descripción</span></th>
+                                    <th><span data-lang="en">Example</span><span data-lang="es">Ejemplo</span></th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                <tr><td><code>id</code></td><td>int</td><td>Cond.</td><td><span data-lang="en">Internal Order ID (required if no other identifier is sent).</span><span data-lang="es">ID interno del pedido (requerido si no se envía otro identificador).</span></td><td><code>100</code></td></tr>
+                                <tr><td><code>numero_orden</code></td><td>string</td><td>Cond.</td><td><span data-lang="en">Client external order number (automatically scoped to authenticated account).</span><span data-lang="es">Número de orden externo del cliente (filtrado automáticamente a tu cuenta).</span></td><td><code>88002</code></td></tr>
+                                <tr><td><code>ids</code></td><td>string</td><td>Cond.</td><td><span data-lang="en">Comma-separated list of internal IDs (max 50).</span><span data-lang="es">Lista separada por comas de IDs internos (máx. 50).</span></td><td><code>100,101,102</code></td></tr>
+                                <tr><td><code>numeros_orden</code></td><td>string</td><td>Cond.</td><td><span data-lang="en">Comma-separated list of order numbers (max 50).</span><span data-lang="es">Lista separada por comas de números de orden (máx. 50).</span></td><td><code>88002,88003</code></td></tr>
+                                <tr><td><code>format</code></td><td>string</td><td>No</td><td><span data-lang="en"><code>pdf</code> (default, binary <code>application/pdf</code>) or <code>base64</code> (JSON envelope).</span><span data-lang="es"><code>pdf</code> (defecto, binario <code>application/pdf</code>) o <code>base64</code> (respuesta JSON).</span></td><td><code>base64</code></td></tr>
+                                <tr><td><code>download</code></td><td>int</td><td>No</td><td><span data-lang="en">Send <code>1</code> to force <code>Content-Disposition: attachment</code> (when <code>format=pdf</code>).</span><span data-lang="es">Enviar <code>1</code> para forzar descarga como <code>attachment</code> (cuando <code>format=pdf</code>).</span></td><td><code>1</code></td></tr>
+                                <tr><td><code>width</code> / <code>height</code></td><td>float</td><td>No</td><td><span data-lang="en">Custom label dimensions (default: <code>80</code> × <code>145</code> mm).</span><span data-lang="es">Dimensiones personalizadas de etiqueta (defecto: <code>80</code> × <code>145</code> mm).</span></td><td><code>width=4&amp;height=6</code></td></tr>
+                                <tr><td><code>unit</code></td><td>string</td><td>No</td><td><span data-lang="en">Unit for width/height: <code>mm</code> (default), <code>cm</code>, <code>in</code>, <code>px</code>.</span><span data-lang="es">Unidad de medida: <code>mm</code> (defecto), <code>cm</code>, <code>in</code>, <code>px</code>.</span></td><td><code>in</code></td></tr>
+                                <tr><td><code>fit</code></td><td>string</td><td>No</td><td><span data-lang="en">Scaling mode: <code>contain</code> (default), <code>fill</code>, <code>adapt</code>.</span><span data-lang="es">Modo de ajuste: <code>contain</code> (defecto), <code>fill</code>, <code>adapt</code>.</span></td><td><code>contain</code></td></tr>
+                            </tbody>
+                        </table>
+                    </div>
+
+                    <div class="row mt-3">
+                        <div class="col-md-6">
+                            <h5 data-lang="en">Examples (Binary PDF &amp; 4×6 in)</h5>
+                            <h5 data-lang="es">Ejemplos (PDF binario y tamaño 4×6 in)</h5>
+                            <pre class="code-block line-numbers"><code class="language-bash"># Descargar PDF térmico estándar (80x145 mm)
+curl -X GET "https://cruzvalle.website/api/pedidos/etiqueta?numero_orden=88002&amp;download=1" \
+  -H "Authorization: Bearer &lt;YOUR_TOKEN&gt;" \
+  --output etiqueta_88002.pdf
+
+# Tamaño 4x6 pulgadas en Base64 (JSON)
+curl -X GET "https://cruzvalle.website/api/pedidos/etiqueta?numero_orden=88002&amp;width=4&amp;height=6&amp;unit=in&amp;format=base64" \
+  -H "Authorization: Bearer &lt;YOUR_TOKEN&gt;"</code></pre>
+                        </div>
+                        <div class="col-md-6">
+                            <h5 data-lang="en">Response (<code>format=base64</code>)</h5>
+                            <h5 data-lang="es">Respuesta (<code>format=base64</code>)</h5>
+                            <pre class="code-block line-numbers"><code class="language-json">{
+    "success": true,
+    "message": "Etiqueta PDF generada correctamente.",
+    "data": {
+        "filename": "Etiqueta_Orden_88002.pdf",
+        "mime_type": "application/pdf",
+        "size_bytes": 5425,
+        "total_etiquetas": 1,
+        "pedidos": [
+            {
+                "id": 100,
+                "numero_orden": "88002",
+                "numero_traking": "TRK-2026-001",
+                "estado": "En bodega"
+            }
+        ],
+        "pdf_base64": "JVBERi0xLjMK..."
+    }
+}</code></pre>
+                        </div>
+                    </div>
+
+                    <div class="alert alert-warning mt-2 mb-0">
+                        <span data-lang="en"><strong>Note:</strong> Orders in <code>Cancelado (17)</code> status return <code>HTTP 409 Conflict</code> and cannot generate a label.</span>
+                        <span data-lang="es"><strong>Nota:</strong> Los pedidos en estado <code>Cancelado (17)</code> responden <code>HTTP 409 Conflict</code> y no generan etiqueta.</span>
                     </div>
                 </div>
 
@@ -2240,48 +2326,57 @@ municipalitySelect.addEventListener('change', (e) => {
                                 <strong data-lang="en">🔒 Role-based restrictions:</strong>
                                 <strong data-lang="es">🔒 Restricciones por rol:</strong>
                                 <ul class="mb-0 mt-1" data-lang="en">
-                                    <li><strong>Client (rol=4):</strong> Cannot set status to <code>Entregado (3)</code> or <code>Devuelto (7)</code>. Also blocked if order is already in those states.</li>
-                                    <li><strong>Messenger/Provider (rol=5):</strong> Full access — can use any state including <code>3</code> and <code>7</code>.</li>
+                                    <li><strong>Client (rol=4):</strong> Allowed target states: <code>Reprogramado (4)</code>, <code>Rechazado (9)</code>, and <code>Cancelado (17)</code>. Cannot set status to <code>Entregado (3)</code> or <code>Devuelto (7)</code>, nor modify orders already in those terminal states.</li>
+                                    <li><strong>Messenger/Provider (rol=5):</strong> Full access — can use any valid state including <code>3</code> and <code>7</code>.</li>
                                     <li><strong>Admin:</strong> No restrictions.</li>
                                 </ul>
                                 <ul class="mb-0 mt-1" data-lang="es">
-                                    <li><strong>Cliente (rol=4):</strong> No puede usar <code>Entregado (3)</code> ni <code>Devuelto (7)</code> como destino. Tampoco puede modificar un pedido que ya esté en esos estados.</li>
-                                    <li><strong>Mensajería/Proveedor (rol=5):</strong> Acceso completo — puede usar cualquier estado incluyendo <code>3</code> y <code>7</code>.</li>
+                                    <li><strong>Cliente (rol=4):</strong> Puede cambiar pedidos a <code>Reprogramado (4)</code>, <code>Rechazado (9)</code> o <code>Cancelado (17)</code>. No puede usar <code>Entregado (3)</code> ni <code>Devuelto (7)</code> como destino, ni modificar pedidos que ya estén en esos estados terminales.</li>
+                                    <li><strong>Mensajería/Proveedor (rol=5):</strong> Acceso completo — puede usar cualquier estado válido incluyendo <code>3</code> y <code>7</code>.</li>
                                     <li><strong>Admin:</strong> Sin restricciones.</li>
                                 </ul>
                             </div>
     
                             <div class="code-block">
                                 <span class="badge-endpoint badge-post">POST</span> /api/mensajeria/cambiar_estado
-                                <span class="badge bg-info text-dark float-end">👤 <span data-lang="en">Role: Messenger</span><span data-lang="es">Rol: Mensajería</span></span>
+                                <span class="badge bg-info text-dark float-end">👤 <span data-lang="en">Role: Client / Messenger</span><span data-lang="es">Rol: Cliente / Mensajería</span></span>
                             </div>
                         
                          <table class="table table-sm table-bordered mt-2">
                              <thead><tr><th>Field / Campo</th><th>Req.</th><th>Allowed Values / Valores Permitidos</th><th>Description</th></tr></thead>
                              <tbody>
                                  <tr><td><code>id_pedido</code></td><td>Cond.</td><td>integer (ID)</td><td>
-                                    <span data-lang="en">Internal Order ID. <strong>Required</strong> if <code>numero_orden</code> not provided.</span>
-                                    <span data-lang="es">ID interno del pedido. <strong>Requerido</strong> si no se envía <code>numero_orden</code>.</span>
+                                    <span data-lang="en">Internal Order ID (alias: <code>id</code>). <strong>Required</strong> if <code>numero_orden</code> not provided.</span>
+                                    <span data-lang="es">ID interno del pedido (alias: <code>id</code>). <strong>Requerido</strong> si no se envía <code>numero_orden</code>.</span>
                                  </td></tr>
                                  <tr><td><code>numero_orden</code></td><td>Cond.</td><td>string</td><td>
                                     <span data-lang="en">External Order Number. <strong>Required</strong> if <code>id_pedido</code> not provided.</span>
                                     <span data-lang="es">Número de orden externo. <strong>Requerido</strong> si no se envía <code>id_pedido</code>.</span>
                                  </td></tr>
                                  <tr><td><code>estado</code></td><td>Yes</td><td>integer</td><td>
-                                    <span data-lang="en">Target Status ID (e.g., 3: Delivered, 4: Rescheduled, 7: Returned).</span>
-                                    <span data-lang="es">ID del estado destino (ej: 3: Entregado, 4: Reprogramado, 7: Devuelto).</span>
+                                    <span data-lang="en">Target Status ID (alias: <code>id_estado</code>). Clients: <code>4</code> (Rescheduled), <code>9</code> (Rejected), <code>17</code> (Cancelled). Messengers: any valid status.</span>
+                                    <span data-lang="es">ID del estado destino (alias: <code>id_estado</code>). Clientes: <code>4</code> (Reprogramado), <code>9</code> (Rechazado), <code>17</code> (Cancelado). Mensajería: cualquier estado válido.</span>
                                  </td></tr>
                                  <tr><td><code>motivo</code></td><td>Cond.</td><td>string</td><td>
-                                    <span data-lang="en">Reason. <strong>Mandatory</strong> if status=7.</span>
-                                    <span data-lang="es">Motivo. <strong>Obligatorio</strong> si estado=7.</span>
+                                    <span data-lang="en">Reason / notes (alias: <code>observaciones</code>). <strong>Mandatory</strong> if status=7; optional for Cancel (17) and others.</span>
+                                    <span data-lang="es">Motivo / observaciones. <strong>Obligatorio</strong> si estado=7; opcional para Cancelado (17) y otros estados.</span>
                                  </td></tr>
                              </tbody>
                         </table>
 
                         <div class="row">
                             <div class="col-md-4">
-                                <h5 data-lang="en">By ID</h5>
-                                <h5 data-lang="es">Por ID</h5>
+                                <h5 data-lang="en">Cancel Order (Client / Admin)</h5>
+                                <h5 data-lang="es">Anular Pedido (Cliente / Admin)</h5>
+                                <pre class="code-block line-numbers"><code class="language-json">{
+    "numero_orden": "EXT-88002",
+    "estado": 17,
+    "motivo": "Anulado por el cliente"
+}</code></pre>
+                            </div>
+                            <div class="col-md-4">
+                                <h5 data-lang="en">Reschedule (By ID or Order Num)</h5>
+                                <h5 data-lang="es">Reprogramar (ID o Núm. Orden)</h5>
                                 <pre class="code-block line-numbers"><code class="language-json">{
     "id_pedido": 150,
     "estado": 4,
@@ -2289,17 +2384,8 @@ municipalitySelect.addEventListener('change', (e) => {
 }</code></pre>
                             </div>
                             <div class="col-md-4">
-                                <h5 data-lang="en">By Order Num</h5>
-                                <h5 data-lang="es">Por Núm. Orden</h5>
-                                <pre class="code-block line-numbers"><code class="language-json">{
-    "numero_orden": "EXT-88002",
-    "estado": 4,
-    "motivo": "Reprogramar"
-}</code></pre>
-                            </div>
-                            <div class="col-md-4">
-                                <h5 data-lang="en">Return (Mandatory Motive)</h5>
-                                <h5 data-lang="es">Devolución (Motivo Oblig.)</h5>
+                                <h5 data-lang="en">Return (Messenger — Mandatory Motive)</h5>
+                                <h5 data-lang="es">Devolución (Mensajería — Motivo Oblig.)</h5>
                                 <pre class="code-block line-numbers"><code class="language-json">{
     "numero_orden": "EXT-88002",
     "estado": 7,

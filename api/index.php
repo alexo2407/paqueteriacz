@@ -119,6 +119,12 @@ if (preg_match('/\/api\/pedidos\/reprogramaciones$/', $path) && $method === 'GET
     exit;
 }
 
+// GET /api/pedidos/etiqueta — Descargar guía/etiqueta en PDF (binario o base64)
+if (preg_match('/\/api\/pedidos\/etiqueta$/', $path) && ($method === 'GET' || $method === 'OPTIONS')) {
+    require_once __DIR__ . '/pedidos/etiqueta.php';
+    exit;
+}
+
 // Rutas de Geoinfo
 if (preg_match('/\/api\/geoinfo\/paises$/', $path)) {
     include __DIR__ . '/geoinfo/paises.php';

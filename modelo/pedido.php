@@ -2430,35 +2430,61 @@ class PedidosModel
     }
 
     /**
-     * Actualizar estado de pedido con restricciones de Cliente.
-     * 
+     * Actualizar estado de pedido con restricciones según rol autenticado.
+     *
+     * Reglas por rol (ver config.php — IDs 4 y 5 intercambiados semánticamente):
+     * - Admin (ROL_ADMIN=1) y Mensajería (ROL_CLIENTE=5): pueden usar cualquier estado válido.
+     * - Cliente externo / ecommerce (ROL_PROVEEDOR=4): solo puede cambiar a
+     *   Reprogramado (4), Rechazado (9) o Cancelado (17), y nunca modificar pedidos
+     *   ya en estado terminal (Entregado=3 o Devuelto=7).
+     *
      * @param int|null $id_pedido ID interno (opcional si se provee numero_orden)
      * @param int $id_cliente_auth ID del usuario autenticado
-     * @param int $nuevo_estado 4 (Reprogramado) o 7 (Devuelto)
-     * @param string|null $motivo
+     * @param int $nuevo_estado ID del estado destino
+     * @param string|null $motivo Observación / motivo del cambio
      * @param string|null $numero_orden Número de orden externo (opcional si se provee id_pedido)
      * @return array
      */
     public static function actualizarEstadoCliente($id_pedido, $id_cliente_auth, $nuevo_estado, $motivo = null, $numero_orden = null)
     {
+        $ID_ENTREGADO    = 3;
         $ID_REPROGRAMADO = 4;
-        $ID_DEVUELTO = 7;
-        $ID_ENTREGADO = 3;
+        $ID_DEVUELTO     = 7;
+        $ID_RECHAZADO    = 9;
+        $ID_CANCELADO    = 17;
 
-        $userRole = (int)($GLOBALS['API_USER_ROLE'] ?? 0);
-        $isAdmin = ($userRole === ROL_ADMIN);
+        $userRole          = (int)($GLOBALS['API_USER_ROLE'] ?? 0);
+        $isAdmin           = ($userRole === ROL_ADMIN);
+        $isMensajeria      = ($userRole === ROL_CLIENTE);   // JWT rol=5 = mensajería/logística
+        $isExternalCliente = ($userRole === ROL_PROVEEDOR); // JWT rol=4 = cliente externo (dueño del ecommerce)
 
-        // 1. Validar estados permitidos
-        // Si es Admin o Mensajería (ID 5), permitimos todos los estados. 
-        // Si es Cliente (ID 4), restringimos a Reprogramado o Devuelto.
-        if (!$isAdmin && $userRole !== ROL_CLIENTE) {
-            if (!in_array($nuevo_estado, [$ID_REPROGRAMADO, $ID_DEVUELTO])) {
-                return ["success" => false, "message" => "ERROR_PERMISOS", "detail" => "Tu rol solo puede reprogramar o devolver pedidos.", "code" => 403];
+        // 1. Validar estados permitidos según rol
+        if (!$isAdmin && !$isMensajeria) {
+            if ($isExternalCliente) {
+                // Bloqueo explícito de estados exclusivos de mensajería
+                if (in_array($nuevo_estado, [$ID_ENTREGADO, $ID_DEVUELTO], true)) {
+                    return ["success" => false, "message" => "No puedes usar este estado.", "code" => 403];
+                }
+                // Lista blanca alineada con el portal web (controlador/pedido.php):
+                // 4=Reprogramado, 9=Rechazado, 17=Cancelado
+                $estadosPermitidosCliente = [$ID_REPROGRAMADO, $ID_RECHAZADO, $ID_CANCELADO];
+                if (!in_array($nuevo_estado, $estadosPermitidosCliente, true)) {
+                    return [
+                        "success" => false,
+                        "message" => "ERROR_PERMISOS",
+                        "detail"  => "Tu rol solo puede cambiar pedidos a Reprogramado (4), Rechazado (9) o Cancelado (17).",
+                        "code"    => 403
+                    ];
+                }
+            } else {
+                if (!in_array($nuevo_estado, [$ID_REPROGRAMADO, $ID_DEVUELTO], true)) {
+                    return ["success" => false, "message" => "ERROR_PERMISOS", "detail" => "Tu rol solo puede reprogramar o devolver pedidos.", "code" => 403];
+                }
             }
         }
 
         // 2. Validar motivo obligatorio para Devuelto
-        if ($nuevo_estado == $ID_DEVUELTO && empty(trim($motivo))) {
+        if ($nuevo_estado == $ID_DEVUELTO && empty(trim((string)$motivo))) {
             return ["success" => false, "message" => "Es obligatorio indicar el motivo para una devolución.", "code" => 400];
         }
 
@@ -2470,14 +2496,29 @@ class PedidosModel
             $db = (new Conexion())->conectar();
             $db->beginTransaction();
 
+            // 2b. Validar que el estado destino exista en estados_pedidos y obtener su nombre real
+            $stmtEst = $db->prepare("SELECT nombre_estado FROM estados_pedidos WHERE id = :id LIMIT 1");
+            $stmtEst->execute([':id' => $nuevo_estado]);
+            $rowEst = $stmtEst->fetch(PDO::FETCH_ASSOC);
+            if (!$rowEst) {
+                $db->rollBack();
+                return ["success" => false, "message" => "El estado con ID {$nuevo_estado} no existe.", "code" => 400];
+            }
+            $nombreEstado = $rowEst['nombre_estado'];
+
             // 3. Bloquear fila y cargar datos para validación
             if ($id_pedido) {
-                $stmt = $db->prepare("SELECT id, id_estado, id_cliente, id_proveedor FROM pedidos WHERE id = :id FOR UPDATE");
+                $stmt = $db->prepare("SELECT id, numero_orden, id_estado, id_cliente, id_proveedor FROM pedidos WHERE id = :id FOR UPDATE");
                 $stmt->execute([':id' => $id_pedido]);
             } else {
-                // Si buscamos por numero_orden, DEBEMOS filtrar por id_cliente_auth para evitar colisiones entre clientes
-                $stmt = $db->prepare("SELECT id, id_estado, id_cliente, id_proveedor FROM pedidos WHERE numero_orden = :num AND (id_cliente = :cli OR id_proveedor = :cli2) FOR UPDATE");
-                $stmt->execute([':num' => $numero_orden, ':cli' => $id_cliente_auth, ':cli2' => $id_cliente_auth]);
+                // Si buscamos por numero_orden, filtramos por usuario para evitar colisiones entre clientes (salvo admin)
+                if ($isAdmin) {
+                    $stmt = $db->prepare("SELECT id, numero_orden, id_estado, id_cliente, id_proveedor FROM pedidos WHERE numero_orden = :num LIMIT 1 FOR UPDATE");
+                    $stmt->execute([':num' => $numero_orden]);
+                } else {
+                    $stmt = $db->prepare("SELECT id, numero_orden, id_estado, id_cliente, id_proveedor FROM pedidos WHERE numero_orden = :num AND (id_cliente = :cli OR id_proveedor = :cli2) LIMIT 1 FOR UPDATE");
+                    $stmt->execute([':num' => $numero_orden, ':cli' => $id_cliente_auth, ':cli2' => $id_cliente_auth]);
+                }
             }
 
             $pedido = $stmt->fetch(PDO::FETCH_ASSOC);
@@ -2490,76 +2531,59 @@ class PedidosModel
             $realPedidoId = (int)$pedido['id'];
 
             // 4. Validar pertenencia según Rol / Asignación
-            $hasAccess = false;
-
-            if ($isAdmin) {
-                $hasAccess = true;
-            } else {
-                // Acceso si es el cliente creador (id_cliente) o el proveedor/mensajería asignado (id_proveedor)
-                $hasAccess = ((int)$pedido['id_cliente'] === (int)$id_cliente_auth || (int)$pedido['id_proveedor'] === (int)$id_cliente_auth);
-            }
+            $hasAccess = $isAdmin
+                || ((int)$pedido['id_cliente'] === (int)$id_cliente_auth)
+                || ((int)$pedido['id_proveedor'] === (int)$id_cliente_auth);
 
             if (!$hasAccess) {
                 $db->rollBack();
                 return ["success" => false, "message" => "ERROR_PERMISOS", "detail" => "No tienes permiso sobre este pedido.", "code" => 403];
             }
 
-            // 5. Validar estado actual y destino.
-            // NOTA: En config.php los nombres están intercambiados:
-            //   ROL_PROVEEDOR=4 → cliente externo (dueño del ecommerce) → RESTRINGIDO
-            //   ROL_CLIENTE=5   → mensajería/logística                   → sin restricción
-            $isExternalCliente = ($userRole === ROL_PROVEEDOR); // JWT rol=4
+            // 5. Validar estado actual (bloquear cambios sobre pedidos en estado terminal para clientes)
             $estadoAnterior = (int)$pedido['id_estado'];
 
             if (!$isAdmin && $isExternalCliente) {
-                // Bloquear cambios sobre pedidos ya en estado terminal
                 if ($estadoAnterior === $ID_ENTREGADO || $estadoAnterior === $ID_DEVUELTO) {
                     $db->rollBack();
                     return ["success" => false, "message" => "No tienes permiso para cambiar este pedido.", "code" => 403];
                 }
-                // Bloquear si el destino es Entregado o Devuelto
-                if (in_array($nuevo_estado, [$ID_ENTREGADO, $ID_DEVUELTO], true)) {
-                    $db->rollBack();
-                    return ["success" => false, "message" => "No puedes usar este estado.", "code" => 403];
-                }
             }
 
-            // 6. Ejecutar actualización
+            // 6. Inyectar contexto para el trigger after_pedido_update_estado y ejecutar actualización.
+            // El trigger escribe automáticamente en pedidos_historial_estados (evita doble inserción).
+            $obsTexto = ($motivo !== null && trim($motivo) !== '')
+                ? trim($motivo)
+                : ($nuevo_estado === $ID_CANCELADO ? 'Cancelado vía API' : "Cambio a {$nombreEstado} vía API");
+
+            $db->prepare("SET @current_user_id = :uid")->execute([':uid' => (int)$id_cliente_auth]);
+            $db->prepare("SET @current_observaciones = :obs")->execute([':obs' => $obsTexto]);
+
             $upd = $db->prepare("UPDATE pedidos SET id_estado = :nuevo, updated_at = NOW() WHERE id = :id");
             $upd->execute([':nuevo' => $nuevo_estado, ':id' => $realPedidoId]);
 
-            // Comunicar fecha personalizada si viene en el input
-            $fechaRegistro = $data['fecha_registro'] ?? $data['created_at'] ?? null;
-            if ($fechaRegistro) {
-                $db->prepare("SET @current_created_at = :cat")->execute([':cat' => $fechaRegistro]);
-            }
-
-            // 7. Registrar en historial de estados
-            $histQuery = "INSERT INTO pedidos_historial_estados 
-                         (id_pedido, id_estado_anterior, id_estado_nuevo, id_usuario, observaciones, created_at) 
-                         VALUES (:id_pedido, :ant, :nuevo, :user, :obs, COALESCE(:created_at, NOW()))";
-            $histStmt = $db->prepare($histQuery);
-            $histStmt->execute([
-                ':id_pedido' => $realPedidoId,
-                ':ant'       => $estadoAnterior,
-                ':nuevo'     => $nuevo_estado,
-                ':user'      => $id_cliente_auth,
-                ':obs'       => $motivo,
-                ':created_at' => $fechaRegistro
-            ]);
-
-            // 8. Registrar auditoría
+            // 7. Registrar auditoría
             AuditoriaModel::registrar(
                 'pedidos',
                 $realPedidoId,
                 'actualizar_estado_cliente',
                 $id_cliente_auth,
                 ['id_estado' => $estadoAnterior],
-                ['id_estado' => $nuevo_estado]
+                ['id_estado' => $nuevo_estado, 'motivo' => $obsTexto]
             );
 
             $db->commit();
-            return ["success" => true, "message" => "Estado actualizado a " . ($nuevo_estado == $ID_REPROGRAMADO ? "Reprogramado" : "Devuelto") . " correctamente."];
+            return [
+                "success" => true,
+                "message" => "Estado actualizado a {$nombreEstado} correctamente.",
+                "data"    => [
+                    "id_pedido"    => $realPedidoId,
+                    "numero_orden" => $pedido['numero_orden'] ?? $numero_orden,
+                    "id_estado"    => $nuevo_estado,
+                    "estado"       => $nombreEstado,
+                    "motivo"       => $obsTexto
+                ]
+            ];
         } catch (Exception $e) {
             if (isset($db) && $db->inTransaction()) {
                 $db->rollBack();
@@ -4561,21 +4585,22 @@ class PedidosModel
     }
 
     /**
-     * Obtiene los datos detallados para etiquetas térmicas 80mm de pedidos en estado 'En bodega' (ID 1).
+     * Obtiene los datos detallados para etiquetas térmicas 80mm.
      * Aplica validaciones estrictas de rol: Admin puede consultar cualquier pedido; Cliente solo sus propios pedidos.
      *
      * @param array $ids Lista opcional de IDs de pedidos específicos
-     * @param array $filtros Filtros adicionales (fecha_desde, fecha_hasta, tipo_fecha, search, id_cliente_filtro)
-     * @param int|null $userId ID del usuario en sesión
+     * @param array $filtros Filtros adicionales (fecha_desde, fecha_hasta, tipo_fecha, search, id_cliente, numeros_orden)
+     * @param int|null $userId ID del usuario autenticado
      * @param bool $isAdmin Si el usuario es Administrador
+     * @param bool $soloEnBodega Si true (default web), restringe a estado 'En bodega' (ID 1)
      * @return array
      */
-    public static function obtenerPedidosParaEtiquetas(array $ids = [], array $filtros = [], ?int $userId = null, bool $isAdmin = false): array
+    public static function obtenerPedidosParaEtiquetas(array $ids = [], array $filtros = [], ?int $userId = null, bool $isAdmin = false, bool $soloEnBodega = true): array
     {
         try {
             $db = (new Conexion())->conectar();
 
-            $whereClauses = ['p.id_estado = 1']; // Regla estricta: Solo pedidos en estado "En bodega"
+            $whereClauses = $soloEnBodega ? ['p.id_estado = 1'] : ['1=1'];
             $params = [];
 
             // 1. Control de acceso por Rol
@@ -4609,6 +4634,24 @@ class PedidosModel
                     $params[$ph] = $idVal;
                 }
                 $whereClauses[] = 'p.id IN (' . implode(',', $placeholders) . ')';
+            }
+
+            // 2b. Filtro por lista explícita de números de orden exactos
+            if (!empty($filtros['numeros_orden']) && is_array($filtros['numeros_orden'])) {
+                $sanitizedNums = array_values(array_unique(array_filter(
+                    array_map(fn($n) => trim((string)$n), $filtros['numeros_orden']),
+                    fn($n) => $n !== ''
+                )));
+                if (empty($sanitizedNums)) {
+                    return [];
+                }
+                $placeholders = [];
+                foreach ($sanitizedNums as $k => $numVal) {
+                    $ph = ':num_ord_' . $k;
+                    $placeholders[] = $ph;
+                    $params[$ph] = $numVal;
+                }
+                $whereClauses[] = 'p.numero_orden IN (' . implode(',', $placeholders) . ')';
             }
 
             // 3. Filtros por Rango de Fecha

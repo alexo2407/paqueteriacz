@@ -479,6 +479,20 @@ include "vista/includes/header.php";
             <span>/api/pedidos/rastreo · Sin autenticación</span>
           </div>
         </div>
+        <div class="section-card" id="card_etiqueta" onclick="toggleSection('etiqueta')">
+          <div class="section-check"></div>
+          <div class="section-info">
+            <h4><span class="badge-method m-get">GET</span> Guía / Etiqueta PDF</h4>
+            <span>/api/pedidos/etiqueta · PDF binario o base64</span>
+          </div>
+        </div>
+        <div class="section-card" id="card_cambiar_estado" onclick="toggleSection('cambiar_estado')">
+          <div class="section-check"></div>
+          <div class="section-info">
+            <h4><span class="badge-method m-post">POST</span> Cambiar Estado / Anular</h4>
+            <span>/api/mensajeria/cambiar_estado · Cancelar (17), Reprogramar (4)</span>
+          </div>
+        </div>
       </div>
 
       <div class="btn-row">
@@ -794,6 +808,12 @@ function buildDocument(c) {
   // RASTREO
   if (secs.includes('rastreo')) html += buildRastreo(c);
 
+  // ETIQUETA PDF
+  if (secs.includes('etiqueta')) html += buildEtiqueta(c);
+
+  // CAMBIAR ESTADO / ANULAR
+  if (secs.includes('cambiar_estado')) html += buildCambiarEstado(c);
+
   html += `</div>`;
   return html;
 }
@@ -955,8 +975,7 @@ function buildVer(c) {
     ${endpointBox('GET', '/api/pedidos/ver', 'auth')}
     <p class="print-label" style="margin-top:10px">Parámetros</p>
     ${table(['Parámetro','Tipo','Descripción'],[
-      ['<code>id</code>',           'entero', 'ID interno del pedido'],
-      ['<code>numero_orden</code>', 'string', 'Número de orden externo (alternativo al id)'],
+      ['<code>id</code>', 'entero', 'ID interno del pedido (obligatorio). Para consultar por numero_orden usar GET /api/pedidos/buscar.'],
     ])}
     ${codeBlock(`GET ${base}/pedidos/ver?id=1245`)}
   </div>`;
@@ -1017,6 +1036,41 @@ function buildRastreo(c) {
       ['<code>numero_orden</code>', 'string', 'Número de orden a rastrear'],
     ])}
     ${codeBlock(`GET ${base}/pedidos/rastreo?numero_orden=697896`)}
+  </div>`;
+}
+
+function buildEtiqueta(c) {
+  const base = c.urlBase;
+  const ord  = esc(c.ex.numero_orden || '697896');
+  return `
+  <div class="print-section">
+    <h2 class="print-section-title">🏷️ Guía / Etiqueta Térmica en PDF</h2>
+    ${endpointBox('GET', '/api/pedidos/etiqueta', 'auth')}
+    <p style="font-size:12px;color:#6b7280;margin-top:8px;margin-bottom:12px">Genera la guía o etiqueta térmica en PDF (binario <code>application/pdf</code> por defecto o JSON <code>base64</code>) para uno o varios pedidos (máx. 50).</p>
+    ${table(['Parámetro','Tipo','Descripción'],[
+      ['<code>id</code> / <code>numero_orden</code>',       'int / string', 'Identificador del pedido (enviar al menos uno; también acepta <code>ids</code> o <code>numeros_orden</code> separados por coma)'],
+      ['<code>format</code>',                               'string',       '<code>pdf</code> (default, binario) o <code>base64</code> (JSON con <code>pdf_base64</code>)'],
+      ['<code>download</code>',                             'int',          '<code>1</code> para descarga directa como attachment (solo <code>format=pdf</code>)'],
+      ['<code>width</code>, <code>height</code>, <code>unit</code>', 'float / string', 'Tamaño personalizado (default: 80×145 mm; unidades: <code>mm</code>, <code>cm</code>, <code>in</code>, <code>px</code>)'],
+    ])}
+    ${codeBlock(`GET ${base}/pedidos/etiqueta?numero_orden=${ord}\nGET ${base}/pedidos/etiqueta?numero_orden=${ord}&format=base64&width=4&height=6&unit=in`)}
+  </div>`;
+}
+
+function buildCambiarEstado(c) {
+  const base = c.urlBase;
+  const ord  = esc(c.ex.numero_orden || '697896');
+  return `
+  <div class="print-section">
+    <h2 class="print-section-title">🔄 Cambiar Estado / Anular Pedido</h2>
+    ${endpointBox('POST', '/api/mensajeria/cambiar_estado', 'auth')}
+    <p style="font-size:12px;color:#6b7280;margin-top:8px;margin-bottom:12px">Permite a cuentas cliente cambiar sus pedidos a <strong>Reprogramado (4)</strong>, <strong>Rechazado (9)</strong> o <strong>Cancelado (17)</strong>, siempre que no estén en estado terminal (Entregado o Devuelto).</p>
+    ${table(['Campo','Tipo','Descripción'],[
+      ['<code>numero_orden</code> / <code>id_pedido</code>', 'string / int', 'Identificador del pedido (enviar al menos uno)'],
+      ['<code>estado</code>',                                'int',          'ID de estado destino: <code>17</code> (Cancelado), <code>4</code> (Reprogramado), <code>9</code> (Rechazado)'],
+      ['<code>motivo</code>',                                'string',       'Observación o motivo del cambio (opcional para cancelar)'],
+    ])}
+    ${codeBlock(`POST ${base}/mensajeria/cambiar_estado\nAuthorization: Bearer <TOKEN>\nContent-Type: application/json\n\n{\n  "numero_orden": "${ord}",\n  "estado": 17,\n  "motivo": "Anulado por el cliente"\n}`)}
   </div>`;
 }
 

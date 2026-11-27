@@ -205,19 +205,128 @@ paths:
       parameters:
         - in: query
           name: id
+          required: true
           schema:
             type: integer
-          description: ID del pedido
-        - in: query
-          name: numero_orden
-          schema:
-            type: string
-          description: Número de orden externo
+          description: ID interno del pedido (para buscar por numero_orden usar GET /api/pedidos/buscar)
       responses:
         '200':
           description: Detalle del pedido con objeto 'recoleccion' (o null si no tiene)
         '404':
           description: Pedido no encontrado
+  /api/pedidos/etiqueta:
+    get:
+      summary: Obtener guía o etiqueta térmica en PDF de uno o varios pedidos
+      tags: [Pedidos]
+      security:
+        - bearerAuth: []
+      parameters:
+        - in: query
+          name: id
+          schema:
+            type: integer
+          description: ID interno del pedido
+        - in: query
+          name: numero_orden
+          schema:
+            type: string
+          description: Número de orden externo del cliente
+        - in: query
+          name: ids
+          schema:
+            type: string
+          description: Lista separada por comas de IDs (máx. 50)
+        - in: query
+          name: numeros_orden
+          schema:
+            type: string
+          description: Lista separada por comas de números de orden (máx. 50)
+        - in: query
+          name: format
+          schema:
+            type: string
+            enum: [pdf, base64]
+            default: pdf
+          description: pdf devuelve binario application/pdf; base64 devuelve JSON con pdf_base64
+        - in: query
+          name: download
+          schema:
+            type: integer
+            enum: [0, 1]
+          description: Enviar 1 para descarga como attachment (solo format=pdf)
+        - in: query
+          name: width
+          schema:
+            type: number
+            default: 80
+          description: Ancho de la etiqueta (ej. 80 mm o 4 in)
+        - in: query
+          name: height
+          schema:
+            type: number
+            default: 145
+          description: Alto de la etiqueta (ej. 145 mm o 6 in)
+        - in: query
+          name: unit
+          schema:
+            type: string
+            enum: [mm, cm, in, px]
+            default: mm
+          description: Unidad de medida para width y height
+      responses:
+        '200':
+          description: PDF binario (application/pdf) o JSON con pdf_base64
+        '400':
+          description: Faltan parámetros de identificación o formato inválido
+        '401':
+          description: Token inválido o ausente
+        '403':
+          description: Rol sin permisos
+        '404':
+          description: Pedido no encontrado o no pertenece a la cuenta
+        '409':
+          description: Pedido en estado Cancelado (17)
+  /api/mensajeria/cambiar_estado:
+    post:
+      summary: Cambiar estado de un pedido (clientes pueden Reprogramar=4, Rechazar=9 o Cancelar=17)
+      tags: [Pedidos]
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [estado]
+              properties:
+                id_pedido:
+                  type: integer
+                  description: ID interno del pedido (obligatorio si no se envía numero_orden)
+                numero_orden:
+                  type: string
+                  description: Número de orden externo (obligatorio si no se envía id_pedido)
+                estado:
+                  type: integer
+                  description: ID del estado destino (clientes externos: 4=Reprogramado, 9=Rechazado, 17=Cancelado)
+                motivo:
+                  type: string
+                  description: Motivo u observación del cambio de estado
+            example:
+              numero_orden: "ORD-2026-101"
+              estado: 17
+              motivo: "Anulado a solicitud del comprador"
+      responses:
+        '200':
+          description: Estado actualizado correctamente
+        '400':
+          description: Parámetros faltantes o estado inválido
+        '401':
+          description: Token inválido o expirado
+        '403':
+          description: Estado no permitido para el rol o pedido en estado terminal (Entregado/Devuelto)
+        '404':
+          description: Pedido no encontrado o no pertenece a la cuenta
   /api/monedas/listar:
     get:
       summary: Listar monedas
