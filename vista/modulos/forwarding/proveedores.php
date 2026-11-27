@@ -111,6 +111,7 @@ $proveedores = ForwardingModel::obtenerProveedores();
                                             data-id="<?= $p['id'] ?>"
                                             data-baseurl="<?= htmlspecialchars($p['base_url']) ?>"
                                             data-authep="<?= htmlspecialchars($p['auth_endpoint'] ?? '/ping') ?>"
+                                            data-orderep="<?= htmlspecialchars($p['order_endpoint'] ?? '/orders') ?>"
                                             data-slug="<?= htmlspecialchars($p['slug']) ?>"
                                             style="border-radius:8px;width:34px;height:34px;display:flex;align-items:center;justify-content:center;">
                                         <i class="bi bi-plug"></i>
@@ -628,6 +629,7 @@ function testConnection() {
             slug: slug,
             base_url: document.getElementById('provBaseUrl').value,
             auth_endpoint: document.getElementById('provAuthEp').value,
+            order_endpoint: document.getElementById('provOrderEp').value,
             auth_method: document.getElementById('provAuthMethod').value,
             userName: document.getElementById('provUserName').value,
             password: document.getElementById('provPassword').value,
@@ -1111,6 +1113,7 @@ document.querySelectorAll('.btn-test-provider').forEach(btn => {
         const slug    = this.dataset.slug;
         const baseUrl = this.dataset.baseurl;
         const authEp  = this.dataset.authep;
+        const orderEp = this.dataset.orderep;
         const isShipEdge = (slug === 'shipedge');
 
         Swal.fire({
@@ -1137,7 +1140,7 @@ document.querySelectorAll('.btn-test-provider').forEach(btn => {
                 method: 'POST',
                 headers: {'Content-Type': 'application/json'},
                 credentials: 'same-origin',
-                body: JSON.stringify({ action: 'test', id, slug, base_url: baseUrl, auth_endpoint: authEp, ...result.value })
+                body: JSON.stringify({ action: 'test', id, slug, base_url: baseUrl, auth_endpoint: authEp, order_endpoint: orderEp, ...result.value })
             })
             .then(r => r.json())
             .then(data => {

@@ -354,12 +354,22 @@ if ($method === 'POST') {
                 }
             }
 
+            $defaultOrderEpTest = '/api/Orders/OrderAndOrderDetail';
+            if ($slug === 'shipedge') {
+                $defaultOrderEpTest = '/orders';
+            } elseif ($slug === 'mailamericas_sv') {
+                $defaultOrderEpTest = '/api/v1/admission';
+            }
+            $orderEpTest = !empty($input['order_endpoint'])
+                ? $input['order_endpoint']
+                : (!empty($existingProv['order_endpoint']) ? $existingProv['order_endpoint'] : $defaultOrderEpTest);
+
             $result = ForwardingService::testConexion([
                 'id'             => $providerId,
                 'slug'           => $slug ?: ($input['slug'] ?? 'logispro'),
                 'base_url'       => $input['base_url'],
                 'auth_endpoint'  => $input['auth_endpoint'] ?? '',
-                'order_endpoint' => $input['order_endpoint'] ?? '/api/Orders/OrderAndOrderDetail',
+                'order_endpoint' => $orderEpTest,
                 'auth_method'    => $authMethod,
                 'payload_format' => $payloadFormat,
                 'default_config' => $defaultConfig,

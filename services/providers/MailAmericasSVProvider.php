@@ -455,29 +455,54 @@ class MailAmericasSVProvider extends BaseProvider
     }
 
     /**
-     * Prueba de conexión no destructiva (sin crear una etiqueta real).
-     * Valida el access_token y realiza una sonda GET al endpoint de eventos con un tracking de prueba.
+     * Prueba de conexión no destructiva contra el endpoint confirmado POST /api/v1/admission.
+     * Envía un JSON vacío `{}`: si el access_token es válido, la API responde con error de validación
+     * (HTTP 400/422 o JSON con error de campos requeridos) sin generar ninguna orden ni etiqueta.
      */
     public function testConnection(): array
     {
         $auth = $this->authenticate();
         $cfg  = $this->getEffectiveConfig();
 
-        $probeUrl = $this->buildEventsUrl('TEST_CONNECTION_PROBE', $auth['token']);
+        $orderEp  = $cfg['order_endpoint'] ?: self::DEFAULT_ORDER_ENDPOINT;
+        $probeUrl = $this->buildEndpointUrl($orderEp, [], $auth['token']);
         $safeUrl  = self::sanitizeSensitiveData($probeUrl);
 
-        $response = $this->executeRequest('GET', $probeUrl, [
+        $headers = [
+            'Content-Type: application/json',
             'Accept: application/json',
-        ], null, 15);
+        ];
 
-        if (!empty($response['error'])) {
-            throw new Exception("MailAmericas El Salvador: Error de red al conectar con {$this->baseUrl}: " . $response['error']);
+        // Enviar objeto JSON vacío '{}' para validar conectividad + access_token sin crear etiqueta
+        if ($this->customHttpClient !== null) {
+            $res = call_user_func($this->customHttpClient, 'POST', $probeUrl, $headers, '{}', 15);
+            $httpCode = (int)($res['http_status'] ?? $res['http_code'] ?? 0);
+            $respBody = (string)($res['body'] ?? '');
+            $decoded  = isset($res['decoded']) && is_array($res['decoded'])
+                ? $res['decoded']
+                : ($respBody !== '' ? json_decode($respBody, true) : null);
+            $response = [
+                'http_status' => $httpCode,
+                'body'        => $respBody,
+                'decoded'     => is_array($decoded) ? $decoded : null,
+                'error'       => $res['error'] ?? null,
+            ];
+            $this->lastResponse = $response;
+        } else {
+            $response = $this->httpRequest('POST', $probeUrl, $headers, '{}', 15);
         }
 
-        $status = (int)$response['http_status'];
+        if (!empty($response['error'])) {
+            throw new Exception("MailAmericas El Salvador: Error de red al conectar con {$this->baseUrl}: " . self::sanitizeSensitiveData($response['error']));
+        }
+
+        $status  = (int)$response['http_status'];
+        $data    = is_array($response['decoded']) ? $response['decoded'] : [];
+        $rawBody = (string)($response['body'] ?? '');
+        $detail  = $this->extractErrorMessage($data, $rawBody, $status);
 
         if ($status === 401) {
-            throw new Exception("MailAmericas El Salvador (HTTP 401): access_token inválido o no autorizado.", 401);
+            throw new Exception("MailAmericas El Salvador (HTTP 401): access_token inválido o no autorizado. {$detail}", 401);
         }
 
         if ($status === 403) {
@@ -485,12 +510,28 @@ class MailAmericasSVProvider extends BaseProvider
             throw new Exception("MailAmericas El Salvador (HTTP 403): {$hint}", 403);
         }
 
-        // Según correo de MailAmericas, consultar un tracking inexistente devuelve 404 (lo cual confirma conectividad + acceso).
-        if (in_array($status, [200, 204, 400, 404, 422], true)) {
+        // Detectar error explícito de token inválido incluso si la API responde HTTP 200/400/422
+        $lowerDetail = strtolower($detail);
+        $isTokenError = (
+            strpos($lowerDetail, 'invalid token') !== false
+            || strpos($lowerDetail, 'token invalido') !== false
+            || strpos($lowerDetail, 'token inválido') !== false
+            || strpos($lowerDetail, 'unauthorized') !== false
+            || strpos($lowerDetail, 'unauthenticated') !== false
+            || strpos($lowerDetail, 'invalid access_token') !== false
+            || strpos($lowerDetail, 'access_token is invalid') !== false
+        );
+        if ($isTokenError) {
+            throw new Exception("MailAmericas El Salvador: access_token rechazado por la API ({$detail}).", 401);
+        }
+
+        // HTTP 400 o 422 (o 200 con error de validación de campos vacíos) confirma que el endpoint
+        // /api/v1/admission está accesible y aceptó la autenticación sin generar etiqueta.
+        if (in_array($status, [400, 422], true) || ($status === 200 && !empty($data))) {
             $envLabel = stripos($this->baseUrl, 'qa.') !== false ? 'QA' : 'Producción';
             return [
                 'success'       => true,
-                'message'       => "Conexión con MailAmericas El Salvador ({$envLabel}) verificada correctamente (HTTP {$status} en sonda de eventos sin generar etiqueta). Service code configurado: {$cfg['service']}.",
+                'message'       => "Conexión con MailAmericas El Salvador ({$envLabel}) verificada correctamente en {$orderEp} (HTTP {$status} de validación sin generar etiqueta). Service code: {$cfg['service']}.",
                 'environment'   => $envLabel,
                 'service'       => $cfg['service'],
                 'http_status'   => $status,
@@ -499,7 +540,7 @@ class MailAmericasSVProvider extends BaseProvider
             ];
         }
 
-        throw new Exception("MailAmericas El Salvador: Respuesta inesperada HTTP {$status} en {$safeUrl}.", $status);
+        throw new Exception("MailAmericas El Salvador: Respuesta inesperada HTTP {$status} en {$safeUrl}. Detalle: {$detail}", $status);
     }
 
     /**
