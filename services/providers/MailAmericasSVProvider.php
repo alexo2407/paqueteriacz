@@ -861,19 +861,34 @@ class MailAmericasSVProvider extends BaseProvider
             $items[] = $itemEntry;
         }
 
+        $pkgHeight = round(is_numeric($mappedPkg['height'] ?? null) && (float)$mappedPkg['height'] > 0 ? (float)$mappedPkg['height'] : (float)$cfg['default_height'], 2);
+        $pkgWidth  = round(is_numeric($mappedPkg['width'] ?? null) && (float)$mappedPkg['width'] > 0 ? (float)$mappedPkg['width'] : (float)$cfg['default_width'], 2);
+        $pkgLength = round(is_numeric($mappedPkg['length'] ?? null) && (float)$mappedPkg['length'] > 0 ? (float)$mappedPkg['length'] : (float)$cfg['default_length'], 2);
+
         $package = [
             'measurement_unit' => $cfg['measurement_unit'],
-            'height'           => round(is_numeric($mappedPkg['height'] ?? null) && (float)$mappedPkg['height'] > 0 ? (float)$mappedPkg['height'] : (float)$cfg['default_height'], 2),
-            'width'            => round(is_numeric($mappedPkg['width'] ?? null) && (float)$mappedPkg['width'] > 0 ? (float)$mappedPkg['width'] : (float)$cfg['default_width'], 2),
-            'length'           => round(is_numeric($mappedPkg['length'] ?? null) && (float)$mappedPkg['length'] > 0 ? (float)$mappedPkg['length'] : (float)$cfg['default_length'], 2),
             'weight'           => $weightKg,
             'net_weight'       => $weightKg,
             'weight_unit'      => $cfg['weight_unit'],
             'declared_value'   => $declaredValue,
-            'freight'          => $freight,
-            'insurance'        => $insurance,
             'CIF'              => $cif,
         ];
+        if ($pkgHeight >= 0.001) {
+            $package['height'] = $pkgHeight;
+        }
+        if ($pkgWidth >= 0.001) {
+            $package['width'] = $pkgWidth;
+        }
+        if ($pkgLength >= 0.001) {
+            $package['length'] = $pkgLength;
+        }
+        // MailAmericas exige >= 0.001 si freight o insurance se incluyen; omitir cuando son 0 (opcionales en API)
+        if ($freight >= 0.001) {
+            $package['freight'] = $freight;
+        }
+        if ($insurance >= 0.001) {
+            $package['insurance'] = $insurance;
+        }
 
         $resultPayload = [
             'order_id'             => $orderId,
