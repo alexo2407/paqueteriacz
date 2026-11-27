@@ -141,6 +141,9 @@ class ForwardingModel
                 if ($slugCreado === 'shipedge') {
                     self::sembrarPlantillaShipEdge($nuevoId, false);
                     self::sembrarEstadosShipEdge();
+                } elseif ($slugCreado === 'mailamericas_sv' || str_contains($slugCreado, 'mailamericas')) {
+                    self::sembrarPlantillaMailAmericasSV($nuevoId, false);
+                    self::sembrarEstadosMailAmericasSV($slugCreado ?: 'mailamericas_sv');
                 } elseif ($slugCreado === 'hlexpress' || str_contains($slugCreado, 'hlexpress') || str_contains($slugCreado, 'hl')) {
                     self::sembrarPlantillaHLExpress($nuevoId, false);
                     self::sembrarEstadosHLExpress($slugCreado ?: 'hlexpress');
@@ -1365,6 +1368,128 @@ class ForwardingModel
     }
 
     /**
+     * Retorna la definición de la plantilla inicial de campos y mapeos para MailAmericas El Salvador (API v1 /admission).
+     * @return array
+     */
+    public static function getPlantillaInicialMailAmericasSV()
+    {
+        return [
+            ['field_path' => 'order_id',             'label' => 'ID único de orden (order_id)',                 'field_type' => 'string', 'is_required' => 1, 'default_value' => null,       'sort_order' => 10,  'internal_key' => 'numero_orden',                 'transform_rule' => 'Único por cada envío'],
+            ['field_path' => 'sale_date',            'label' => 'Fecha de venta ISO-8601 (sale_date)',          'field_type' => 'string', 'is_required' => 1, 'default_value' => null,       'sort_order' => 20,  'internal_key' => '_sale_date_iso_sv',            'transform_rule' => 'ISO-8601 (-06:00)'],
+            ['field_path' => 'service',              'label' => 'Código de servicio (service)',                 'field_type' => 'string', 'is_required' => 1, 'default_value' => 'SALNDW00', 'sort_order' => 30,  'internal_key' => '_config_service',              'transform_rule' => 'SALNDW00 por defecto'],
+            ['field_path' => 'label_format',         'label' => 'Formato de etiqueta (label_format)',           'field_type' => 'string', 'is_required' => 1, 'default_value' => 'pdf',      'sort_order' => 40,  'internal_key' => '_config_label_format',         'transform_rule' => 'pdf'],
+            ['field_path' => 'returns_allowed',      'label' => 'Devoluciones permitidas (returns_allowed)',    'field_type' => 'string', 'is_required' => 1, 'default_value' => 'N',        'sort_order' => 50,  'internal_key' => '_config_returns_allowed',      'transform_rule' => 'Y / N'],
+            ['field_path' => 'delivery_duties_paid', 'label' => 'Impuestos pagados DDP (delivery_duties_paid)', 'field_type' => 'string', 'is_required' => 1, 'default_value' => 'Y',        'sort_order' => 60,  'internal_key' => '_config_delivery_duties_paid', 'transform_rule' => 'Y / N'],
+            // Shipper
+            ['field_path' => 'shipper.name',         'label' => 'Remitente → Nombre (shipper.name)',            'field_type' => 'string', 'is_required' => 1, 'default_value' => null,       'sort_order' => 70,  'internal_key' => '_shipper_name',                'transform_rule' => 'Recolección o config'],
+            ['field_path' => 'shipper.phone',        'label' => 'Remitente → Teléfono (shipper.phone)',         'field_type' => 'string', 'is_required' => 1, 'default_value' => null,       'sort_order' => 80,  'internal_key' => '_shipper_phone',               'transform_rule' => 'Recolección o config'],
+            ['field_path' => 'shipper.address1',     'label' => 'Remitente → Dirección (shipper.address1)',     'field_type' => 'string', 'is_required' => 1, 'default_value' => null,       'sort_order' => 90,  'internal_key' => '_shipper_address1',            'transform_rule' => 'Recolección o config'],
+            ['field_path' => 'shipper.city',         'label' => 'Remitente → Ciudad (shipper.city)',            'field_type' => 'string', 'is_required' => 1, 'default_value' => 'SAN SALVADOR', 'sort_order' => 100, 'internal_key' => '_shipper_city',             'transform_rule' => 'Recolección o config'],
+            ['field_path' => 'shipper.state',        'label' => 'Remitente → Depto ISO-2 (shipper.state)',      'field_type' => 'string', 'is_required' => 1, 'default_value' => 'SS',       'sort_order' => 110, 'internal_key' => '_shipper_state',               'transform_rule' => 'ISO-2 SV (ej: SS)'],
+            ['field_path' => 'shipper.postal_code',  'label' => 'Remitente → Código Postal (shipper.postal_code)', 'field_type' => 'string', 'is_required' => 1, 'default_value' => '1101',  'sort_order' => 120, 'internal_key' => '_shipper_postal_code',         'transform_rule' => null],
+            ['field_path' => 'shipper.country',      'label' => 'Remitente → País ISO-2 (shipper.country)',     'field_type' => 'string', 'is_required' => 1, 'default_value' => 'SV',       'sort_order' => 130, 'internal_key' => '_shipper_country',             'transform_rule' => 'SV'],
+            // Buyer
+            ['field_path' => 'buyer.name',           'label' => 'Destinatario → Nombre (buyer.name)',           'field_type' => 'string', 'is_required' => 1, 'default_value' => null,       'sort_order' => 140, 'internal_key' => 'destinatario',                 'transform_rule' => null],
+            ['field_path' => 'buyer.buyer_id',       'label' => 'Destinatario → ID / DUI / NIT (buyer.buyer_id)', 'field_type' => 'string', 'is_required' => 1, 'default_value' => null,     'sort_order' => 150, 'internal_key' => 'nit',                          'transform_rule' => 'Fallback: config o teléfono'],
+            ['field_path' => 'buyer.address1',       'label' => 'Destinatario → Dirección (buyer.address1)',    'field_type' => 'string', 'is_required' => 1, 'default_value' => null,       'sort_order' => 160, 'internal_key' => 'direccion',                    'transform_rule' => null],
+            ['field_path' => 'buyer.city',           'label' => 'Destinatario → Ciudad (buyer.city)',           'field_type' => 'string', 'is_required' => 1, 'default_value' => 'SAN SALVADOR', 'sort_order' => 170, 'internal_key' => 'municipio_nombre|municipalitiesName', 'transform_rule' => 'Prioridad: municipio_nombre -> municipalitiesName'],
+            ['field_path' => 'buyer.state',          'label' => 'Destinatario → Depto ISO-2 (buyer.state)',     'field_type' => 'string', 'is_required' => 1, 'default_value' => 'SS',       'sort_order' => 180, 'internal_key' => '_buyer_state_sv',              'transform_rule' => 'Mapeo automático 14 deptos SV (SS, LI, etc.)'],
+            ['field_path' => 'buyer.postal_code',    'label' => 'Destinatario → Código Postal (buyer.postal_code)', 'field_type' => 'string', 'is_required' => 1, 'default_value' => '1101', 'sort_order' => 190, 'internal_key' => 'codigo_postal|postalCode',    'transform_rule' => 'preserve_leading_zeros'],
+            ['field_path' => 'buyer.country',        'label' => 'Destinatario → País ISO-2 (buyer.country)',    'field_type' => 'string', 'is_required' => 1, 'default_value' => 'SV',       'sort_order' => 200, 'internal_key' => 'pais_codigo_iso|pais_nombre|_config_default_country', 'transform_rule' => 'SV'],
+            ['field_path' => 'buyer.email',          'label' => 'Destinatario → Correo (buyer.email)',          'field_type' => 'string', 'is_required' => 1, 'default_value' => null,       'sort_order' => 210, 'internal_key' => 'correo',                       'transform_rule' => 'Fallback email config'],
+            ['field_path' => 'buyer.phone',          'label' => 'Destinatario → Teléfono (buyer.phone)',        'field_type' => 'string', 'is_required' => 1, 'default_value' => null,       'sort_order' => 220, 'internal_key' => 'telefono',                     'transform_rule' => null],
+            // Package
+            ['field_path' => 'package.measurement_unit', 'label' => 'Paquete → Unidad Dimensión',               'field_type' => 'string', 'is_required' => 1, 'default_value' => 'cm',       'sort_order' => 230, 'internal_key' => 'constante:cm',                 'transform_rule' => null],
+            ['field_path' => 'package.height',       'label' => 'Paquete → Alto (package.height)',              'field_type' => 'float',  'is_required' => 1, 'default_value' => '10',       'sort_order' => 240, 'internal_key' => 'constante:10',                 'transform_rule' => 'Configurable en proveedor'],
+            ['field_path' => 'package.width',        'label' => 'Paquete → Ancho (package.width)',              'field_type' => 'float',  'is_required' => 1, 'default_value' => '10',       'sort_order' => 250, 'internal_key' => 'constante:10',                 'transform_rule' => 'Configurable en proveedor'],
+            ['field_path' => 'package.length',       'label' => 'Paquete → Largo (package.length)',             'field_type' => 'float',  'is_required' => 1, 'default_value' => '10',       'sort_order' => 260, 'internal_key' => 'constante:10',                 'transform_rule' => 'Configurable en proveedor'],
+            ['field_path' => 'package.weight',       'label' => 'Paquete → Peso bruto kg (package.weight)',     'field_type' => 'float',  'is_required' => 1, 'default_value' => '0.5',      'sort_order' => 270, 'internal_key' => 'peso',                         'transform_rule' => 'Conversión automática a kg'],
+            ['field_path' => 'package.net_weight',   'label' => 'Paquete → Peso neto kg (package.net_weight)',  'field_type' => 'float',  'is_required' => 1, 'default_value' => '0.5',      'sort_order' => 280, 'internal_key' => 'peso',                         'transform_rule' => 'Igual a peso neto en kg'],
+            ['field_path' => 'package.weight_unit',  'label' => 'Paquete → Unidad Peso (package.weight_unit)',  'field_type' => 'string', 'is_required' => 1, 'default_value' => 'kg',       'sort_order' => 290, 'internal_key' => 'constante:kg',                 'transform_rule' => null],
+            ['field_path' => 'package.declared_value', 'label' => 'Paquete → Valor declarado (declared_value)', 'field_type' => 'float',  'is_required' => 1, 'default_value' => '10',       'sort_order' => 300, 'internal_key' => 'precio_total_local',           'transform_rule' => 'USD'],
+            ['field_path' => 'package.freight',      'label' => 'Paquete → Flete (package.freight)',            'field_type' => 'float',  'is_required' => 1, 'default_value' => '0',        'sort_order' => 310, 'internal_key' => 'constante:0',                  'transform_rule' => 'Configurable en proveedor'],
+            ['field_path' => 'package.insurance',    'label' => 'Paquete → Seguro (package.insurance)',         'field_type' => 'float',  'is_required' => 1, 'default_value' => '0',        'sort_order' => 320, 'internal_key' => 'constante:0',                  'transform_rule' => 'Configurable en proveedor'],
+            ['field_path' => 'package.CIF',          'label' => 'Paquete → Valor CIF (package.CIF)',            'field_type' => 'float',  'is_required' => 1, 'default_value' => '10',       'sort_order' => 330, 'internal_key' => 'precio_total_local',           'transform_rule' => 'declared_value + freight + insurance'],
+            // Items
+            ['field_path' => 'items[].description',    'label' => 'Ítems → Descripción (items[].description)',      'field_type' => 'string', 'is_required' => 1, 'default_value' => 'Producto', 'sort_order' => 340, 'internal_key' => 'productos[].producto_nombre',     'transform_rule' => null],
+            ['field_path' => 'items[].quantity',       'label' => 'Ítems → Cantidad (items[].quantity)',            'field_type' => 'int',    'is_required' => 1, 'default_value' => '1',        'sort_order' => 350, 'internal_key' => 'productos[].cantidad_neta',       'transform_rule' => 'to_int'],
+            ['field_path' => 'items[].declared_value', 'label' => 'Ítems → Valor declarado (items[].declared_value)', 'field_type' => 'float', 'is_required' => 1, 'default_value' => '1',       'sort_order' => 360, 'internal_key' => 'productos[].precio_unitario_usd', 'transform_rule' => 'to_float'],
+            ['field_path' => 'items[].net_weight',     'label' => 'Ítems → Peso neto kg (items[].net_weight)',      'field_type' => 'float',  'is_required' => 1, 'default_value' => '0.1',      'sort_order' => 370, 'internal_key' => 'constante:0.1',                   'transform_rule' => 'Distribuido proporcionalmente'],
+            ['field_path' => 'items[].hs_code',        'label' => 'Ítems → Código arancelario (items[].hs_code)',   'field_type' => 'string', 'is_required' => 1, 'default_value' => '999999',   'sort_order' => 380, 'internal_key' => '_config_default_hs_code',         'transform_rule' => 'HS Code configurable'],
+        ];
+    }
+
+    /**
+     * Sembrar la plantilla inicial de campos y mapeos de MailAmericas El Salvador.
+     * @param int $idProvider
+     * @param bool $sobrescribir
+     * @return bool
+     */
+    public static function sembrarPlantillaMailAmericasSV($idProvider, $sobrescribir = false)
+    {
+        return self::sembrarCamposDesdePlantilla($idProvider, self::getPlantillaInicialMailAmericasSV(), $sobrescribir);
+    }
+
+    /**
+     * Sembrar la homologación inicial de estados externos de MailAmericas El Salvador.
+     * @param string $providerSlug
+     * @return bool
+     */
+    public static function sembrarEstadosMailAmericasSV($providerSlug = 'mailamericas_sv')
+    {
+        try {
+            $db = (new Conexion())->conectar();
+            $slug = strtolower(trim($providerSlug)) ?: 'mailamericas_sv';
+            $stmtDev = $db->query("SELECT id FROM estados_pedidos WHERE nombre_estado = 'Devolución' LIMIT 1");
+            $idDevolucion = (int)($stmtDev ? $stmtDev->fetchColumn() : 0) ?: 7;
+
+            $estados = [
+                ['CREATED',            null, 'Etiqueta / admisión creada en MailAmericas SV', 1,  0, 1],
+                ['ADMITTED',           null, 'Paquete admitido en centro operativo',          12, 0, 1],
+                ['PICKED_UP',          null, 'Recolectado por MailAmericas El Salvador',      12, 0, 1],
+                ['IN_TRANSIT',         null, 'En tránsito hacia destino',                     2,  0, 1],
+                ['OUT_FOR_DELIVERY',   null, 'En reparto / ruta de entrega',                  2,  0, 1],
+                ['DELIVERED',          null, 'Entregado al destinatario',                     3,  1, 1],
+                ['DELIVERY_ATTEMPT',   null, 'Intento de entrega fallido / incidencia',       4,  0, 1],
+                ['INCIDENT',           null, 'Incidencia reportada por courier',              4,  0, 1],
+                ['CANCELLED',          null, 'Envío cancelado',                               6,  0, 1],
+                ['RETURNED',           null, 'Devuelto a origen / remitente',      $idDevolucion, 0, 1],
+            ];
+
+            $stmtCheck = $db->prepare("
+                SELECT id FROM forwarding_status_mapping
+                WHERE provider_slug = :slug AND codigo_externo = :codigo_externo
+                LIMIT 1
+            ");
+            $stmtInsert = $db->prepare("
+                INSERT INTO forwarding_status_mapping
+                    (provider_slug, codigo_externo, razon_codigo, descripcion_externa, id_estado_interno, es_confirmado, activo)
+                VALUES
+                    (:slug, :codigo_externo, :razon_codigo, :descripcion_externa, :id_estado_interno, :es_confirmado, :activo)
+            ");
+
+            foreach ($estados as $est) {
+                $stmtCheck->execute([':slug' => $slug, ':codigo_externo' => $est[0]]);
+                if (!$stmtCheck->fetchColumn()) {
+                    $stmtInsert->execute([
+                        ':slug'                => $slug,
+                        ':codigo_externo'      => $est[0],
+                        ':razon_codigo'        => $est[1],
+                        ':descripcion_externa' => $est[2],
+                        ':id_estado_interno'   => $est[3],
+                        ':es_confirmado'       => $est[4],
+                        ':activo'              => $est[5],
+                    ]);
+                }
+            }
+            return true;
+        } catch (Exception $e) {
+            error_log("ForwardingModel::sembrarEstadosMailAmericasSV error: " . $e->getMessage());
+            return false;
+        }
+    }
+
+    /**
      * Retorna la definición de la plantilla inicial de campos y mapeos para HL Express (Panamá, Costa Rica, etc.).
      * Incluye tanto el contrato oficial de shipments como la capacidad de clonación desde una instancia existente.
      * @return array
@@ -2354,6 +2479,12 @@ class ForwardingModel
         if ($slug === 'shipedge' || str_contains($slug, 'shipedge')) {
             $ok = self::sembrarPlantillaShipEdge($idProvider, $sobrescribir);
             self::sembrarEstadosShipEdge();
+            return $ok;
+        }
+
+        if ($slug === 'mailamericas_sv' || str_contains($slug, 'mailamericas')) {
+            $ok = self::sembrarPlantillaMailAmericasSV($idProvider, $sobrescribir);
+            self::sembrarEstadosMailAmericasSV($slug ?: 'mailamericas_sv');
             return $ok;
         }
 

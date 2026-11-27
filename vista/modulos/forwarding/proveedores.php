@@ -67,6 +67,7 @@ $proveedores = ForwardingModel::obtenerProveedores();
                         $pCreds = json_decode($p['credentials'] ?? '{}', true) ?: [];
                         $pDefCfg = json_decode($p['default_config'] ?? '{}', true) ?: [];
                         $isShipEdge = (($p['slug'] ?? '') === 'shipedge');
+                        $isMlaSv    = (($p['slug'] ?? '') === 'mailamericas_sv');
                         $safeShipEdgeConfig = [
                             'shipping_method'   => $pCreds['shipping_method'] ?? $pDefCfg['shipping_method'] ?? '',
                             'carrier_name'      => $pCreds['carrier_name'] ?? $pDefCfg['carrier_name'] ?? '',
@@ -82,7 +83,7 @@ $proveedores = ForwardingModel::obtenerProveedores();
                             <td class="fw-bold"><?= htmlspecialchars($p['nombre']) ?></td>
                             <td><code><?= htmlspecialchars($p['slug']) ?></code></td>
                             <td><small class="text-muted"><?= htmlspecialchars($p['base_url']) ?></small></td>
-                            <td><span class="badge bg-info text-dark"><?= htmlspecialchars($isShipEdge ? 'AccountID + Key (v41)' : ($p['auth_method'] ?? '')) ?></span></td>
+                            <td><span class="badge bg-info text-dark"><?= htmlspecialchars($isShipEdge ? 'AccountID + Key (v41)' : ($isMlaSv ? 'access_token (Query)' : ($p['auth_method'] ?? ''))) ?></span></td>
                             <td>
                                 <span class="provider-status <?= $p['activo'] ? 'active' : 'inactive' ?>">
                                     <?= $p['activo'] ? '● Activo' : '● Inactivo' ?>
@@ -151,7 +152,8 @@ $proveedores = ForwardingModel::obtenerProveedores();
                         <label class="form-label fw-semibold">Slug / Driver <small class="text-muted">(tipo de integración)</small></label>
                         <input type="text" class="form-control" id="provSlug" placeholder="logispro" list="slugSuggestions" oninput="onSlugChange()" onchange="onSlugChange()">
                         <datalist id="slugSuggestions">
-                            <option value="shipedge">ShipEdge OMS v41</option>
+                            <option value="mailamericas_sv">MailAmericas El Salvador (API v1 /admission)</option>
+                            <option value="shipedge">ShipEdge OMS v41 (MailAmericas Costa Rica)</option>
                             <option value="c807">C807 Xpress</option>
                             <option value="logispro">LogisPro (Ecuador, México, etc.)</option>
                             <option value="hlexpress">HL Express</option>
@@ -209,6 +211,164 @@ $proveedores = ForwardingModel::obtenerProveedores();
                             </button>
                         </div>
                         <input type="hidden" id="provExistingWebhookSecret" value="">
+                    </div>
+
+                    <!-- ── Sección MailAmericas El Salvador (solo visible cuando slug = mailamericas_sv) ── -->
+                    <div class="col-12" id="mailamericasSvSection" style="display:none;">
+                        <div class="p-3 rounded-3" style="background:#eff6ff;border:1px dashed #2563eb;">
+                            <div class="d-flex align-items-center justify-content-between flex-wrap gap-2 mb-3">
+                                <div class="d-flex align-items-center gap-2">
+                                    <i class="bi bi-send-check" style="color:#1d4ed8;font-size:1.2rem;"></i>
+                                    <strong style="color:#1e3a8a;">Parámetros MailAmericas El Salvador (API v1 /admission)</strong>
+                                </div>
+                                <div class="btn-group btn-group-sm">
+                                    <button type="button" class="btn btn-outline-primary" onclick="setMlaSvEnv('qa')">Usar QA</button>
+                                    <button type="button" class="btn btn-outline-success" onclick="setMlaSvEnv('prod')">Usar Producción</button>
+                                </div>
+                            </div>
+                            <div class="alert alert-light border small py-2 mb-3">
+                                <i class="bi bi-key me-1 text-primary"></i>
+                                Autenticación por parámetro query <code>?access_token=...</code> (ingrésalo en el campo <strong>Access Token</strong> arriba; el campo Usuario puede quedar vacío).
+                                Si el pedido tiene <strong>Datos de Recolección</strong>, se usan primero para <code>shipper</code>; si no, se aplican los valores por defecto de abajo.
+                            </div>
+
+                            <h6 class="fw-bold small text-primary mb-2">Servicio y Endpoints</h6>
+                            <div class="row g-2 mb-3">
+                                <div class="col-md-3">
+                                    <label class="form-label fw-semibold small">Service Code <span class="text-danger">*</span></label>
+                                    <input type="text" class="form-control form-control-sm" id="mlaSvService" value="SALNDW00" placeholder="SALNDW00">
+                                </div>
+                                <div class="col-md-2">
+                                    <label class="form-label fw-semibold small">Etiqueta</label>
+                                    <select class="form-select form-select-sm" id="mlaSvLabelFormat">
+                                        <option value="pdf" selected>PDF</option>
+                                        <option value="png">PNG</option>
+                                        <option value="zpl">ZPL</option>
+                                    </select>
+                                </div>
+                                <div class="col-md-2">
+                                    <label class="form-label fw-semibold small">Devoluciones</label>
+                                    <select class="form-select form-select-sm" id="mlaSvReturnsAllowed">
+                                        <option value="N" selected>N (No)</option>
+                                        <option value="Y">Y (Sí)</option>
+                                    </select>
+                                </div>
+                                <div class="col-md-2">
+                                    <label class="form-label fw-semibold small">DDP</label>
+                                    <select class="form-select form-select-sm" id="mlaSvDdp">
+                                        <option value="Y" selected>Y (Sí)</option>
+                                        <option value="N">N (No)</option>
+                                    </select>
+                                </div>
+                                <div class="col-md-3">
+                                    <label class="form-label fw-semibold small">Endpoint Eventos</label>
+                                    <input type="text" class="form-control form-control-sm" id="mlaSvEventsEndpoint" value="/api/v1/events" placeholder="/api/v1/events">
+                                </div>
+                            </div>
+
+                            <h6 class="fw-bold small text-primary mb-2">Remitente por Defecto (<code>shipper</code>)</h6>
+                            <div class="row g-2 mb-3">
+                                <div class="col-md-4">
+                                    <label class="form-label fw-semibold small">Nombre Remitente <span class="text-danger">*</span></label>
+                                    <input type="text" class="form-control form-control-sm" id="mlaSvShipperName" placeholder="Ej: BFA">
+                                </div>
+                                <div class="col-md-3">
+                                    <label class="form-label fw-semibold small">Teléfono <span class="text-danger">*</span></label>
+                                    <input type="text" class="form-control form-control-sm" id="mlaSvShipperPhone" placeholder="22501234">
+                                </div>
+                                <div class="col-md-5">
+                                    <label class="form-label fw-semibold small">Dirección (<code>address1</code>) <span class="text-danger">*</span></label>
+                                    <input type="text" class="form-control form-control-sm" id="mlaSvShipperAddress1" placeholder="CALLE EL MIRADOR 123, COLONIA ESCALON">
+                                </div>
+                                <div class="col-md-4">
+                                    <label class="form-label fw-semibold small">Ciudad</label>
+                                    <input type="text" class="form-control form-control-sm" id="mlaSvShipperCity" value="SAN SALVADOR" placeholder="SAN SALVADOR">
+                                </div>
+                                <div class="col-md-4">
+                                    <label class="form-label fw-semibold small">Departamento (ISO-2 SV)</label>
+                                    <select class="form-select form-select-sm" id="mlaSvShipperState">
+                                        <option value="SS" selected>SS — San Salvador</option>
+                                        <option value="LI">LI — La Libertad</option>
+                                        <option value="SA">SA — Santa Ana</option>
+                                        <option value="SM">SM — San Miguel</option>
+                                        <option value="SO">SO — Sonsonate</option>
+                                        <option value="US">US — Usulután</option>
+                                        <option value="PA">PA — La Paz</option>
+                                        <option value="CU">CU — Cuscatlán</option>
+                                        <option value="AH">AH — Ahuachapán</option>
+                                        <option value="CH">CH — Chalatenango</option>
+                                        <option value="SV">SV — San Vicente</option>
+                                        <option value="UN">UN — La Unión</option>
+                                        <option value="MO">MO — Morazán</option>
+                                        <option value="CA">CA — Cabañas</option>
+                                    </select>
+                                </div>
+                                <div class="col-md-2">
+                                    <label class="form-label fw-semibold small">CP</label>
+                                    <input type="text" class="form-control form-control-sm" id="mlaSvShipperPostal" value="1101" placeholder="1101">
+                                </div>
+                                <div class="col-md-2">
+                                    <label class="form-label fw-semibold small">País</label>
+                                    <input type="text" class="form-control form-control-sm" id="mlaSvShipperCountry" value="SV" maxlength="2">
+                                </div>
+                            </div>
+
+                            <h6 class="fw-bold small text-primary mb-2">Paquete, Ítems y Destinatario (Valores por Defecto)</h6>
+                            <div class="row g-2 mb-3">
+                                <div class="col-md-2">
+                                    <label class="form-label fw-semibold small">Alto (cm)</label>
+                                    <input type="number" step="0.01" class="form-control form-control-sm" id="mlaSvHeight" value="10">
+                                </div>
+                                <div class="col-md-2">
+                                    <label class="form-label fw-semibold small">Ancho (cm)</label>
+                                    <input type="number" step="0.01" class="form-control form-control-sm" id="mlaSvWidth" value="10">
+                                </div>
+                                <div class="col-md-2">
+                                    <label class="form-label fw-semibold small">Largo (cm)</label>
+                                    <input type="number" step="0.01" class="form-control form-control-sm" id="mlaSvLength" value="10">
+                                </div>
+                                <div class="col-md-2">
+                                    <label class="form-label fw-semibold small">Peso (kg)</label>
+                                    <input type="number" step="0.001" class="form-control form-control-sm" id="mlaSvWeight" value="0.5">
+                                </div>
+                                <div class="col-md-2">
+                                    <label class="form-label fw-semibold small">Flete</label>
+                                    <input type="number" step="0.01" class="form-control form-control-sm" id="mlaSvFreight" value="0">
+                                </div>
+                                <div class="col-md-2">
+                                    <label class="form-label fw-semibold small">Seguro</label>
+                                    <input type="number" step="0.01" class="form-control form-control-sm" id="mlaSvInsurance" value="0">
+                                </div>
+                                <div class="col-md-3">
+                                    <label class="form-label fw-semibold small">HS Code por defecto</label>
+                                    <input type="text" class="form-control form-control-sm" id="mlaSvHsCode" value="999999" placeholder="999999">
+                                </div>
+                                <div class="col-md-3">
+                                    <label class="form-label fw-semibold small">Buyer ID respaldo</label>
+                                    <input type="text" class="form-control form-control-sm" id="mlaSvBuyerId" placeholder="(si no trae NIT/tel)">
+                                </div>
+                                <div class="col-md-4">
+                                    <label class="form-label fw-semibold small">Email Destinatario respaldo</label>
+                                    <input type="email" class="form-control form-control-sm" id="mlaSvBuyerEmail" value="notificaciones@rutaex.com">
+                                </div>
+                                <div class="col-md-2">
+                                    <label class="form-label fw-semibold small">CP respaldo</label>
+                                    <input type="text" class="form-control form-control-sm" id="mlaSvDefaultPostal" value="1101">
+                                </div>
+                            </div>
+
+                            <!-- Consulta rápida de eventos de tracking -->
+                            <div class="border-top pt-2 mt-2">
+                                <label class="form-label fw-semibold small mb-1"><i class="bi bi-search me-1"></i>Probar Consulta de Eventos por Tracking</label>
+                                <div class="input-group input-group-sm">
+                                    <input type="text" class="form-control" id="mlaSvProbeTracking" placeholder="Ingresa el tracking generado por /api/v1/admission">
+                                    <button type="button" class="btn btn-outline-primary" id="btnMlaSvEvents" onclick="consultarEventosMlaSvModal()">
+                                        <i class="bi bi-clock-history me-1"></i>Consultar Eventos
+                                    </button>
+                                </div>
+                                <div id="mlaSvEventsResult" class="mt-2 small"></div>
+                            </div>
+                        </div>
                     </div>
 
                     <!-- ── Sección ShipEdge OMS v41 (solo visible cuando slug = shipedge) ── -->
@@ -424,7 +584,10 @@ function resolveEffectiveSlug() {
     let rawSlug = document.getElementById('provSlug').value.toLowerCase().trim();
     const authMethod = document.getElementById('provAuthMethod').value;
     const baseUrl = document.getElementById('provBaseUrl').value.toLowerCase().trim();
-    if (!rawSlug && (authMethod === 'api_key' || baseUrl.includes('shipedge.com'))) {
+    if (!rawSlug && baseUrl.includes('mlasalvador.com')) {
+        rawSlug = 'mailamericas_sv';
+        document.getElementById('provSlug').value = 'mailamericas_sv';
+    } else if (!rawSlug && (authMethod === 'api_key' || baseUrl.includes('shipedge.com'))) {
         rawSlug = 'shipedge';
         document.getElementById('provSlug').value = 'shipedge';
     }
@@ -528,6 +691,14 @@ function onSlugChange() {
         if (!baseU.value) baseU.value = 'https://mlacostarica.shipedge.com/apirest/v41/oms';
         if (lblUser) lblUser.textContent = 'AccountID (Encabezado ShipEdge)';
         if (lblPass) lblPass.textContent = 'Key / API Key (Encabezado ShipEdge)';
+    } else if (slug === 'mailamericas_sv') {
+        if (!authEp.value || authEp.value === '/api/AccountApi' || authEp.value === '/ping') authEp.value = '/api/v1/events';
+        if (!orderEp.value || orderEp.value === '/api/Orders/OrderAndOrderDetail' || orderEp.value === '/orders') orderEp.value = '/api/v1/admission';
+        authM.value = 'api_key';
+        fmt.value = 'json';
+        if (!baseU.value) baseU.value = 'https://qa.shipping.mlasalvador.com';
+        if (lblUser) lblUser.textContent = 'Usuario API (no requerido)';
+        if (lblPass) lblPass.textContent = 'Access Token (?access_token=...)';
     } else if (slug === 'hlexpress' || slug.includes('hlexpress') || slug.startsWith('hl')) {
         if (!authEp.value || authEp.value === '/api/AccountApi') authEp.value = '/shipments/return-reasons';
         if (!orderEp.value || orderEp.value === '/api/Orders/OrderAndOrderDetail') orderEp.value = '/shipments';
@@ -542,6 +713,7 @@ function onSlugChange() {
     toggleSoapSection();
     toggleC807Section();
     toggleShipEdgeSection();
+    toggleMailAmericasSvSection();
 }
 
 function toggleSoapSection() {
@@ -559,6 +731,72 @@ function toggleShipEdgeSection() {
     const slug = document.getElementById('provSlug').value.toLowerCase().trim();
     const el = document.getElementById('shipedgeSection');
     if (el) el.style.display = (slug === 'shipedge') ? 'block' : 'none';
+}
+
+function toggleMailAmericasSvSection() {
+    const slug = document.getElementById('provSlug').value.toLowerCase().trim();
+    const el = document.getElementById('mailamericasSvSection');
+    if (el) el.style.display = (slug === 'mailamericas_sv') ? 'block' : 'none';
+}
+
+function setMlaSvEnv(env) {
+    const baseU = document.getElementById('provBaseUrl');
+    baseU.value = (env === 'prod')
+        ? 'https://shipping.mlasalvador.com'
+        : 'https://qa.shipping.mlasalvador.com';
+    document.getElementById('provOrderEp').value = '/api/v1/admission';
+    if (!document.getElementById('provAuthEp').value) {
+        document.getElementById('provAuthEp').value = '/api/v1/events';
+    }
+}
+
+function consultarEventosMlaSvModal() {
+    const tracking = document.getElementById('mlaSvProbeTracking').value.trim();
+    const resDiv = document.getElementById('mlaSvEventsResult');
+    const btn = document.getElementById('btnMlaSvEvents');
+    if (!tracking) {
+        resDiv.innerHTML = '<span class="text-warning">Ingresa un número de tracking para consultar.</span>';
+        return;
+    }
+    btn.disabled = true;
+    btn.innerHTML = '<i class="bi bi-arrow-repeat spin-icon me-1"></i>Consultando...';
+    resDiv.innerHTML = '<span class="text-primary">Consultando eventos en MailAmericas El Salvador...</span>';
+
+    fetch(BASE + 'ajax/forwarding_providers.php', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        credentials: 'same-origin',
+        body: JSON.stringify({
+            action: 'consultar_eventos_mla_sv',
+            id: document.getElementById('providerId').value || undefined,
+            base_url: document.getElementById('provBaseUrl').value,
+            password: document.getElementById('provPassword').value,
+            events_endpoint: document.getElementById('mlaSvEventsEndpoint').value,
+            tracking: tracking,
+        })
+    })
+    .then(r => r.json())
+    .then(data => {
+        if (!data.success) {
+            resDiv.innerHTML = `<span class="text-danger"><i class="bi bi-x-circle me-1"></i>${data.message || 'Error al consultar eventos'}</span>`;
+            return;
+        }
+        const events = data.events || [];
+        if (events.length === 0) {
+            resDiv.innerHTML = `<span class="text-muted"><i class="bi bi-info-circle me-1"></i>${data.message || 'Sin eventos registrados para este tracking.'} (HTTP ${data.http_status || 200})</span>`;
+            return;
+        }
+        resDiv.innerHTML = '<div class="border rounded bg-white p-2 mt-1" style="max-height:160px;overflow-y:auto;">' +
+            events.map(ev => `<div class="border-bottom py-1"><strong>${ev.code || 'EVENTO'}</strong> — ${ev.description || ''} <span class="text-muted">(${ev.date || '-'})</span></div>`).join('') +
+            '</div>';
+    })
+    .catch(err => {
+        resDiv.innerHTML = `<span class="text-danger">Error de red: ${err.message}</span>`;
+    })
+    .finally(() => {
+        btn.disabled = false;
+        btn.innerHTML = '<i class="bi bi-clock-history me-1"></i>Consultar Eventos';
+    });
 }
 
 function reconcileShipEdgeOrders() {
@@ -681,6 +919,36 @@ function saveProvider() {
         };
     }
 
+    // Construir mailamericas_sv_config si aplica
+    let mlaSvConfig = null;
+    if (slug === 'mailamericas_sv') {
+        mlaSvConfig = {
+            access_token:         document.getElementById('provPassword').value,
+            service:              document.getElementById('mlaSvService').value || 'SALNDW00',
+            label_format:         document.getElementById('mlaSvLabelFormat').value || 'pdf',
+            returns_allowed:      document.getElementById('mlaSvReturnsAllowed').value || 'N',
+            delivery_duties_paid: document.getElementById('mlaSvDdp').value || 'Y',
+            events_endpoint:      document.getElementById('mlaSvEventsEndpoint').value || '/api/v1/events',
+            shipper_name:         document.getElementById('mlaSvShipperName').value,
+            shipper_phone:        document.getElementById('mlaSvShipperPhone').value,
+            shipper_address1:     document.getElementById('mlaSvShipperAddress1').value,
+            shipper_city:         document.getElementById('mlaSvShipperCity').value || 'SAN SALVADOR',
+            shipper_state:        document.getElementById('mlaSvShipperState').value || 'SS',
+            shipper_postal_code:  document.getElementById('mlaSvShipperPostal').value || '1101',
+            shipper_country:      document.getElementById('mlaSvShipperCountry').value || 'SV',
+            default_height:       document.getElementById('mlaSvHeight').value,
+            default_width:        document.getElementById('mlaSvWidth').value,
+            default_length:       document.getElementById('mlaSvLength').value,
+            default_weight:       document.getElementById('mlaSvWeight').value,
+            default_freight:      document.getElementById('mlaSvFreight').value,
+            default_insurance:    document.getElementById('mlaSvInsurance').value,
+            default_hs_code:      document.getElementById('mlaSvHsCode').value || '999999',
+            default_buyer_id:     document.getElementById('mlaSvBuyerId').value,
+            default_buyer_email:  document.getElementById('mlaSvBuyerEmail').value || 'notificaciones@rutaex.com',
+            default_postal_code:  document.getElementById('mlaSvDefaultPostal').value || '1101',
+        };
+    }
+
     const body = {
         action,
         id: id || undefined,
@@ -698,6 +966,7 @@ function saveProvider() {
         soap_config:     soapConfig,
         c807_config:     c807Config,
         shipedge_config: shipedgeConfig,
+        mailamericas_sv_config: mlaSvConfig,
     };
 
     fetch(BASE + 'ajax/forwarding_providers.php', {
@@ -768,6 +1037,34 @@ document.querySelectorAll('.btn-edit-provider').forEach(btn => {
                 document.getElementById('shipedgeDefaultCountry').value  = seCfg.default_country || cfg.default_country || '';
                 document.getElementById('shipedgeCurrencyCode').value    = seCfg.currency_code || cfg.currency_code || '';
                 document.getElementById('shipedgeEnableSoldPrice').checked = !!(seCfg.enable_sold_price || cfg.enable_sold_price);
+            }
+
+            // MailAmericas El Salvador
+            if (document.getElementById('mlaSvService')) {
+                document.getElementById('mlaSvService').value        = cfg.service || 'SALNDW00';
+                document.getElementById('mlaSvLabelFormat').value    = cfg.label_format || 'pdf';
+                document.getElementById('mlaSvReturnsAllowed').value = cfg.returns_allowed || 'N';
+                document.getElementById('mlaSvDdp').value            = cfg.delivery_duties_paid || 'Y';
+                document.getElementById('mlaSvEventsEndpoint').value = cfg.events_endpoint || this.dataset.authep || '/api/v1/events';
+                document.getElementById('mlaSvShipperName').value    = cfg.shipper_name || '';
+                document.getElementById('mlaSvShipperPhone').value   = cfg.shipper_phone || '';
+                document.getElementById('mlaSvShipperAddress1').value= cfg.shipper_address1 || '';
+                document.getElementById('mlaSvShipperCity').value    = cfg.shipper_city || 'SAN SALVADOR';
+                document.getElementById('mlaSvShipperState').value   = cfg.shipper_state || 'SS';
+                document.getElementById('mlaSvShipperPostal').value  = cfg.shipper_postal_code || '1101';
+                document.getElementById('mlaSvShipperCountry').value = cfg.shipper_country || 'SV';
+                document.getElementById('mlaSvHeight').value         = cfg.default_height ?? 10;
+                document.getElementById('mlaSvWidth').value          = cfg.default_width ?? 10;
+                document.getElementById('mlaSvLength').value         = cfg.default_length ?? 10;
+                document.getElementById('mlaSvWeight').value         = cfg.default_weight ?? 0.5;
+                document.getElementById('mlaSvFreight').value        = cfg.default_freight ?? 0;
+                document.getElementById('mlaSvInsurance').value      = cfg.default_insurance ?? 0;
+                document.getElementById('mlaSvHsCode').value         = cfg.default_hs_code || '999999';
+                document.getElementById('mlaSvBuyerId').value        = cfg.default_buyer_id || '';
+                document.getElementById('mlaSvBuyerEmail').value     = cfg.default_buyer_email || 'notificaciones@rutaex.com';
+                document.getElementById('mlaSvDefaultPostal').value  = cfg.default_postal_code || '1101';
+                document.getElementById('mlaSvProbeTracking').value  = '';
+                document.getElementById('mlaSvEventsResult').innerHTML = '';
             }
         } catch(e) { /* sin config */ }
 
@@ -887,14 +1184,37 @@ document.getElementById('modalProvider').addEventListener('show.bs.modal', funct
         document.getElementById('provExistingWebhookSecret').value = '';
         document.getElementById('modalProviderTitle').innerHTML  = '<i class="bi bi-building me-2"></i>Nuevo Proveedor';
         document.getElementById('testResultModal').style.display = 'none';
-        // Limpiar campos SOAP y ShipEdge
+        // Limpiar campos SOAP, ShipEdge y MailAmericas SV
         ['soapAction','soapNamespace','soapEnvelopeTag','soapItemTag',
          'soapResponseIdTags','soapAuthTag','soapAuthLoginTag','soapAuthPassTag',
          'shipedgeShippingMethod','shipedgeCarrierName','shipedgeStoreChannel',
-         'shipedgeDefaultCountry','shipedgeCurrencyCode'].forEach(id => {
+         'shipedgeDefaultCountry','shipedgeCurrencyCode',
+         'mlaSvShipperName','mlaSvShipperPhone','mlaSvShipperAddress1',
+         'mlaSvBuyerId','mlaSvProbeTracking'].forEach(id => {
             const el = document.getElementById(id);
             if (el) el.value = '';
         });
+        if (document.getElementById('mlaSvService')) {
+            document.getElementById('mlaSvService').value = 'SALNDW00';
+            document.getElementById('mlaSvLabelFormat').value = 'pdf';
+            document.getElementById('mlaSvReturnsAllowed').value = 'N';
+            document.getElementById('mlaSvDdp').value = 'Y';
+            document.getElementById('mlaSvEventsEndpoint').value = '/api/v1/events';
+            document.getElementById('mlaSvShipperCity').value = 'SAN SALVADOR';
+            document.getElementById('mlaSvShipperState').value = 'SS';
+            document.getElementById('mlaSvShipperPostal').value = '1101';
+            document.getElementById('mlaSvShipperCountry').value = 'SV';
+            document.getElementById('mlaSvHeight').value = '10';
+            document.getElementById('mlaSvWidth').value = '10';
+            document.getElementById('mlaSvLength').value = '10';
+            document.getElementById('mlaSvWeight').value = '0.5';
+            document.getElementById('mlaSvFreight').value = '0';
+            document.getElementById('mlaSvInsurance').value = '0';
+            document.getElementById('mlaSvHsCode').value = '999999';
+            document.getElementById('mlaSvBuyerEmail').value = 'notificaciones@rutaex.com';
+            document.getElementById('mlaSvDefaultPostal').value = '1101';
+            document.getElementById('mlaSvEventsResult').innerHTML = '';
+        }
         document.getElementById('soapAuthInBody').checked = false;
         if (document.getElementById('shipedgeEnableSoldPrice')) {
             document.getElementById('shipedgeEnableSoldPrice').checked = false;

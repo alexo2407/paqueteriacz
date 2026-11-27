@@ -1,0 +1,3 @@
+# Ignorar etiquetas PDF/PNG/ZPL generadas por proveedores externos
+*
+!.gitignore

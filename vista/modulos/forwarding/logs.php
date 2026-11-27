@@ -238,6 +238,12 @@ $initialStatus  = isset($_GET['status']) ? htmlspecialchars($_GET['status']) : '
             </div>
             <div class="modal-footer" id="detailFooter" style="border-top:1px solid #e5e7eb;">
                 <button type="button" class="btn btn-secondary btn-sm" data-bs-dismiss="modal">Cerrar</button>
+                <a href="#" id="btnModalDownloadLabel" class="btn btn-outline-danger btn-sm" target="_blank" style="display:none;">
+                    <i class="bi bi-file-earmark-pdf me-1"></i>Etiqueta PDF
+                </a>
+                <button type="button" class="btn btn-outline-info btn-sm" id="btnModalEvents" onclick="consultarEventosFromModal()" style="display:none;">
+                    <i class="bi bi-clock-history me-1"></i>Ver Eventos
+                </button>
                 <a href="#" id="btnModalGoPedido" class="btn btn-outline-primary btn-sm" target="_blank">
                     <i class="bi bi-box-arrow-up-right me-1"></i>Ir al pedido
                 </a>
@@ -384,6 +390,8 @@ function renderLogs(logs, total) {
                        : (l.codigo_postal ? `<span class="badge bg-light text-secondary border ms-1">CP: ${escHtml(l.codigo_postal)}</span>` : '');
         const canAct = (l.status === 'paused' || l.status === 'failed' || l.status === 'pending' || l.status === 'cancelled');
         const canDispatch = (l.status === 'paused' || l.status === 'failed' || l.status === 'pending');
+        const mlaMeta = extractMlaSvMeta(l);
+        const isMlaSvSuccess = (l.provider_slug === 'mailamericas_sv' && l.status === 'success');
 
         return `
         <tr>
@@ -410,6 +418,14 @@ function renderLogs(logs, total) {
                     <button class="btn btn-sm btn-outline-primary btn-retry" onclick="showDetail(${i})" title="Ver detalle">
                         <i class="bi bi-eye"></i>
                     </button>
+                    ${(isMlaSvSuccess && (mlaMeta.label_file || mlaMeta.label_url)) ? `
+                    <a class="btn btn-sm btn-outline-danger btn-retry" href="${BASE}ajax/forwarding_logs.php?action=descargar_etiqueta&log_id=${l.id}" target="_blank" title="Descargar etiqueta PDF">
+                        <i class="bi bi-file-earmark-pdf"></i>
+                    </a>` : ''}
+                    ${(isMlaSvSuccess && l.external_order_id) ? `
+                    <button class="btn btn-sm btn-outline-info btn-retry" onclick="consultarEventosLog(${l.id}, '${escHtml(l.external_order_id)}')" title="Consultar eventos de tracking">
+                        <i class="bi bi-clock-history"></i>
+                    </button>` : ''}
                     ${canDispatch ? `
                     <button class="btn btn-sm btn-outline-success btn-retry" id="btn-retry-${l.id}"
                             onclick="retryLog(${l.id}, this)" title="Despachar ahora a ${escHtml(l.provider_nombre || 'este courier')}">
@@ -939,6 +955,27 @@ function showDetail(idx) {
     const btnGo = document.getElementById('btnModalGoPedido');
     btnGo.href = BASE + 'pedidos/editar/' + l.id_pedido;
 
+    // Botones MailAmericas El Salvador (Etiqueta PDF + Consultar Eventos)
+    const mlaMeta = extractMlaSvMeta(l);
+    const btnLabel = document.getElementById('btnModalDownloadLabel');
+    if (btnLabel) {
+        if (l.status === 'success' && (mlaMeta.label_file || mlaMeta.label_url)) {
+            btnLabel.href = BASE + 'ajax/forwarding_logs.php?action=descargar_etiqueta&log_id=' + l.id;
+            btnLabel.style.display = 'inline-flex';
+        } else {
+            btnLabel.style.display = 'none';
+        }
+    }
+    const btnEvents = document.getElementById('btnModalEvents');
+    if (btnEvents) {
+        if (l.provider_slug === 'mailamericas_sv' && l.status === 'success' && l.external_order_id) {
+            btnEvents.dataset.tracking = l.external_order_id;
+            btnEvents.style.display = 'inline-flex';
+        } else {
+            btnEvents.style.display = 'none';
+        }
+    }
+
     const canDispatch = (l.status === 'paused' || l.status === 'failed' || l.status === 'pending');
     const btnRetry = document.getElementById('btnModalRetry');
     btnRetry.style.display = canDispatch ? 'inline-flex' : 'none';
@@ -946,6 +983,73 @@ function showDetail(idx) {
     if (btnRedirect) btnRedirect.style.display = canDispatch ? 'inline-flex' : 'none';
 
     new bootstrap.Modal(document.getElementById('modalDetail')).show();
+}
+
+function extractMlaSvMeta(logRow) {
+    if (!logRow || !logRow.response_payload) return {};
+    try {
+        const parsed = JSON.parse(logRow.response_payload);
+        return (parsed && parsed._paquetemaster_meta) ? parsed._paquetemaster_meta : {};
+    } catch (e) {
+        return {};
+    }
+}
+
+function consultarEventosFromModal() {
+    if (!currentModalLogId) return;
+    const trk = document.getElementById('btnModalEvents')?.dataset.tracking || '';
+    consultarEventosLog(currentModalLogId, trk);
+}
+
+function consultarEventosLog(logId, trackingLabel) {
+    Swal.fire({
+        title: 'Consultando eventos...',
+        text: `Tracking: ${trackingLabel || logId}`,
+        allowOutsideClick: false,
+        didOpen: () => Swal.showLoading()
+    });
+
+    fetch(BASE + 'ajax/forwarding_logs.php', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'consultar_eventos', id: logId })
+    })
+    .then(r => r.json())
+    .then(data => {
+        if (!data.success) {
+            Swal.fire({ icon: 'error', title: 'Error al consultar eventos', text: data.message || 'No se pudieron obtener los eventos.' });
+            return;
+        }
+        const events = data.events || [];
+        if (events.length === 0) {
+            Swal.fire({
+                icon: 'info',
+                title: `Tracking ${escHtml(data.tracking || trackingLabel)}`,
+                text: data.message || 'No hay eventos registrados todavía para este número de tracking.'
+            });
+            return;
+        }
+        const html = '<div class="text-start" style="max-height:320px;overflow-y:auto;">' +
+            events.map(ev => `
+                <div class="border-bottom py-2">
+                    <div class="d-flex justify-content-between">
+                        <strong>${escHtml(ev.code || 'EVENTO')}</strong>
+                        <small class="text-muted">${escHtml(ev.date || '-')}</small>
+                    </div>
+                    <div class="small">${escHtml(ev.description || '')}</div>
+                    ${ev.location ? `<div class="small text-muted"><i class="bi bi-geo-alt me-1"></i>${escHtml(ev.location)}</div>` : ''}
+                </div>
+            `).join('') +
+            '</div>';
+        Swal.fire({
+            icon: 'success',
+            title: `Eventos — ${escHtml(data.tracking || trackingLabel)}`,
+            html: html,
+            width: 600
+        });
+    })
+    .catch(err => Swal.fire({ icon: 'error', title: 'Error de red', text: err.message }));
 }
 
 function retryFromModal() {

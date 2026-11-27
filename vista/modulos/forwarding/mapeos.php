@@ -9,6 +9,7 @@ $slugActual  = strtolower(trim($provActual['slug'] ?? ''));
 $nombreActual = strtolower(trim($provActual['nombre'] ?? ''));
 $esHLExpress = ($slugActual === 'hlexpress' || str_contains($slugActual, 'hlexpress') || str_starts_with($slugActual, 'hl') || str_contains($nombreActual, 'hl express') || str_contains($nombreActual, 'hlexpress'));
 $esShipEdge  = ($slugActual === 'shipedge' || str_contains($slugActual, 'shipedge'));
+$esMailAmericasSV = ($slugActual === 'mailamericas_sv' || str_contains($slugActual, 'mailamericas'));
 $esC807      = ($slugActual === 'c807' || str_contains($slugActual, 'c807'));
 $esLogisPro  = ($slugActual === 'logispro' || str_contains($slugActual, 'logispro'));
 $esCAEX      = ($slugActual === 'caex' || str_contains($slugActual, 'caex'));
@@ -22,6 +23,11 @@ if ($provActual) {
         $estadosCheck = ForwardingModel::obtenerMapeosEstados('shipedge');
         if (empty($estadosCheck)) {
             ForwardingModel::sembrarEstadosShipEdge();
+        }
+    } elseif ($esMailAmericasSV) {
+        $estadosCheck = ForwardingModel::obtenerMapeosEstados($provActual['slug'] ?: 'mailamericas_sv');
+        if (empty($estadosCheck)) {
+            ForwardingModel::sembrarEstadosMailAmericasSV($provActual['slug'] ?: 'mailamericas_sv');
         }
     } elseif ($esHLExpress) {
         $estadosCheck = ForwardingModel::obtenerMapeosEstados($provActual['slug'] ?: 'hlexpress');
@@ -143,6 +149,10 @@ $estadosInternos = ForwardingModel::obtenerEstadosInternos();
                             <?php if ($provActual && $esShipEdge): ?>
                                 <button class="btn btn-sm btn-outline-success" style="border-radius:8px;" onclick="cargarPlantillaShipEdge()">
                                     <i class="bi bi-arrow-counterclockwise me-1"></i> Plantilla ShipEdge v41
+                                </button>
+                            <?php elseif ($provActual && $esMailAmericasSV): ?>
+                                <button class="btn btn-sm btn-outline-primary" style="border-radius:8px;" onclick="cargarPlantillaMailAmericasSV()">
+                                    <i class="bi bi-arrow-counterclockwise me-1"></i> Plantilla MailAmericas SV
                                 </button>
                             <?php elseif ($provActual && $esHLExpress): ?>
                                 <button class="btn btn-sm btn-outline-success" style="border-radius:8px;" onclick="cargarPlantillaHLExpress()">
@@ -846,6 +856,33 @@ function cargarPlantillaShipEdge() {
         if (!res.isConfirmed) return;
         const body = new FormData();
         body.append('accion', 'cargar_plantilla_shipedge');
+        body.append('id_provider', ID_PROVIDER);
+        body.append('sobrescribir', '1');
+        fetch(BASE + 'ajax/forwarding_mapeos.php', { method: 'POST', body, credentials: 'same-origin' })
+            .then(r => r.json())
+            .then(data => {
+                if (data.success) {
+                    Swal.fire({ icon: 'success', title: 'Plantilla aplicada', text: data.message, timer: 1400, showConfirmButton: false })
+                        .then(() => location.reload());
+                } else {
+                    Swal.fire({ icon: 'error', title: 'Error', text: data.message });
+                }
+            });
+    });
+}
+
+function cargarPlantillaMailAmericasSV() {
+    Swal.fire({
+        title: '¿Aplicar plantilla de MailAmericas El Salvador?',
+        text: 'Se cargarán los campos del contrato POST /api/v1/admission (order_id, service SALNDW00, shipper, buyer, package, items) y la homologación inicial de estados.',
+        icon: 'question',
+        showCancelButton: true,
+        confirmButtonText: 'Sí, aplicar plantilla',
+        cancelButtonText: 'Cancelar'
+    }).then(res => {
+        if (!res.isConfirmed) return;
+        const body = new FormData();
+        body.append('accion', 'cargar_plantilla_mailamericas_sv');
         body.append('id_provider', ID_PROVIDER);
         body.append('sobrescribir', '1');
         fetch(BASE + 'ajax/forwarding_mapeos.php', { method: 'POST', body, credentials: 'same-origin' })

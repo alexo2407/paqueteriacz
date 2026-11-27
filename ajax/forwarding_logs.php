@@ -28,8 +28,62 @@ if (!in_array(ROL_NOMBRE_ADMIN, $rolesNombres, true)) {
     exit;
 }
 
-// ── GET: listar logs ───────────────────────────────────────────────────────
+// ── GET: descargar etiqueta o listar logs ─────────────────────────────────
 if ($_SERVER['REQUEST_METHOD'] === 'GET') {
+    if (($_GET['action'] ?? '') === 'descargar_etiqueta') {
+        $logId = (int)($_GET['log_id'] ?? 0);
+        if ($logId <= 0) {
+            http_response_code(400);
+            echo json_encode(['success' => false, 'message' => 'log_id requerido']);
+            exit;
+        }
+        try {
+            $db = (new Conexion())->conectar();
+            $st = $db->prepare("SELECT response_payload, external_order_id FROM forwarding_log WHERE id = :id LIMIT 1");
+            $st->execute([':id' => $logId]);
+            $row = $st->fetch(PDO::FETCH_ASSOC);
+            if (!$row) {
+                http_response_code(404);
+                echo json_encode(['success' => false, 'message' => 'Log no encontrado']);
+                exit;
+            }
+            $resp = json_decode($row['response_payload'] ?? '{}', true) ?: [];
+            $meta = is_array($resp['_paquetemaster_meta'] ?? null) ? $resp['_paquetemaster_meta'] : [];
+            $labelFile = (string)($meta['label_file'] ?? '');
+            $labelUrl  = (string)($meta['label_url'] ?? '');
+
+            if ($labelFile !== '') {
+                require_once __DIR__ . '/../services/providers/MailAmericasSVProvider.php';
+                $absPath = MailAmericasSVProvider::resolveLabelAbsolutePath($labelFile);
+                if ($absPath !== null) {
+                    $ext = strtolower(pathinfo($absPath, PATHINFO_EXTENSION));
+                    $mime = match ($ext) {
+                        'png'  => 'image/png',
+                        'zpl'  => 'text/plain; charset=utf-8',
+                        default => 'application/pdf',
+                    };
+                    $downloadName = basename($absPath);
+                    header('Content-Type: ' . $mime);
+                    header('Content-Disposition: inline; filename="' . $downloadName . '"');
+                    header('Content-Length: ' . filesize($absPath));
+                    readfile($absPath);
+                    exit;
+                }
+            }
+            if ($labelUrl !== '' && preg_match('#^https?://#i', $labelUrl)) {
+                header('Location: ' . $labelUrl);
+                exit;
+            }
+            http_response_code(404);
+            echo json_encode(['success' => false, 'message' => 'Este envío no tiene una etiqueta guardada disponible para descarga.']);
+            exit;
+        } catch (Exception $e) {
+            http_response_code(500);
+            echo json_encode(['success' => false, 'message' => $e->getMessage()]);
+            exit;
+        }
+    }
+
     $filtros = [];
     if (!empty($_GET['numero_orden'])) $filtros['numero_orden'] = trim($_GET['numero_orden']);
     if (!empty($_GET['id_provider']))  $filtros['id_provider']  = $_GET['id_provider'];
@@ -345,6 +399,55 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $db->rollBack();
             }
             echo json_encode(['success' => false, 'message' => 'Error al eliminar logs: ' . $e->getMessage()]);
+            exit;
+        }
+    }
+
+    // ── Consultar eventos de rastreo (MailAmericas El Salvador) ──────────
+    if ($action === 'consultar_eventos') {
+        $logId = (int)($body['id'] ?? 0);
+        if ($logId <= 0) {
+            echo json_encode(['success' => false, 'message' => 'ID de log inválido']);
+            exit;
+        }
+        try {
+            $db = (new Conexion())->conectar();
+            $st = $db->prepare("
+                SELECT fl.id, fl.id_pedido, fl.id_provider, fl.external_order_id, fl.response_payload,
+                       fp.slug, fp.base_url, fp.auth_endpoint, fp.credentials, fp.default_config
+                FROM forwarding_log fl
+                INNER JOIN forwarding_providers fp ON fp.id = fl.id_provider
+                WHERE fl.id = :id
+                LIMIT 1
+            ");
+            $st->execute([':id' => $logId]);
+            $row = $st->fetch(PDO::FETCH_ASSOC);
+            if (!$row) {
+                echo json_encode(['success' => false, 'message' => 'Log de forwarding no encontrado']);
+                exit;
+            }
+            if (($row['slug'] ?? '') !== 'mailamericas_sv') {
+                echo json_encode(['success' => false, 'message' => 'La consulta directa de eventos solo aplica a MailAmericas El Salvador en esta acción.']);
+                exit;
+            }
+            $resp = json_decode($row['response_payload'] ?? '{}', true) ?: [];
+            $tracking = trim((string)($body['tracking'] ?? $resp['_paquetemaster_meta']['tracking_number'] ?? $row['external_order_id'] ?? ''));
+            if ($tracking === '') {
+                echo json_encode(['success' => false, 'message' => 'Este envío no tiene número de tracking registrado todavía.']);
+                exit;
+            }
+            require_once __DIR__ . '/../services/providers/MailAmericasSVProvider.php';
+            $creds = json_decode($row['credentials'] ?? '{}', true) ?: [];
+            $cfg   = json_decode($row['default_config'] ?? '{}', true) ?: [];
+            if (empty($cfg['events_endpoint']) && !empty($row['auth_endpoint'])) {
+                $cfg['events_endpoint'] = $row['auth_endpoint'];
+            }
+            $provider = new MailAmericasSVProvider($row['base_url'], $creds, $cfg);
+            $eventsRes = $provider->getEvents($tracking);
+            echo json_encode($eventsRes, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+            exit;
+        } catch (Exception $e) {
+            echo json_encode(['success' => false, 'message' => $e->getMessage()]);
             exit;
         }
     }

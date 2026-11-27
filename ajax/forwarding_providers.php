@@ -44,6 +44,9 @@ if ($method === 'GET') {
         if (isset($creds['api_key']) && $creds['api_key'] !== '') {
             $creds['api_key'] = str_repeat('*', min(strlen((string)$creds['api_key']), 8));
         }
+        if (isset($creds['access_token']) && $creds['access_token'] !== '') {
+            $creds['access_token'] = str_repeat('*', min(strlen((string)$creds['access_token']), 8));
+        }
         if (isset($creds['account_id']) && $creds['account_id'] !== '') {
             $accStr = (string)$creds['account_id'];
             $creds['account_id_masked'] = strlen($accStr) > 2
@@ -78,6 +81,7 @@ if ($method === 'POST') {
         case 'crear':
             $slugNorm = strtolower(preg_replace('/[^a-z0-9_-]/', '', $input['slug'] ?? ''));
             $shipedgeCfg = is_array($input['shipedge_config'] ?? null) ? $input['shipedge_config'] : [];
+            $mlaSvCfg    = is_array($input['mailamericas_sv_config'] ?? null) ? $input['mailamericas_sv_config'] : [];
 
             if ($slugNorm === 'shipedge') {
                 require_once __DIR__ . '/../services/providers/ShipEdgeProvider.php';
@@ -95,6 +99,19 @@ if ($method === 'POST') {
                 }
                 $input['userName']    = $accId;
                 $input['password']    = $apiKey;
+                $input['auth_method'] = 'api_key';
+            } elseif ($slugNorm === 'mailamericas_sv') {
+                require_once __DIR__ . '/../services/providers/MailAmericasSVProvider.php';
+                $rawBaseUrl = trim((string)($input['base_url'] ?? ''));
+                $tokenFromUrl = MailAmericasSVProvider::extractAccessTokenFromUrl($rawBaseUrl);
+                $accessToken = trim((string)($mlaSvCfg['access_token'] ?? $input['access_token'] ?? $input['password'] ?? $tokenFromUrl));
+                $input['base_url'] = MailAmericasSVProvider::normalizeBaseUrl($rawBaseUrl);
+                if (empty($input['nombre']) || $accessToken === '') {
+                    echo json_encode(['success' => false, 'message' => 'Para MailAmericas El Salvador se requiere Nombre y access_token.']);
+                    exit;
+                }
+                $input['userName']    = '';
+                $input['password']    = $accessToken;
                 $input['auth_method'] = 'api_key';
             } else {
                 $required = ['nombre', 'slug', 'base_url', 'auth_method', 'password'];
@@ -129,14 +146,26 @@ if ($method === 'POST') {
                 $credsToSave['default_country']   = trim((string)($shipedgeCfg['default_country'] ?? ''));
                 $credsToSave['currency_code']     = strtoupper(trim((string)($shipedgeCfg['currency_code'] ?? '')));
                 $credsToSave['enable_sold_price'] = !empty($shipedgeCfg['enable_sold_price']);
+            } elseif ($slugNorm === 'mailamericas_sv') {
+                $credsToSave['access_token'] = $input['password'];
+            }
+
+            $defaultAuthEp = '/api/AccountApi';
+            $defaultOrderEp = '/api/Orders/OrderAndOrderDetail';
+            if ($slugNorm === 'shipedge') {
+                $defaultAuthEp = '/ping';
+                $defaultOrderEp = '/orders';
+            } elseif ($slugNorm === 'mailamericas_sv') {
+                $defaultAuthEp = '/api/v1/events';
+                $defaultOrderEp = '/api/v1/admission';
             }
 
             $id = ForwardingModel::crearProveedor([
                 'nombre'         => $input['nombre'],
                 'slug'           => $slugNorm,
                 'base_url'       => $input['base_url'],
-                'auth_endpoint'  => $input['auth_endpoint'] ?? ($slugNorm === 'shipedge' ? '/ping' : '/api/AccountApi'),
-                'order_endpoint' => $input['order_endpoint'] ?? ($slugNorm === 'shipedge' ? '/orders' : '/api/Orders/OrderAndOrderDetail'),
+                'auth_endpoint'  => !empty($input['auth_endpoint']) ? $input['auth_endpoint'] : $defaultAuthEp,
+                'order_endpoint' => !empty($input['order_endpoint']) ? $input['order_endpoint'] : $defaultOrderEp,
                 'payload_format' => in_array($input['payload_format'] ?? '', ['json','xml','soap']) ? $input['payload_format'] : 'json',
                 'auth_method'    => $authMethod,
                 'credentials'    => json_encode($credsToSave, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES),
@@ -168,6 +197,13 @@ if ($method === 'POST') {
                     echo json_encode(['success' => false, 'message' => $e->getMessage()]);
                     exit;
                 }
+            } elseif ($slugEffective === 'mailamericas_sv' && !empty($input['base_url'])) {
+                require_once __DIR__ . '/../services/providers/MailAmericasSVProvider.php';
+                $tokFromUrl = MailAmericasSVProvider::extractAccessTokenFromUrl($input['base_url']);
+                if ($tokFromUrl !== '' && empty($input['password'])) {
+                    $input['password'] = $tokFromUrl;
+                }
+                $input['base_url'] = MailAmericasSVProvider::normalizeBaseUrl($input['base_url']);
             }
 
             $data = [];
@@ -194,6 +230,8 @@ if ($method === 'POST') {
                 $creds['password'] = $input['password'];
                 if ($slugEffective === 'shipedge') {
                     $creds['api_key'] = $input['password'];
+                } elseif ($slugEffective === 'mailamericas_sv') {
+                    $creds['access_token'] = trim((string)$input['password']);
                 }
                 $updateCreds = true;
             }
@@ -258,7 +296,7 @@ if ($method === 'POST') {
                 $existingProv = ForwardingModel::obtenerProveedorPorId((int)$input['id']);
                 if ($existingProv) {
                     $creds = json_decode($existingProv['credentials'] ?? '{}', true) ?: [];
-                    if (empty($testPass)) $testPass = $creds['api_key'] ?? $creds['password'] ?? '';
+                    if (empty($testPass)) $testPass = $creds['access_token'] ?? $creds['api_key'] ?? $creds['password'] ?? '';
                     if (empty($testUser)) $testUser = $creds['account_id'] ?? $creds['userName'] ?? '';
                     if (empty($authMethod)) $authMethod = $existingProv['auth_method'] ?? '';
                     if (empty($slug)) $slug = $existingProv['slug'] ?? '';
@@ -266,7 +304,7 @@ if ($method === 'POST') {
             }
 
             if (empty($authMethod)) {
-                $authMethod = (in_array($slug, ['hlexpress', 'shipedge'], true)) ? 'api_key' : 'bearer_jwt';
+                $authMethod = (in_array($slug, ['hlexpress', 'shipedge', 'mailamericas_sv'], true)) ? 'api_key' : 'bearer_jwt';
             }
 
             if ($slug === 'shipedge') {
@@ -279,6 +317,17 @@ if ($method === 'POST') {
                 }
                 if (empty($testUser) || empty($testPass)) {
                     echo json_encode(['success' => false, 'message' => 'AccountID y Key son obligatorios para probar la conexión con ShipEdge (POST /ping).']);
+                    exit;
+                }
+            } elseif ($slug === 'mailamericas_sv') {
+                require_once __DIR__ . '/../services/providers/MailAmericasSVProvider.php';
+                $rawUrl = trim((string)($input['base_url'] ?? ''));
+                if (empty($testPass)) {
+                    $testPass = MailAmericasSVProvider::extractAccessTokenFromUrl($rawUrl);
+                }
+                $input['base_url'] = MailAmericasSVProvider::normalizeBaseUrl($rawUrl);
+                if (empty($testPass)) {
+                    echo json_encode(['success' => false, 'message' => 'access_token es obligatorio para probar la conexión con MailAmericas El Salvador.']);
                     exit;
                 }
             } else {
@@ -315,10 +364,11 @@ if ($method === 'POST') {
                 'payload_format' => $payloadFormat,
                 'default_config' => $defaultConfig,
                 'credentials'    => [
-                    'userName'   => $testUser,
-                    'password'   => $testPass,
-                    'account_id' => $testUser,
-                    'api_key'    => $testPass,
+                    'userName'     => $testUser,
+                    'password'     => $testPass,
+                    'account_id'   => $testUser,
+                    'api_key'      => $testPass,
+                    'access_token' => $testPass,
                 ],
             ]);
             echo json_encode($result);
@@ -339,6 +389,35 @@ if ($method === 'POST') {
                     ),
                     'summary' => $summary,
                 ]);
+            } catch (Exception $e) {
+                echo json_encode(['success' => false, 'message' => $e->getMessage()]);
+            }
+            break;
+
+        case 'consultar_eventos_mla_sv':
+            try {
+                require_once __DIR__ . '/../services/providers/MailAmericasSVProvider.php';
+                $tracking = trim((string)($input['tracking'] ?? ''));
+                if ($tracking === '') {
+                    echo json_encode(['success' => false, 'message' => 'Ingresa un número de tracking para consultar eventos.']);
+                    exit;
+                }
+                $provRow = !empty($input['id']) ? ForwardingModel::obtenerProveedorPorId((int)$input['id']) : ForwardingModel::obtenerProveedorPorSlug('mailamericas_sv');
+                $creds = $provRow ? (json_decode($provRow['credentials'] ?? '{}', true) ?: []) : [];
+                $cfg   = $provRow ? (json_decode($provRow['default_config'] ?? '{}', true) ?: []) : [];
+                if (!empty($input['password'])) {
+                    $creds['access_token'] = trim((string)$input['password']);
+                    $creds['password']     = $creds['access_token'];
+                }
+                if (!empty($input['events_endpoint'])) {
+                    $cfg['events_endpoint'] = trim((string)$input['events_endpoint']);
+                } elseif (!empty($provRow['auth_endpoint'])) {
+                    $cfg['events_endpoint'] = $cfg['events_endpoint'] ?? $provRow['auth_endpoint'];
+                }
+                $baseUrl = !empty($input['base_url']) ? $input['base_url'] : ($provRow['base_url'] ?? MailAmericasSVProvider::DEFAULT_QA_BASE_URL);
+                $mla = new MailAmericasSVProvider($baseUrl, $creds, $cfg);
+                $res = $mla->getEvents($tracking);
+                echo json_encode($res, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
             } catch (Exception $e) {
                 echo json_encode(['success' => false, 'message' => $e->getMessage()]);
             }
@@ -453,6 +532,42 @@ function buildDefaultConfig(array $input, ?string $existingJson = null): ?string
                     $config[$k] = !empty($v);
                 } elseif ($v !== '' && $v !== null) {
                     $config[$k] = $k === 'currency_code' ? strtoupper(trim((string)$v)) : trim((string)$v);
+                } else {
+                    unset($config[$k]);
+                }
+            }
+        }
+    }
+
+    // Mergear mailamericas_sv_config si viene en el request
+    if (!empty($input['mailamericas_sv_config']) && is_array($input['mailamericas_sv_config'])) {
+        $mlaStringFields = [
+            'service', 'label_format', 'returns_allowed', 'delivery_duties_paid', 'events_endpoint',
+            'shipper_name', 'shipper_phone', 'shipper_address1', 'shipper_city', 'shipper_state',
+            'shipper_postal_code', 'shipper_country',
+            'default_buyer_id', 'default_buyer_email', 'default_city', 'default_state',
+            'default_postal_code', 'default_country',
+            'measurement_unit', 'weight_unit', 'default_hs_code',
+        ];
+        $mlaFloatFields = [
+            'default_height', 'default_width', 'default_length',
+            'default_weight', 'default_declared_value', 'default_freight', 'default_insurance',
+        ];
+        foreach ($mlaStringFields as $k) {
+            if (array_key_exists($k, $input['mailamericas_sv_config'])) {
+                $v = trim((string)($input['mailamericas_sv_config'][$k] ?? ''));
+                if ($v !== '') {
+                    $config[$k] = $v;
+                } else {
+                    unset($config[$k]);
+                }
+            }
+        }
+        foreach ($mlaFloatFields as $k) {
+            if (array_key_exists($k, $input['mailamericas_sv_config'])) {
+                $v = $input['mailamericas_sv_config'][$k];
+                if ($v !== '' && $v !== null && is_numeric($v)) {
+                    $config[$k] = (float)$v;
                 } else {
                     unset($config[$k]);
                 }

@@ -23,12 +23,13 @@ class ForwardingService
      * Para agregar un nuevo proveedor, solo añadir aquí y crear la clase.
      */
     private static $providerMap = [
-        'logispro'  => 'LogisProProvider',
-        'hlexpress' => 'HLExpressProvider',
-        'caex'      => 'CAEXProvider',
-        'c807'      => 'C807Provider',
-        'shipedge'  => 'ShipEdgeProvider',
-        'dynamic'   => 'DynamicProvider',  // Motor dinámico configurable por UI
+        'logispro'        => 'LogisProProvider',
+        'hlexpress'       => 'HLExpressProvider',
+        'caex'            => 'CAEXProvider',
+        'c807'            => 'C807Provider',
+        'shipedge'        => 'ShipEdgeProvider',
+        'mailamericas_sv' => 'MailAmericasSVProvider',
+        'dynamic'         => 'DynamicProvider',  // Motor dinámico configurable por UI
     ];
 
     /**
@@ -565,6 +566,37 @@ class ForwardingService
                 } catch (Exception $exUpd) {
                     error_log("ForwardingService::ejecutarForwarding error al actualizar pedido ShipEdge: " . $exUpd->getMessage());
                 }
+            } elseif ($slug === 'mailamericas_sv') {
+                $mlaTracking = (string)($resultado['tracking_number'] ?? $resultado['numero_guia'] ?? '');
+                $mlaCourier  = (string)($regla['provider_nombre'] ?? 'MailAmericas El Salvador');
+                try {
+                    $dbPed = (new Conexion())->conectar();
+                    if ($mlaTracking !== '') {
+                        $stUpd = $dbPed->prepare("
+                            UPDATE pedidos 
+                            SET numero_traking = :traking,
+                                courier_service = COALESCE(NULLIF(courier_service, ''), :courier)
+                            WHERE id = :id AND (numero_traking IS NULL OR numero_traking = '')
+                        ");
+                        $stUpd->execute([
+                            ':traking' => $mlaTracking,
+                            ':courier' => $mlaCourier,
+                            ':id'      => (int)$pedido['id'],
+                        ]);
+                    } elseif ($mlaCourier !== '') {
+                        $stUpd = $dbPed->prepare("
+                            UPDATE pedidos 
+                            SET courier_service = COALESCE(NULLIF(courier_service, ''), :courier)
+                            WHERE id = :id
+                        ");
+                        $stUpd->execute([
+                            ':courier' => $mlaCourier,
+                            ':id'      => (int)$pedido['id'],
+                        ]);
+                    }
+                } catch (Exception $exUpd) {
+                    error_log("ForwardingService::ejecutarForwarding error al actualizar pedido MailAmericas SV: " . $exUpd->getMessage());
+                }
             } else {
                 $extId = (string)($resultado['external_order_id'] ?? $resultado['numero_guia'] ?? '');
                 if ($extId !== '') {
@@ -606,6 +638,8 @@ class ForwardingService
                 'external_order_id'  => $resultado['external_order_id'] ?? null,
                 'numero_guia'        => $resultado['numero_guia'] ?? null,
                 'tracking_number'    => $resultado['tracking_number'] ?? null,
+                'label_file'         => $resultado['label_file'] ?? null,
+                'label_url'          => $resultado['label_url'] ?? null,
                 'order_created'      => $resultado['order_created'] ?? true,
                 'guide_generated'    => $resultado['guide_generated'] ?? false,
                 'tracking_generated' => $resultado['tracking_generated'] ?? false,
@@ -785,6 +819,10 @@ class ForwardingService
             // Limpiar cache para forzar re-autenticación
             if (method_exists($className, 'clearAuthCache')) {
                 $className::clearAuthCache();
+            }
+
+            if ($slug === 'mailamericas_sv' && method_exists($provider, 'testConnection')) {
+                return $provider->testConnection();
             }
 
             $authData = $provider->authenticate();

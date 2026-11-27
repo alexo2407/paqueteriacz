@@ -108,8 +108,14 @@ usort($clientes, function($a, $b) { return strcasecmp($a['nombre'], $b['nombre']
                             <td>
                                 <?php if (!empty($cfgOverride)): ?>
                                     <div class="d-flex flex-wrap gap-1">
+                                        <?php if (!empty($cfgOverride['service'])): ?>
+                                            <span class="badge bg-primary">Service: <?= htmlspecialchars($cfgOverride['service']) ?></span>
+                                        <?php endif; ?>
                                         <?php if (!empty($cfgOverride['shipping_method'])): ?>
                                             <span class="badge bg-secondary">Method: <?= htmlspecialchars($cfgOverride['shipping_method']) ?></span>
+                                        <?php endif; ?>
+                                        <?php if (!empty($cfgOverride['shipper_name'])): ?>
+                                            <span class="badge bg-light text-dark border">Shipper: <?= htmlspecialchars($cfgOverride['shipper_name']) ?></span>
                                         <?php endif; ?>
                                         <?php if (!empty($cfgOverride['default_country'])): ?>
                                             <span class="badge bg-light text-dark border">País: <?= htmlspecialchars($cfgOverride['default_country']) ?></span>
@@ -207,15 +213,15 @@ usort($clientes, function($a, $b) { return strcasecmp($a['nombre'], $b['nombre']
                     <h6 class="fw-bold mb-2" style="font-size:0.88rem;"><i class="bi bi-sliders me-1"></i>Sobrescribir Configuración por Regla (Opcional)</h6>
                     <div class="row g-2">
                         <div class="col-md-6">
-                            <label class="form-label small mb-1">shipping_method</label>
+                            <label class="form-label small mb-1">shipping_method / service (ej: SALNDW00)</label>
                             <input type="text" class="form-control form-control-sm" id="ruleShippingMethod" placeholder="Herencia del proveedor">
                         </div>
                         <div class="col-md-6">
                             <label class="form-label small mb-1">País destino (ISO-2)</label>
-                            <input type="text" class="form-control form-control-sm" id="ruleDefaultCountry" placeholder="Ej: CR, GT">
+                            <input type="text" class="form-control form-control-sm" id="ruleDefaultCountry" placeholder="Ej: SV, CR, GT">
                         </div>
                         <div class="col-md-6">
-                            <label class="form-label small mb-1">Tienda / Canal (store_channel)</label>
+                            <label class="form-label small mb-1">Tienda / Canal / Remitente (shipper_name)</label>
                             <input type="text" class="form-control form-control-sm" id="ruleStoreChannel" placeholder="Opcional">
                         </div>
                         <div class="col-md-6">
@@ -278,15 +284,15 @@ usort($clientes, function($a, $b) { return strcasecmp($a['nombre'], $b['nombre']
                     <h6 class="fw-bold mb-2" style="font-size:0.88rem;"><i class="bi bi-sliders me-1"></i>Sobrescribir Configuración por Regla (Opcional)</h6>
                     <div class="row g-2">
                         <div class="col-md-6">
-                            <label class="form-label small mb-1">shipping_method</label>
+                            <label class="form-label small mb-1">shipping_method / service (ej: SALNDW00)</label>
                             <input type="text" class="form-control form-control-sm" id="editRuleShippingMethod" placeholder="Herencia del proveedor">
                         </div>
                         <div class="col-md-6">
                             <label class="form-label small mb-1">País destino (ISO-2)</label>
-                            <input type="text" class="form-control form-control-sm" id="editRuleDefaultCountry" placeholder="Ej: CR, GT">
+                            <input type="text" class="form-control form-control-sm" id="editRuleDefaultCountry" placeholder="Ej: SV, CR, GT">
                         </div>
                         <div class="col-md-6">
-                            <label class="form-label small mb-1">Tienda / Canal (store_channel)</label>
+                            <label class="form-label small mb-1">Tienda / Canal / Remitente (shipper_name)</label>
                             <input type="text" class="form-control form-control-sm" id="editRuleStoreChannel" placeholder="Opcional">
                         </div>
                         <div class="col-md-6">

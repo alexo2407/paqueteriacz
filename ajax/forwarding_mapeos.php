@@ -79,6 +79,25 @@ switch ($accion) {
         break;
 
     // -------------------------------------------------------------------------
+    case 'cargar_plantilla_mailamericas_sv':
+        $idProvider   = (int)($_POST['id_provider'] ?? 0);
+        $sobrescribir = !empty($_POST['sobrescribir']);
+        if (!$idProvider) {
+            $respuesta = ['success' => false, 'message' => 'id_provider requerido'];
+            break;
+        }
+        $provInfo = ForwardingModel::obtenerProveedorPorId($idProvider);
+        $ok1 = ForwardingModel::sembrarPlantillaMailAmericasSV($idProvider, $sobrescribir);
+        $ok2 = ForwardingModel::sembrarEstadosMailAmericasSV($provInfo['slug'] ?? 'mailamericas_sv');
+        $respuesta = [
+            'success' => $ok1,
+            'message' => $ok1
+                ? 'Plantilla inicial de campos y homologación de estados de MailAmericas El Salvador aplicada correctamente.'
+                : 'No se pudo aplicar la plantilla de MailAmericas El Salvador.',
+        ];
+        break;
+
+    // -------------------------------------------------------------------------
     case 'cargar_plantilla_hlexpress':
         $idProvider   = (int)($_POST['id_provider'] ?? 0);
         $sobrescribir = !empty($_POST['sobrescribir']);
@@ -143,6 +162,12 @@ switch ($accion) {
             if (empty($actuales)) {
                 ForwardingModel::sembrarEstadosShipEdge();
                 $actuales = ForwardingModel::obtenerMapeosEstados('shipedge');
+            }
+        } elseif ($slug === 'mailamericas_sv') {
+            $actuales = ForwardingModel::obtenerMapeosEstados('mailamericas_sv');
+            if (empty($actuales)) {
+                ForwardingModel::sembrarEstadosMailAmericasSV('mailamericas_sv');
+                $actuales = ForwardingModel::obtenerMapeosEstados('mailamericas_sv');
             }
         } else {
             $actuales = ForwardingModel::obtenerMapeosEstados($slug ?: null);
@@ -323,7 +348,7 @@ switch ($accion) {
             $slug     = $provData['slug'] ?? '';
             $warnings = [];
 
-            if (empty($mapeos) && !in_array($slug, ['c807', 'shipedge'], true)) {
+            if (empty($mapeos) && !in_array($slug, ['c807', 'shipedge', 'mailamericas_sv'], true)) {
                 $respuesta = ['success' => false, 'message' => 'No hay mapeos configurados para este proveedor'];
                 break;
             }
@@ -348,6 +373,27 @@ switch ($accion) {
                 $provider = new ShipEdgeProvider($provData['base_url'] ?? 'https://mlacostarica.shipedge.com/apirest/v41/oms', $creds, $cfg);
                 $payload = $provider->mapearCampos($pedido, $pedido['productos'] ?? [], []);
                 $payload = ShipEdgeProvider::sanitizeSensitiveData($payload);
+            } elseif ($slug === 'mailamericas_sv') {
+                require_once __DIR__ . '/../services/providers/MailAmericasSVProvider.php';
+                $cfg = json_decode($provData['default_config'] ?? '{}', true) ?: [];
+                $creds = json_decode($provData['credentials'] ?? '{}', true) ?: [];
+                if ($idPedido === 0) {
+                    $pedido['departamento'] = 'San Salvador';
+                    $pedido['pais_codigo_iso'] = 'SV';
+                    $pedido['pais_nombre'] = 'El Salvador';
+                    $pedido['codigo_postal'] = '1101';
+                    $pedido['peso'] = 0.25;
+                    if (empty($cfg['shipper_name'])) {
+                        $cfg['shipper_name'] = 'REMITENTE_CONFIG_PENDIENTE';
+                        $cfg['shipper_phone'] = '22501234';
+                        $cfg['shipper_address1'] = 'CALLE EL MIRADOR 123, COLONIA ESCALON';
+                        $warnings[] = 'Aviso: Configura los datos del Remitente (shipper) en Forwarding → Proveedores para envíos reales.';
+                    }
+                }
+                $cfg['id_provider'] = $idProvider;
+                $provider = new MailAmericasSVProvider($provData['base_url'] ?? MailAmericasSVProvider::DEFAULT_QA_BASE_URL, $creds, $cfg);
+                $payload = $provider->mapearCampos($pedido, $pedido['productos'] ?? [], []);
+                $payload = MailAmericasSVProvider::sanitizeSensitiveData($payload);
             } else {
                 $payload = PayloadBuilderService::build($pedido, $mapeos);
             }
