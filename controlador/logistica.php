@@ -4478,7 +4478,7 @@ class LogisticaController {
                        COALESCE(ep.nombre_estado, 'Estado') AS nombre_estado,
                        u.nombre AS usuario_nombre
                 FROM pedidos_historial_estados ph
-                LEFT JOIN estados_pedidos ep ON ep.id = COALESCE(ph.id_estado_nuevo, ph.id_estado)
+                LEFT JOIN estados_pedidos ep ON ep.id = ph.id_estado_nuevo
                 LEFT JOIN usuarios u ON u.id = ph.id_usuario
                 WHERE ph.id_pedido = :id
                 ORDER BY ph.created_at DESC, ph.id DESC

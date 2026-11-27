@@ -505,14 +505,13 @@ class MailAmericasSVSyncService
                 $stCheck = $db->prepare("
                     SELECT id FROM pedidos_historial_estados
                     WHERE id_pedido = :id_pedido
-                      AND (id_estado_nuevo = :id_estado1 OR id_estado = :id_estado2)
+                      AND id_estado_nuevo = :id_estado
                       AND created_at >= (NOW() - INTERVAL 3 SECOND)
                     ORDER BY id DESC LIMIT 1
                 ");
                 $stCheck->execute([
-                    ':id_pedido'  => $idPedido,
-                    ':id_estado1' => $idEstadoNuevo,
-                    ':id_estado2' => $idEstadoNuevo,
+                    ':id_pedido' => $idPedido,
+                    ':id_estado' => $idEstadoNuevo,
                 ]);
                 $histId = $stCheck->fetchColumn();
             } catch (Exception $innerEx) {
