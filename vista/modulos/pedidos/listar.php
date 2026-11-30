@@ -124,26 +124,35 @@ endif;
                                         </div>
 
                                         <?php
-                                        // Cargar catálogos de departamento y municipio según integración del cliente
+                                        // Cargar catálogos de departamento y municipio según integración del cliente/proveedor
+                                        require_once __DIR__ . '/../../../services/MailAmericasSVCatalogService.php';
                                         $idUserLogueado = (int)($_SESSION['user_id'] ?? ($_SESSION['idUsuario'] ?? 0));
+                                        $esMailAmericasSVModal = false;
                                         $esC807Modal = false;
                                         $deptosOpcionesModal = [];
                                         $munisOpcionesModal = [];
                                         try {
                                             $dbConnM = (new Conexion())->conectar();
                                             if ($idUserLogueado > 0) {
-                                                $stCheckC807 = $dbConnM->prepare("
-                                                    SELECT 1 
-                                                    FROM forwarding_rules fr
-                                                    INNER JOIN forwarding_providers fp ON fp.id = fr.id_provider
-                                                    WHERE fr.id_cliente = :id_cliente AND fp.slug = 'c807' AND fr.activo = 1 AND fp.activo = 1
-                                                    LIMIT 1
-                                                ");
-                                                $stCheckC807->execute([':id_cliente' => $idUserLogueado]);
-                                                $esC807Modal = (bool)$stCheckC807->fetchColumn();
+                                                $esMailAmericasSVModal = MailAmericasSVCatalogService::tieneReglaActiva($idUserLogueado, $idUserLogueado, $dbConnM);
+
+                                                if (!$esMailAmericasSVModal) {
+                                                    $stCheckC807 = $dbConnM->prepare("
+                                                        SELECT 1 
+                                                        FROM forwarding_rules fr
+                                                        INNER JOIN forwarding_providers fp ON fp.id = fr.id_provider
+                                                        WHERE fr.id_cliente = :id_cliente AND fp.slug = 'c807' AND fr.activo = 1 AND fp.activo = 1
+                                                        LIMIT 1
+                                                    ");
+                                                    $stCheckC807->execute([':id_cliente' => $idUserLogueado]);
+                                                    $esC807Modal = (bool)$stCheckC807->fetchColumn();
+                                                }
                                             }
 
-                                            if ($esC807Modal) {
+                                            if ($esMailAmericasSVModal) {
+                                                $deptosOpcionesModal = MailAmericasSVCatalogService::listarDepartamentos($dbConnM);
+                                                $munisOpcionesModal  = MailAmericasSVCatalogService::listarMunicipios(null, $dbConnM);
+                                            } elseif ($esC807Modal) {
                                                 $stDep = $dbConnM->query("SELECT id, nombre FROM c807_departamentos ORDER BY nombre ASC");
                                                 $deptosOpcionesModal = $stDep->fetchAll(PDO::FETCH_ASSOC);
                                                 if (empty($deptosOpcionesModal)) {
@@ -168,7 +177,9 @@ endif;
                                         <div class="col-md-6 mb-3">
                                             <label for="default_departamento" class="form-label">
                                                 Departamento por defecto
-                                                <?php if ($esC807Modal && isSuperAdmin()): ?>
+                                                <?php if ($esMailAmericasSVModal && isSuperAdmin()): ?>
+                                                    <span class="badge bg-success ms-1" style="font-size:0.75rem;">MailAmericas SV</span>
+                                                <?php elseif ($esC807Modal && isSuperAdmin()): ?>
                                                     <span class="badge bg-primary ms-1" style="font-size:0.75rem;">C807 / El Salvador</span>
                                                 <?php endif; ?>
                                             </label>
@@ -184,14 +195,17 @@ endif;
                                         <div class="col-md-6 mb-3">
                                             <label for="default_municipio" class="form-label">
                                                 Municipio por defecto
-                                                <?php if ($esC807Modal && isSuperAdmin()): ?>
+                                                <?php if ($esMailAmericasSVModal && isSuperAdmin()): ?>
+                                                    <span class="badge bg-success ms-1" style="font-size:0.75rem;">MailAmericas SV</span>
+                                                <?php elseif ($esC807Modal && isSuperAdmin()): ?>
                                                     <span class="badge bg-primary ms-1" style="font-size:0.75rem;">C807 / El Salvador</span>
                                                 <?php endif; ?>
                                             </label>
                                             <select name="default_municipio" id="default_municipio" class="form-select select2-searchable" data-placeholder="Seleccionar municipio...">
                                                 <option value="">-- No especificar --</option>
                                                 <?php foreach ($munisOpcionesModal as $munM): ?>
-                                                    <option value="<?= htmlspecialchars($munM['nombre']) ?>" data-depto="<?= htmlspecialchars($munM['dep_nombre']) ?>"><?= htmlspecialchars($munM['nombre']) ?> (<?= htmlspecialchars($munM['dep_nombre']) ?>)</option>
+                                                    <?php $cpMunM = trim((string)($munM['codigo_postal'] ?? '')); ?>
+                                                    <option value="<?= htmlspecialchars($munM['nombre']) ?>" data-depto="<?= htmlspecialchars($munM['dep_nombre']) ?>"<?= $cpMunM !== '' ? ' data-cp="' . htmlspecialchars($cpMunM) . '"' : '' ?>><?= htmlspecialchars($munM['nombre']) ?> (<?= htmlspecialchars($munM['dep_nombre']) ?><?= $cpMunM !== '' ? ' — CP ' . htmlspecialchars($cpMunM) : '' ?>)</option>
                                                 <?php endforeach; ?>
                                             </select>
                                             <div class="form-text">Se aplicará a filas que no traigan municipio</div>
@@ -1363,7 +1377,8 @@ document.addEventListener('DOMContentLoaded', function(){
             muniOriginalOptions.push({
                 val: $(this).val(),
                 text: $(this).text(),
-                depto: $(this).data('depto') || ''
+                depto: $(this).data('depto') || '',
+                cp: $(this).attr('data-cp') || ''
             });
         });
 
@@ -1385,6 +1400,7 @@ document.addEventListener('DOMContentLoaded', function(){
                     if (isSelected) optionExists = true;
                     const newOpt = new Option(opt.text, opt.val, false, isSelected);
                     $(newOpt).attr('data-depto', opt.depto);
+                    if (opt.cp) $(newOpt).attr('data-cp', opt.cp);
                     $muniSel.append(newOpt);
                 }
             });

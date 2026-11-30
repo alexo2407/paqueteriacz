@@ -14,6 +14,7 @@
 
 require_once __DIR__ . '/../modelo/pedido.php';
 require_once __DIR__ . '/../modelo/producto.php';
+require_once __DIR__ . '/../services/MailAmericasSVCatalogService.php';
 
 class CSVPedidoValidator
 {
@@ -25,6 +26,8 @@ class CSVPedidoValidator
     private $proveedoresCache = [];
     private $monedasCache = [];
     private $vendedoresCache = [];
+    private $clientesC807 = [];
+    private $usuariosMailAmericasSV = [];
     
     /**
      * Constructor - Pre-carga caches para optimizar validaciones
@@ -85,18 +88,21 @@ class CSVPedidoValidator
                 $this->vendedoresCache['nombre:' . $nombreNorm] = $v;
             }
             
-            // Cache de clientes con reglas activas de C807 o MailAmericas El Salvador (requieren Depto/Municipio)
+            // Cache de clientes con reglas activas de C807 (requieren Depto/Municipio)
+            // y usuarios (clientes o proveedores) con regla activa de MailAmericas El Salvador
             try {
                 $db = (new Conexion())->conectar();
                 $stC807 = $db->query("
                     SELECT DISTINCT fr.id_cliente 
                     FROM forwarding_rules fr
                     INNER JOIN forwarding_providers fp ON fp.id = fr.id_provider
-                    WHERE (fp.slug IN ('c807', 'mailamericas_sv') OR fp.slug LIKE '%mailamericas%') AND fr.activo = 1 AND fp.activo = 1
+                    WHERE fp.slug = 'c807' AND fr.activo = 1 AND fp.activo = 1
                 ");
                 $this->clientesC807 = array_map('intval', $stC807->fetchAll(PDO::FETCH_COLUMN) ?: []);
+                $this->usuariosMailAmericasSV = MailAmericasSVCatalogService::obtenerIdsConReglaActiva($db);
             } catch (Exception $eIgnored) {
                 $this->clientesC807 = [];
+                $this->usuariosMailAmericasSV = [];
             }
             
         } catch (Exception $e) {
@@ -200,9 +206,30 @@ class CSVPedidoValidator
             $advertencias[] = "direccion vacía (recomendado)";
         }
         
-        // 7. Validar departamento y municipio si el cliente está integrado con C807 o MailAmericas El Salvador
-        $idClienteRow = !empty($row['cliente']) ? (int)$row['cliente'] : (int)($_SESSION['user_id'] ?? 0);
-        if (!empty($this->clientesC807) && in_array($idClienteRow, $this->clientesC807, true)) {
+        // 7. Validar cobertura geográfica según regla activa (MailAmericas SV o C807)
+        $idClienteRow = !empty($row['id_cliente'])
+            ? (int)$row['id_cliente']
+            : (!empty($row['cliente']) ? (int)$row['cliente'] : (int)($_SESSION['user_id'] ?? 0));
+
+        if ($this->tieneReglaMailAmericasFila($row)) {
+            $depto = trim((string)($row['departamento'] ?? $row['depto'] ?? $row['departmentName'] ?? ''));
+            $muni  = trim((string)($row['municipio'] ?? $row['municipalitiesName'] ?? $row['municipalityName'] ?? ''));
+            $cp    = trim((string)($row['codigo_postal'] ?? $row['postalCode'] ?? ''));
+
+            if ($muni === '' && $cp === '') {
+                $advertencias[] = "MailAmericas SV: Falta municipio/ciudad o código postal de cobertura (consulta la pestaña Catálogos).";
+            } else {
+                $geo = MailAmericasSVCatalogService::resolverDesdeCampos($depto, $muni, $cp);
+                if (empty($geo['found'])) {
+                    $advertencias[] = "MailAmericas SV: " . ($geo['message'] ?? "El municipio '{$muni}' / CP '{$cp}' no coincide con la cobertura oficial.");
+                } elseif ($cp !== '') {
+                    $cpNorm = MailAmericasSVCatalogService::normalizarCodigoPostal($cp);
+                    if ($cpNorm !== $geo['codigo_postal']) {
+                        $advertencias[] = "MailAmericas SV: El código postal '{$cp}' no coincide con el oficial para {$geo['ciudad']}, {$geo['departamento']} ({$geo['codigo_postal']}); se corregirá automáticamente.";
+                    }
+                }
+            }
+        } elseif (!empty($this->clientesC807) && in_array($idClienteRow, $this->clientesC807, true)) {
             $depto = trim($row['departamento'] ?? $row['depto'] ?? '');
             $muni  = trim($row['municipio'] ?? '');
             if (empty($depto) || empty($muni)) {
@@ -604,6 +631,73 @@ class CSVPedidoValidator
             if ($resRec['success']) {
                 $row['_recoleccion'] = $resRec['data'];
             }
+        }
+    }
+
+    /**
+     * Determina si una fila pertenece a un cliente o proveedor con regla activa de MailAmericas El Salvador.
+     */
+    public function tieneReglaMailAmericasFila(array $row): bool
+    {
+        if (empty($this->usuariosMailAmericasSV)) {
+            return false;
+        }
+
+        $idClienteRow = !empty($row['id_cliente'])
+            ? (int)$row['id_cliente']
+            : (!empty($row['cliente']) ? (int)$row['cliente'] : (int)($_SESSION['user_id'] ?? 0));
+
+        if ($idClienteRow > 0 && in_array($idClienteRow, $this->usuariosMailAmericasSV, true)) {
+            return true;
+        }
+
+        $idProveedorRow = 0;
+        if (!empty($row['id_proveedor']) && is_numeric($row['id_proveedor'])) {
+            $idProveedorRow = (int)$row['id_proveedor'];
+        } elseif (!empty($row['proveedor']) && is_numeric($row['proveedor'])) {
+            $idProveedorRow = (int)$row['proveedor'];
+        } elseif (!empty($row['proveedor_nombre'])) {
+            $nombreBuscado = mb_strtolower(trim((string)$row['proveedor_nombre']));
+            if (isset($this->proveedoresCache['nombre:' . $nombreBuscado]['id'])) {
+                $idProveedorRow = (int)$this->proveedoresCache['nombre:' . $nombreBuscado]['id'];
+            }
+        }
+
+        return $idProveedorRow > 0 && in_array($idProveedorRow, $this->usuariosMailAmericasSV, true);
+    }
+
+    /**
+     * Resuelve y refleja codigo_postal, postalCode, departamento y municipio desde
+     * `mailamericas_sv_cobertura` únicamente cuando la fila pertenece a un cliente o proveedor
+     * con regla activa de MailAmericas El Salvador.
+     */
+    public function enriquecerFilaMailAmericasSV(array &$row): void
+    {
+        if (!$this->tieneReglaMailAmericasFila($row)) {
+            return;
+        }
+
+        $depto = trim((string)($row['departamento'] ?? $row['depto'] ?? $row['departmentName'] ?? ''));
+        $muni  = trim((string)($row['municipio'] ?? $row['municipalitiesName'] ?? $row['municipalityName'] ?? ''));
+        $cp    = trim((string)($row['codigo_postal'] ?? $row['postalCode'] ?? ''));
+
+        if ($muni === '' && $cp === '') {
+            return;
+        }
+
+        $geo = MailAmericasSVCatalogService::resolverDesdeCampos($depto, $muni, $cp);
+        if (empty($geo['found'])) {
+            return;
+        }
+
+        $row['codigo_postal']      = $geo['codigo_postal'];
+        $row['postalCode']         = $geo['codigo_postal'];
+        $row['departamento']       = $geo['departamento'];
+        $row['departmentName']     = $geo['departamento'];
+        $row['municipio']          = $geo['ciudad'];
+        $row['municipalitiesName'] = $geo['ciudad'];
+        if (empty($row['pais'])) {
+            $row['pais'] = 'El Salvador';
         }
     }
 }

@@ -39,6 +39,9 @@ class PedidoApiController
             }
         }
 
+        // Resolver cobertura y código postal oficial de MailAmericas SV (solo si aplica regla activa)
+        $this->resolverCoberturaMailAmericasSV($data);
+
         // Validar la estructura del pedido
         $validacion = $this->validar($data);
         if (!$validacion["success"]) {
@@ -205,6 +208,8 @@ class PedidoApiController
                 }
             }
 
+            // Resolver cobertura y código postal oficial de MailAmericas SV (solo si aplica regla activa)
+            $this->resolverCoberturaMailAmericasSV($pedido);
 
             // Validación básica
             $valid = $this->validar($pedido);
@@ -484,6 +489,81 @@ class PedidoApiController
                 }
             } catch (Exception $e) {
                 error_log("PedidoApiController::sincronizarJerarquiaMunicipio error: " . $e->getMessage());
+            }
+        }
+    }
+
+    /**
+     * Si el cliente o proveedor tiene una regla activa de MailAmericas El Salvador,
+     * resuelve y refleja `codigo_postal`, `postalCode`, `departmentName`, `municipalitiesName`
+     * e `id_pais` desde `mailamericas_sv_cobertura` antes de guardar y disparar el forwarding.
+     */
+    private function resolverCoberturaMailAmericasSV(array &$data): void
+    {
+        $idCliente = !empty($data['id_cliente'])
+            ? (int)$data['id_cliente']
+            : (!empty($data['cliente']) ? (int)$data['cliente'] : null);
+        $idProveedor = !empty($data['id_proveedor'])
+            ? (int)$data['id_proveedor']
+            : (!empty($data['proveedor']) ? (int)$data['proveedor'] : null);
+
+        if (!$idCliente && !$idProveedor) {
+            return;
+        }
+
+        require_once __DIR__ . '/../../services/MailAmericasSVCatalogService.php';
+        if (!MailAmericasSVCatalogService::tieneReglaActiva($idCliente, $idProveedor)) {
+            return;
+        }
+
+        $depText = '';
+        foreach (['departmentName', 'departamento_nombre', 'departamento'] as $k) {
+            if (!empty($data[$k]) && !is_numeric($data[$k])) {
+                $depText = trim((string)$data[$k]);
+                break;
+            }
+        }
+        if ($depText === '' && !empty($data['id_departamento']) && is_numeric($data['id_departamento'])) {
+            $depRow = DepartamentoModel::obtenerPorId((int)$data['id_departamento']);
+            if ($depRow && !empty($depRow['nombre'])) {
+                $depText = trim((string)$depRow['nombre']);
+            }
+        }
+
+        $munText = '';
+        foreach (['municipalitiesName', 'municipalityName', 'municipio_nombre', 'municipio'] as $k) {
+            if (!empty($data[$k]) && !is_numeric($data[$k])) {
+                $munText = trim((string)$data[$k]);
+                break;
+            }
+        }
+        if ($munText === '' && !empty($data['id_municipio']) && is_numeric($data['id_municipio'])) {
+            $munRow = MunicipioModel::obtenerPorId((int)$data['id_municipio']);
+            if ($munRow && !empty($munRow['nombre'])) {
+                $munText = trim((string)$munRow['nombre']);
+            }
+        }
+
+        $cpRaw = trim((string)($data['codigo_postal'] ?? $data['postalCode'] ?? ''));
+
+        if ($munText === '' && $cpRaw === '') {
+            return;
+        }
+
+        $geo = MailAmericasSVCatalogService::resolverDesdeCampos($depText, $munText, $cpRaw);
+        if (empty($geo['found'])) {
+            return;
+        }
+
+        $data['codigo_postal']      = $geo['codigo_postal'];
+        $data['postalCode']         = $geo['codigo_postal'];
+        $data['departmentName']     = $geo['departamento'];
+        $data['municipalitiesName'] = $geo['ciudad'];
+
+        if (empty($data['id_pais'])) {
+            $paisSv = MailAmericasSVCatalogService::obtenerIdPaisElSalvador();
+            if ($paisSv) {
+                $data['id_pais'] = $paisSv;
             }
         }
     }
@@ -1079,7 +1159,7 @@ class PedidoApiController
             'municipio' => $data['municipio_nombre'] ?? null,
             'barrio' => $data['barrio_nombre'] ?? null,
             'zona' => $data['zona'] ?? null,
-            'codigo_postal' => $data['codigo_postal'] ?? $data['postalCode'] ?? null,
+            'codigo_postal' => !empty($data['codigo_postal']) ? $data['codigo_postal'] : ($data['postalCode'] ?? null),
             'precio_local' => $precioLocal,
             'precio_usd' => $precioUsd,
             // Combo pricing fields
@@ -1092,7 +1172,7 @@ class PedidoApiController
             'id_codigo_postal' => $data['id_codigo_postal'] ?? null,
             // Campos especiales de dirección (tolerante a variaciones de nombre)
             'municipalitiesName' => $data['municipalitiesName'] ?? $data['municipalityName'] ?? null,
-            'postalCode'         => $data['postalCode']         ?? null,
+            'postalCode'         => !empty($data['postalCode']) ? $data['postalCode'] : ($data['codigo_postal'] ?? null),
             'departmentName'     => $data['departmentName']     ?? null,
             // Location = barrio/colonia para LogisPro. Se resuelve automáticamente
             // desde id_barrio si no viene explícito en el request.
@@ -1201,7 +1281,7 @@ class PedidoApiController
             'municipio' => $pedido['municipio_nombre'] ?? null,
             'barrio' => $pedido['barrio_nombre'] ?? null,
             'zona' => $pedido['zona'] ?? null,
-            'codigo_postal' => $pedido['codigo_postal'] ?? $pedido['postalCode'] ?? null,
+            'codigo_postal' => !empty($pedido['codigo_postal']) ? $pedido['codigo_postal'] : ($pedido['postalCode'] ?? null),
             'precio_local' => $pedido['precio_local'] ?? $pedido['precio'] ?? null,
             'precio_usd' => $pedido['precio_usd'] ?? null,
             // Combo pricing fields
@@ -1218,7 +1298,7 @@ class PedidoApiController
             'id_codigo_postal' => $pedido['id_codigo_postal'] ?? null,
             // Campos especiales de dirección (tolerante a variaciones de nombre)
             'municipalitiesName' => $pedido['municipalitiesName'] ?? $pedido['municipalityName'] ?? null,
-            'postalCode'         => $pedido['postalCode']         ?? null,
+            'postalCode'         => !empty($pedido['postalCode']) ? $pedido['postalCode'] : ($pedido['codigo_postal'] ?? null),
             'departmentName'     => $pedido['departmentName']     ?? null,
             // Location = barrio/colonia para LogisPro. Se resuelve automáticamente
             // desde id_barrio si no viene explícito en el request.

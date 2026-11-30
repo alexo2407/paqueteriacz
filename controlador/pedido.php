@@ -542,6 +542,96 @@ class PedidosController
      * @param array $data
      * @return array|void
      */
+    /**
+     * Si el cliente o proveedor tiene regla activa de MailAmericas El Salvador y `codigo_postal`
+     * viene vacío, resuelve automáticamente `codigo_postal`, `postalCode`, `departmentName`,
+     * `municipalitiesName` e `id_pais` desde `mailamericas_sv_cobertura`.
+     */
+    private function aplicarCoberturaMailAmericasSVFormulario(
+        array &$target,
+        ?int $idCliente,
+        ?int $idProveedor,
+        ?int $idDepartamento = null,
+        ?int $idMunicipio = null,
+        array $fallback = []
+    ): void {
+        if (!$idCliente && !$idProveedor) {
+            return;
+        }
+
+        $cpActual = trim((string)($target['codigo_postal'] ?? $target['postalCode'] ?? ''));
+        if ($cpActual !== '') {
+            return;
+        }
+
+        require_once __DIR__ . '/../services/MailAmericasSVCatalogService.php';
+        if (!MailAmericasSVCatalogService::tieneReglaActiva($idCliente, $idProveedor)) {
+            return;
+        }
+
+        $depText = '';
+        foreach (['departmentName', 'departamento'] as $k) {
+            if (!empty($target[$k]) && !is_numeric($target[$k])) {
+                $depText = trim((string)$target[$k]);
+                break;
+            }
+        }
+        if ($depText === '' && $idDepartamento) {
+            require_once __DIR__ . '/../modelo/departamento.php';
+            $depRow = DepartamentoModel::obtenerPorId($idDepartamento);
+            if ($depRow && !empty($depRow['nombre'])) {
+                $depText = trim((string)$depRow['nombre']);
+            }
+        }
+        if ($depText === '' && !empty($fallback)) {
+            $depText = trim((string)($fallback['departmentName'] ?? $fallback['departamento_nombre'] ?? ''));
+        }
+
+        $munText = '';
+        foreach (['municipalitiesName', 'municipio'] as $k) {
+            if (!empty($target[$k]) && !is_numeric($target[$k])) {
+                $munText = trim((string)$target[$k]);
+                break;
+            }
+        }
+        if ($munText === '' && $idMunicipio) {
+            require_once __DIR__ . '/../modelo/municipio.php';
+            $munRow = MunicipioModel::obtenerPorId($idMunicipio);
+            if ($munRow && !empty($munRow['nombre'])) {
+                $munText = trim((string)$munRow['nombre']);
+            }
+        }
+        if ($munText === '' && !empty($fallback)) {
+            $munText = trim((string)($fallback['municipalitiesName'] ?? $fallback['municipio_nombre'] ?? $fallback['municipio'] ?? ''));
+        }
+
+        if ($munText === '') {
+            return;
+        }
+
+        $geo = MailAmericasSVCatalogService::resolverUbicacion($depText, $munText);
+        if (empty($geo['found'])) {
+            return;
+        }
+
+        $target['codigo_postal'] = $geo['codigo_postal'];
+        if (empty($target['postalCode'])) {
+            $target['postalCode'] = $geo['codigo_postal'];
+        }
+        if (empty($target['departmentName'])) {
+            $target['departmentName'] = $geo['departamento'];
+        }
+        if (empty($target['municipalitiesName'])) {
+            $target['municipalitiesName'] = $geo['ciudad'];
+        }
+        if (empty($target['id_pais'])) {
+            $paisSv = MailAmericasSVCatalogService::obtenerIdPaisElSalvador();
+            if ($paisSv) {
+                $target['id_pais'] = $paisSv;
+            }
+        }
+    }
+
     public function guardarPedidoFormulario(array $data)
     {
         // CSRF Protection
@@ -857,13 +947,26 @@ class PedidosController
             'departmentName'     => $data['departmentName'] ?? null,
             'Location'           => $data['Location'] ?? null,
             'betweenStreets'     => $data['betweenStreets'] ?? null,
-            'postalCode'         => isset($data['postalCode']) && $data['postalCode'] !== '' ? (int)$data['postalCode'] : null,
+            'postalCode'         => isset($data['postalCode']) && trim((string)$data['postalCode']) !== '' ? trim((string)$data['postalCode']) : null,
             // Courier Service
             'courier_service'    => !empty($data['courier_service']) ? trim($data['courier_service']) : null,
         ];
 
+        // 2b. Si aplica regla activa de MailAmericas El Salvador y viene vacío codigo_postal,
+        //     resolverlo automáticamente desde mailamericas_sv_cobertura.
+        $this->aplicarCoberturaMailAmericasSVFormulario(
+            $payload,
+            is_int($idCliente) ? $idCliente : null,
+            is_int($proveedor) ? $proveedor : null,
+            is_int($idDepartamento) ? $idDepartamento : null,
+            is_int($idMunicipio) ? $idMunicipio : null
+        );
+        if (!empty($payload['id_pais']) && empty($idPais)) {
+            $idPais = (int)$payload['id_pais'];
+        }
+
         // 3. Resolver Homologación de Código Postal
-        $cpVal = $data['codigo_postal'] ?? null;
+        $cpVal = $payload['codigo_postal'] ?? null;
         // Si no hay id_pais, derivar desde la moneda (más confiable)
         if (!$idPais && $moneda) {
             try {
@@ -1135,6 +1238,40 @@ class PedidosController
             // Esto es necesario para permitir desmarcar el checkbox
             $data['es_combo'] = isset($data['es_combo']) ? 1 : 0;
 
+            // Leer estado previo del pedido (para MailAmericas SV y detección diferida de code_city)
+            $pedidoAntes   = null;
+            $codeCityAntes = '';
+            try {
+                require_once __DIR__ . '/../modelo/pedido.php';
+                $pedidoAntes   = PedidosModel::obtenerPedido((int)$data['id_pedido']);
+                $codeCityAntes = trim($pedidoAntes['code_city'] ?? '');
+            } catch (Exception $e) {
+                // Silently continue — no bloquear la edición por esto
+            }
+
+            // Si aplica regla activa de MailAmericas SV y codigo_postal viene vacío, resolverlo automáticamente
+            $idClienteEdit = !empty($data['id_cliente'])
+                ? (int)$data['id_cliente']
+                : (!empty($data['cliente']) ? (int)$data['cliente'] : (int)($pedidoAntes['id_cliente'] ?? 0));
+            $idProveedorEdit = !empty($data['id_proveedor'])
+                ? (int)$data['id_proveedor']
+                : (!empty($data['proveedor']) ? (int)$data['proveedor'] : (int)($pedidoAntes['id_proveedor'] ?? 0));
+            $idDeptoEdit = !empty($data['id_departamento']) && is_numeric($data['id_departamento'])
+                ? (int)$data['id_departamento']
+                : (!empty($pedidoAntes['id_departamento']) ? (int)$pedidoAntes['id_departamento'] : null);
+            $idMuniEdit = !empty($data['id_municipio']) && is_numeric($data['id_municipio'])
+                ? (int)$data['id_municipio']
+                : (!empty($pedidoAntes['id_municipio']) ? (int)$pedidoAntes['id_municipio'] : null);
+
+            $this->aplicarCoberturaMailAmericasSVFormulario(
+                $data,
+                $idClienteEdit > 0 ? $idClienteEdit : null,
+                $idProveedorEdit > 0 ? $idProveedorEdit : null,
+                $idDeptoEdit,
+                $idMuniEdit,
+                is_array($pedidoAntes) ? $pedidoAntes : []
+            );
+
             // Integrar Homologación de Código Postal
             $cpVal = $data['codigo_postal'] ?? null;
             $idPais = $data['id_pais'] ?? null;
@@ -1209,16 +1346,6 @@ class PedidosController
                     // Desmarcado explícitamente: retirar la recolección
                     $data['recoleccion'] = null;
                 }
-            }
-
-            // Leer code_city ANTES de actualizar para detectar si fue recién asignado
-            $codeCityAntes = '';
-            try {
-                require_once __DIR__ . '/../modelo/pedido.php';
-                $pedidoAntes   = PedidosModel::obtenerPedido((int)$data['id_pedido']);
-                $codeCityAntes = trim($pedidoAntes['code_city'] ?? '');
-            } catch (Exception $e) {
-                // Silently continue — no bloquear la edición por esto
             }
 
             // Llama al modelo para actualizar el pedido
@@ -1718,6 +1845,7 @@ class PedidosController
                     if (!empty($defaultValues['departamento'])) {
                         if ($forzarUbicacion || (empty($filaPreDefault['departamento']) && empty($filaPreDefault['depto']))) {
                             $filaPreDefault['departamento'] = $defaultValues['departamento'];
+                            $filaPreDefault['departmentName'] = $defaultValues['departamento'];
                         }
                     }
 
@@ -1725,6 +1853,7 @@ class PedidosController
                     if (!empty($defaultValues['municipio'])) {
                         if ($forzarUbicacion || empty($filaPreDefault['municipio'])) {
                             $filaPreDefault['municipio'] = $defaultValues['municipio'];
+                            $filaPreDefault['municipalitiesName'] = $defaultValues['municipio'];
                         }
                     }
 
@@ -1743,6 +1872,13 @@ class PedidosController
             // VALIDACIÓN COMPLETA
             $validator = new CSVPedidoValidator();
             $resumenValidacion = $validator->validarLote($allRows);
+
+            // Enriquecer filas con cobertura oficial MailAmericas SV (solo si el cliente/proveedor
+            // tiene regla activa) después de validar para reflejar codigo_postal/postalCode en preview e inserción.
+            foreach ($allRows as &$filaEnr) {
+                $validator->enriquecerFilaMailAmericasSV($filaEnr);
+            }
+            unset($filaEnr);
 
             // MODO PREVIEW: Retornar resumen sin insertar
             if ($isPreview) {
@@ -1800,6 +1936,7 @@ class PedidosController
                     if ($validacion['valido']) {
                         // Completar IDs si se usaron nombres
                         $validator->completarIDs($fila);
+                        $validator->enriquecerFilaMailAmericasSV($fila);
 
                         // Aplicar valores por defecto a la fila
                         if (!empty($defaultValues['estado']) && empty($fila['id_estado'])) {

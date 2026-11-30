@@ -185,6 +185,51 @@ class PedidosModel
                     $barrio = $row['barrio'] ?? null;
                     $zona = $row['zona'] ?? null;
 
+                    // Enriquecimiento geográfico exclusivo para clientes/proveedores con regla activa MailAmericas SV
+                    $rowClienteId = isset($row['id_cliente']) && $row['id_cliente'] !== ''
+                        ? (int)$row['id_cliente']
+                        : (int)($defaultValues['id_cliente'] ?? 0);
+                    $rowProveedorId = isset($row['id_proveedor']) && $row['id_proveedor'] !== ''
+                        ? (int)$row['id_proveedor']
+                        : (int)($defaultValues['proveedor'] ?? 0);
+
+                    if ($rowClienteId > 0 || $rowProveedorId > 0) {
+                        require_once __DIR__ . '/../services/MailAmericasSVCatalogService.php';
+                        if (MailAmericasSVCatalogService::tieneReglaActiva($rowClienteId, $rowProveedorId, $db)) {
+                            $cpActualRow = trim((string)($row['codigo_postal'] ?? $row['postalCode'] ?? ''));
+                            $depRowTxt   = trim((string)($row['departmentName'] ?? $departamento ?? ''));
+                            $munRowTxt   = trim((string)($row['municipalitiesName'] ?? $municipio ?? ''));
+
+                            if ($cpActualRow === '' && ($munRowTxt !== '' || $depRowTxt !== '')) {
+                                $geoRow = MailAmericasSVCatalogService::resolverDesdeCampos($depRowTxt, $munRowTxt, '');
+                            } elseif ($cpActualRow !== '' || $munRowTxt !== '') {
+                                $geoRow = MailAmericasSVCatalogService::resolverDesdeCampos($depRowTxt, $munRowTxt, $cpActualRow);
+                            } else {
+                                $geoRow = ['found' => false];
+                            }
+
+                            if (!empty($geoRow['found'])) {
+                                if ($cpActualRow === '') {
+                                    $row['codigo_postal'] = $geoRow['codigo_postal'];
+                                    $row['postalCode']    = $geoRow['codigo_postal'];
+                                } else {
+                                    $cpNormSv = MailAmericasSVCatalogService::normalizarCodigoPostal($cpActualRow);
+                                    $row['codigo_postal'] = $cpNormSv;
+                                    $row['postalCode']    = $cpNormSv;
+                                }
+                                $departamento               = $geoRow['departamento'];
+                                $municipio                  = $geoRow['ciudad'];
+                                $row['departamento']        = $geoRow['departamento'];
+                                $row['departmentName']      = $geoRow['departamento'];
+                                $row['municipio']           = $geoRow['ciudad'];
+                                $row['municipalitiesName']  = $geoRow['ciudad'];
+                                if (empty($pais)) {
+                                    $pais = 'El Salvador';
+                                }
+                            }
+                        }
+                    }
+
                     // Coordenadas: aceptar lat/long o campo 'coordenadas' (lat,long)
                     $lat = $row['latitud'] ?? null;
                     $lng = $row['longitud'] ?? null;
@@ -260,7 +305,10 @@ class PedidosModel
                                 $params[':zona'] = $zona;
                                 break;
                             case 'codigo_postal':
-                                $params[':codigo_postal'] = $row['codigo_postal'] ?? null;
+                                $cpRow = isset($row['codigo_postal']) && trim((string)$row['codigo_postal']) !== ''
+                                    ? trim((string)$row['codigo_postal'])
+                                    : (isset($row['postalCode']) && trim((string)$row['postalCode']) !== '' ? trim((string)$row['postalCode']) : null);
+                                $params[':codigo_postal'] = $cpRow;
                                 break;
                             case 'comentario':
                                 $params[':comentario'] = $comentario;
@@ -310,7 +358,10 @@ class PedidosModel
                                 $params[':municipalitiesName'] = !empty($row['municipalitiesName']) ? $row['municipalitiesName'] : (!empty($row['municipio']) ? $row['municipio'] : (!empty($municipio) ? $municipio : null));
                                 break;
                             case 'postalCode':
-                                $params[':postalCode'] = $row['postalCode'] ?? $row['codigo_postal'] ?? null;
+                                $pcRow = isset($row['postalCode']) && trim((string)$row['postalCode']) !== ''
+                                    ? trim((string)$row['postalCode'])
+                                    : (isset($row['codigo_postal']) && trim((string)$row['codigo_postal']) !== '' ? trim((string)$row['codigo_postal']) : null);
+                                $params[':postalCode'] = $pcRow;
                                 break;
                             case 'departmentName':
                                 $params[':departmentName'] = !empty($row['departmentName']) ? $row['departmentName'] : (!empty($row['departamento']) ? $row['departamento'] : (!empty($departamento) ? $departamento : null));

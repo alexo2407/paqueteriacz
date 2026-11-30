@@ -21,6 +21,7 @@
 
 require_once __DIR__ . '/BaseProvider.php';
 require_once __DIR__ . '/../PayloadBuilderService.php';
+require_once __DIR__ . '/../MailAmericasSVCatalogService.php';
 require_once __DIR__ . '/../../modelo/forwarding.php';
 require_once __DIR__ . '/../../modelo/conexion.php';
 
@@ -567,12 +568,39 @@ class MailAmericasSVProvider extends BaseProvider
     {
         $cfg = $this->getEffectiveConfig();
 
+        // 0. Resolver ubicación oficial de MailAmericas El Salvador desde catálogo antes de aplicar defaults (1101 / SAN SALVADOR)
+        $rawBuyerCity = $this->firstNonEmpty([
+            $pedido['municipio_nombre'] ?? '',
+            $pedido['municipalitiesName'] ?? '',
+            (!empty($pedido['municipio']) && !is_numeric($pedido['municipio'])) ? $pedido['municipio'] : '',
+        ]);
+        $rawBuyerState = $this->firstNonEmpty([
+            $pedido['departamento'] ?? '',
+            $pedido['departmentName'] ?? '',
+        ]);
+        $rawBuyerPostal = $this->firstNonEmpty([
+            $pedido['codigo_postal'] ?? '',
+            $pedido['postalCode'] ?? '',
+        ]);
+        $geoCatalog = MailAmericasSVCatalogService::resolverDesdeCampos($rawBuyerState, $rawBuyerCity, $rawBuyerPostal);
+
+        $pedidoParaMapeo = $pedido;
+        if (!empty($geoCatalog['found'])) {
+            $pedidoParaMapeo['municipio_nombre']   = $geoCatalog['ciudad'];
+            $pedidoParaMapeo['municipalitiesName'] = $geoCatalog['ciudad'];
+            $pedidoParaMapeo['departamento']       = $geoCatalog['departamento'];
+            $pedidoParaMapeo['departmentName']     = $geoCatalog['departamento'];
+            $pedidoParaMapeo['codigo_postal']      = $geoCatalog['codigo_postal'];
+            $pedidoParaMapeo['postalCode']         = $geoCatalog['codigo_postal'];
+            $pedidoParaMapeo['_buyer_state_sv']    = $geoCatalog['departamento_iso'];
+        }
+
         // 1. Si existen mapeos personalizados en BD para este proveedor, pre-construir valores base con PayloadBuilderService
         $mapped = [];
         if ($this->providerId && $this->providerId > 0) {
             $mapeos = ForwardingModel::obtenerMapeosDeProveedor($this->providerId);
             if (!empty($mapeos)) {
-                $pedidoEnriquecido = $this->enriquecerPedidoParaMapeo($pedido, $cfg);
+                $pedidoEnriquecido = $this->enriquecerPedidoParaMapeo($pedidoParaMapeo, $cfg);
                 try {
                     $mapped = PayloadBuilderService::build($pedidoEnriquecido, $mapeos, [
                         'omit_empty_optional'       => true,
@@ -683,7 +711,12 @@ class MailAmericasSVProvider extends BaseProvider
             $buyerId = $digitsPhone !== '' ? $digitsPhone : '000000000';
         }
 
+        $geoCity   = !empty($geoCatalog['found']) ? (string)$geoCatalog['ciudad'] : '';
+        $geoState  = !empty($geoCatalog['found']) ? (string)$geoCatalog['departamento_iso'] : '';
+        $geoPostal = !empty($geoCatalog['found']) ? (string)$geoCatalog['codigo_postal'] : '';
+
         $buyerCity = $this->firstNonEmpty([
+            $geoCity,
             $mappedBuyer['city'] ?? '',
             $pedido['municipio_nombre'] ?? '',
             $pedido['municipalitiesName'] ?? '',
@@ -692,6 +725,7 @@ class MailAmericasSVProvider extends BaseProvider
         ]);
 
         $buyerStateRaw = $this->firstNonEmpty([
+            $geoState,
             $mappedBuyer['state'] ?? '',
             $pedido['departamento'] ?? '',
             $pedido['departmentName'] ?? '',
@@ -699,6 +733,7 @@ class MailAmericasSVProvider extends BaseProvider
         ]);
 
         $buyerPostal = $this->firstNonEmpty([
+            $geoPostal,
             $mappedBuyer['postal_code'] ?? '',
             $pedido['codigo_postal'] ?? '',
             $pedido['postalCode'] ?? '',
@@ -725,7 +760,7 @@ class MailAmericasSVProvider extends BaseProvider
             'name'        => $this->firstNonEmpty([$mappedBuyer['name'] ?? '', $pedido['destinatario'] ?? '']),
             'buyer_id'    => (string)$buyerId,
             'address1'    => $buyerAddress,
-            'city'        => strtoupper($buyerCity),
+            'city'        => mb_strtoupper($buyerCity, 'UTF-8'),
             'state'       => self::resolveSvStateCode($buyerStateRaw, $cfg['default_state'] ?: 'SS'),
             'postal_code' => (string)$buyerPostal,
             'country'     => $buyerCountryIso,
@@ -1643,10 +1678,12 @@ class MailAmericasSVProvider extends BaseProvider
         $pedido['_shipper_postal_code'] = $cfg['shipper_postal_code'];
         $pedido['_shipper_country']     = $cfg['shipper_country'];
 
-        $pedido['_buyer_state_sv'] = self::resolveSvStateCode(
-            $this->firstNonEmpty([$pedido['departamento'] ?? '', $pedido['departmentName'] ?? '', $cfg['default_state']]),
-            'SS'
-        );
+        if (empty($pedido['_buyer_state_sv'])) {
+            $pedido['_buyer_state_sv'] = self::resolveSvStateCode(
+                $this->firstNonEmpty([$pedido['departamento'] ?? '', $pedido['departmentName'] ?? '', $cfg['default_state']]),
+                'SS'
+            );
+        }
 
         return $pedido;
     }

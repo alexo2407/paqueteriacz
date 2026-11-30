@@ -21,6 +21,7 @@ if (!file_exists($autoload)) {
 }
 require_once $autoload;
 require_once __DIR__ . '/../modelo/conexion.php';
+require_once __DIR__ . '/../services/MailAmericasSVCatalogService.php';
 
 use PhpOffice\PhpSpreadsheet\Spreadsheet;
 use PhpOffice\PhpSpreadsheet\Writer\Xlsx;
@@ -79,8 +80,102 @@ for ($i = 1; $i <= $MAX_PRODUCTOS; $i++) {
 }
 $totalCols = count($headers);
 
+// ── Obtener catálogos geográficos según integración del cliente/proveedor ────
+$esClienteMailAmericasSV = false;
+$esClienteC807 = false;
+$catalogosGeo = [];
+try {
+    $db = (new Conexion())->conectar();
+
+    $uidTemplate = (int)$idClienteLogueado;
+    if ($uidTemplate > 0) {
+        $esClienteMailAmericasSV = MailAmericasSVCatalogService::tieneReglaActiva($uidTemplate, $uidTemplate, $db);
+
+        if (!$esClienteMailAmericasSV) {
+            $stmtC807 = $db->prepare("
+                SELECT 1
+                FROM forwarding_rules fr
+                INNER JOIN forwarding_providers fp ON fp.id = fr.id_provider
+                WHERE fr.id_cliente = :id_cliente AND fp.slug = 'c807' AND fr.activo = 1 AND fp.activo = 1
+                LIMIT 1
+            ");
+            $stmtC807->execute([':id_cliente' => $uidTemplate]);
+            $esClienteC807 = (bool)$stmtC807->fetchColumn();
+        }
+    }
+
+    if ($esClienteMailAmericasSV) {
+        $catalogosGeo = MailAmericasSVCatalogService::listarMunicipios(null, $db);
+    } elseif ($esClienteC807) {
+        // Exclusivo C807: Cargar únicamente catálogo oficial de C807
+        $stmtCat = $db->query("
+            SELECT d.nombre AS departamento, m.nombre AS municipio, 'El Salvador' AS pais
+            FROM c807_departamentos d
+            INNER JOIN c807_municipios m ON m.c807_departamento_id = d.id
+            ORDER BY d.nombre ASC, m.nombre ASC
+        ");
+        $catalogosGeo = $stmtCat->fetchAll(PDO::FETCH_ASSOC);
+
+        if (empty($catalogosGeo)) {
+            // Fallback por si aún no se sincronizó la tabla c807_*
+            $stmtCat = $db->query("
+                SELECT d.nombre AS departamento, m.nombre AS municipio, 'El Salvador' AS pais
+                FROM departamentos d
+                INNER JOIN municipios m ON m.id_departamento = d.id
+                LEFT JOIN paises p ON p.id = d.id_pais
+                WHERE p.nombre LIKE '%Salvador%' OR d.id_pais = 2
+                ORDER BY d.nombre ASC, m.nombre ASC
+            ");
+            $catalogosGeo = $stmtCat->fetchAll(PDO::FETCH_ASSOC);
+        }
+    } else {
+        // Cliente estándar: cargar catálogo general de su país o general
+        $stmtCat = $db->query("
+            SELECT d.nombre AS departamento, m.nombre AS municipio, IFNULL(p.nombre, 'General') AS pais
+            FROM departamentos d
+            INNER JOIN municipios m ON m.id_departamento = d.id
+            LEFT JOIN paises p ON p.id = d.id_pais
+            ORDER BY p.nombre ASC, d.nombre ASC, m.nombre ASC
+        ");
+        $catalogosGeo = $stmtCat->fetchAll(PDO::FETCH_ASSOC);
+    }
+} catch (Exception $e) {
+    $catalogosGeo = [];
+    $esClienteMailAmericasSV = false;
+    $esClienteC807 = false;
+}
+
 // ── Fila de ejemplo ─────────────────────────────────────────────────────────
-$ejemplo = [
+$ejemplo = $esClienteMailAmericasSV ? [
+    '28028424',                                                    // A: numero_orden
+    date('d/m/Y'),                                                 // B: fecha_ingreso
+    'Juan Pérez García',                                           // C: destinatario
+    '50371234567',                                                 // D: telefono
+    'Colonia Escalón, Calle El Mirador #123',                      // E: direccion
+    'Entregar en horario laboral',                                 // F: comentario
+    'Centro',                                                      // G: zona
+    '1501',                                                        // H: codigo_postal
+    'El Salvador',                                                 // I: pais
+    'La Libertad',                                                 // J: departamento
+    'Santa Tecla',                                                 // K: municipio
+    'Colonia Escalón',                                             // L: barrio
+    '',                                                            // M: entre_calles
+    'En ruta o proceso',                                           // N: estado
+    '',                                                            // O: fecha_entrega
+    '25',                                                          // P: precio_total_local
+    'USD',                                                         // Q: moneda
+    $idClienteLogueado,                                            // R: cliente (ID)
+    '12',                                                          // S: id_proveedor
+    '0',                                                           // T: es_combo
+    // Datos de Recolección (Origen - Opcionales)
+    '', '', '', '', '', '', '',
+    // Productos
+    'PRODUCTO EJEMPLO',     '1',
+    '',                     '',
+    '',                     '',
+    '',                     '',
+    '',                     '',
+] : [
     '28028424',                                                    // A: numero_orden
     '26/05/2025',                                                  // B: fecha_ingreso
     'Juan Pérez García',                                           // C: destinatario
@@ -272,109 +367,104 @@ foreach ([2, 15] as $fecCol) {
         ->getNumberFormat()->setFormatCode('DD/MM/YYYY');
 }
 
-// ── Obtener catálogos geográficos según integración del cliente ──────────────
-try {
-    $db = (new Conexion())->conectar();
-
-    // 1. Detectar si el cliente actual tiene una regla activa con C807
-    $esClienteC807 = false;
-    if (!empty($idClienteLogueado)) {
-        $stmtC807 = $db->prepare("
-            SELECT 1 
-            FROM forwarding_rules fr
-            INNER JOIN forwarding_providers fp ON fp.id = fr.id_provider
-            WHERE fr.id_cliente = :id_cliente AND fp.slug = 'c807' AND fr.activo = 1 AND fp.activo = 1
-            LIMIT 1
-        ");
-        $stmtC807->execute([':id_cliente' => $idClienteLogueado]);
-        $esClienteC807 = (bool)$stmtC807->fetchColumn();
-    }
-
-    if ($esClienteC807) {
-        // Exclusivo C807: Cargar únicamente catálogo oficial de C807
-        $stmtCat = $db->query("
-            SELECT d.nombre AS departamento, m.nombre AS municipio, 'El Salvador' AS pais
-            FROM c807_departamentos d
-            INNER JOIN c807_municipios m ON m.c807_departamento_id = d.id
-            ORDER BY d.nombre ASC, m.nombre ASC
-        ");
-        $catalogosGeo = $stmtCat->fetchAll(PDO::FETCH_ASSOC);
-
-        if (empty($catalogosGeo)) {
-            // Fallback por si aún no se sincronizó la tabla c807_*
-            $stmtCat = $db->query("
-                SELECT d.nombre AS departamento, m.nombre AS municipio, 'El Salvador' AS pais
-                FROM departamentos d
-                INNER JOIN municipios m ON m.id_departamento = d.id
-                LEFT JOIN paises p ON p.id = d.id_pais
-                WHERE p.nombre LIKE '%Salvador%' OR d.id_pais = 2
-                ORDER BY d.nombre ASC, m.nombre ASC
-            ");
-            $catalogosGeo = $stmtCat->fetchAll(PDO::FETCH_ASSOC);
-        }
-    } else {
-        // Cliente estándar: cargar catálogo general de su país o general
-        $stmtCat = $db->query("
-            SELECT d.nombre AS departamento, m.nombre AS municipio, IFNULL(p.nombre, 'General') AS pais
-            FROM departamentos d
-            INNER JOIN municipios m ON m.id_departamento = d.id
-            LEFT JOIN paises p ON p.id = d.id_pais
-            ORDER BY p.nombre ASC, d.nombre ASC, m.nombre ASC
-        ");
-        $catalogosGeo = $stmtCat->fetchAll(PDO::FETCH_ASSOC);
-    }
-} catch (Exception $e) {
-    $catalogosGeo = [];
-    $esClienteC807 = false;
-}
-
 // ── Hoja de Catálogos Geográficos ───────────────────────────────────────────
 $catSheet = $spreadsheet->createSheet();
 $catSheet->setTitle('Catálogos');
 
-$catSheet->getStyle('A1:C1')->applyFromArray([
-    'fill' => ['fillType' => Fill::FILL_SOLID, 'startColor' => ['rgb' => '1D6A3A']],
-    'font' => ['color' => ['rgb' => 'FFFFFF'], 'bold' => true, 'size' => 11, 'name' => 'Calibri'],
-    'alignment' => ['horizontal' => Alignment::HORIZONTAL_CENTER],
-]);
-
-$catSheet->setCellValue('A1', 'DEPARTAMENTO');
-$catSheet->setCellValue('B1', 'MUNICIPIO');
-$catSheet->setCellValue('C1', 'PAÍS');
-
-$catSheet->getColumnDimension('A')->setWidth(25);
-$catSheet->getColumnDimension('B')->setWidth(30);
-$catSheet->getColumnDimension('C')->setWidth(20);
-
 $rowCat = 2;
 $uniqueDeptos = [];
-foreach ($catalogosGeo as $cg) {
-    $dep = trim($cg['departamento']);
-    $mun = trim($cg['municipio']);
-    $pais = trim($cg['pais']);
-    
-    $catSheet->setCellValue("A{$rowCat}", $dep);
-    $catSheet->setCellValue("B{$rowCat}", $mun);
-    $catSheet->setCellValue("C{$rowCat}", $pais);
-    
-    if ($dep !== '' && !in_array($dep, $uniqueDeptos, true)) {
-        $uniqueDeptos[] = $dep;
-    }
-    $rowCat++;
-}
 
-// Columna E con departamentos únicos para lista desplegable
-$catSheet->getStyle('E1')->applyFromArray([
-    'fill' => ['fillType' => Fill::FILL_SOLID, 'startColor' => ['rgb' => '1F4E79']],
-    'font' => ['color' => ['rgb' => 'FFFFFF'], 'bold' => true, 'size' => 11, 'name' => 'Calibri'],
-    'alignment' => ['horizontal' => Alignment::HORIZONTAL_CENTER],
-]);
-$catSheet->setCellValue('E1', 'DEPTOS ÚNICOS');
-$catSheet->getColumnDimension('E')->setWidth(25);
+if ($esClienteMailAmericasSV) {
+    $catSheet->getStyle('A1:E1')->applyFromArray([
+        'fill' => ['fillType' => Fill::FILL_SOLID, 'startColor' => ['rgb' => '1D6A3A']],
+        'font' => ['color' => ['rgb' => 'FFFFFF'], 'bold' => true, 'size' => 11, 'name' => 'Calibri'],
+        'alignment' => ['horizontal' => Alignment::HORIZONTAL_CENTER],
+    ]);
+
+    $catSheet->setCellValue('A1', 'DEPARTAMENTO');
+    $catSheet->setCellValue('B1', 'MUNICIPIO');
+    $catSheet->setCellValue('C1', 'CÓDIGO POSTAL');
+    $catSheet->setCellValue('D1', 'TIEMPO DE ENTREGA');
+    $catSheet->setCellValue('E1', 'PAÍS');
+
+    $catSheet->getColumnDimension('A')->setWidth(24);
+    $catSheet->getColumnDimension('B')->setWidth(30);
+    $catSheet->getColumnDimension('C')->setWidth(16);
+    $catSheet->getColumnDimension('D')->setWidth(20);
+    $catSheet->getColumnDimension('E')->setWidth(18);
+
+    foreach ($catalogosGeo as $cg) {
+        $dep    = trim((string)($cg['departamento'] ?? ''));
+        $mun    = trim((string)($cg['municipio'] ?? $cg['ciudad'] ?? ''));
+        $cp     = trim((string)($cg['codigo_postal'] ?? ''));
+        $tiempo = trim((string)($cg['tiempo_entrega'] ?? ''));
+        $pais   = trim((string)($cg['pais'] ?? 'El Salvador'));
+
+        $catSheet->setCellValue("A{$rowCat}", $dep);
+        $catSheet->setCellValue("B{$rowCat}", $mun);
+        $catSheet->setCellValueExplicit("C{$rowCat}", $cp, \PhpOffice\PhpSpreadsheet\Cell\DataType::TYPE_STRING);
+        $catSheet->setCellValue("D{$rowCat}", $tiempo);
+        $catSheet->setCellValue("E{$rowCat}", $pais);
+
+        if ($dep !== '' && !in_array($dep, $uniqueDeptos, true)) {
+            $uniqueDeptos[] = $dep;
+        }
+        $rowCat++;
+    }
+
+    // Columna G con departamentos únicos para lista desplegable
+    $uniqueDeptoCol = 'G';
+    $catSheet->getStyle('G1')->applyFromArray([
+        'fill' => ['fillType' => Fill::FILL_SOLID, 'startColor' => ['rgb' => '1F4E79']],
+        'font' => ['color' => ['rgb' => 'FFFFFF'], 'bold' => true, 'size' => 11, 'name' => 'Calibri'],
+        'alignment' => ['horizontal' => Alignment::HORIZONTAL_CENTER],
+    ]);
+    $catSheet->setCellValue('G1', 'DEPTOS ÚNICOS');
+    $catSheet->getColumnDimension('G')->setWidth(25);
+} else {
+    $catSheet->getStyle('A1:C1')->applyFromArray([
+        'fill' => ['fillType' => Fill::FILL_SOLID, 'startColor' => ['rgb' => '1D6A3A']],
+        'font' => ['color' => ['rgb' => 'FFFFFF'], 'bold' => true, 'size' => 11, 'name' => 'Calibri'],
+        'alignment' => ['horizontal' => Alignment::HORIZONTAL_CENTER],
+    ]);
+
+    $catSheet->setCellValue('A1', 'DEPARTAMENTO');
+    $catSheet->setCellValue('B1', 'MUNICIPIO');
+    $catSheet->setCellValue('C1', 'PAÍS');
+
+    $catSheet->getColumnDimension('A')->setWidth(25);
+    $catSheet->getColumnDimension('B')->setWidth(30);
+    $catSheet->getColumnDimension('C')->setWidth(20);
+
+    foreach ($catalogosGeo as $cg) {
+        $dep = trim($cg['departamento']);
+        $mun = trim($cg['municipio']);
+        $pais = trim($cg['pais']);
+
+        $catSheet->setCellValue("A{$rowCat}", $dep);
+        $catSheet->setCellValue("B{$rowCat}", $mun);
+        $catSheet->setCellValue("C{$rowCat}", $pais);
+
+        if ($dep !== '' && !in_array($dep, $uniqueDeptos, true)) {
+            $uniqueDeptos[] = $dep;
+        }
+        $rowCat++;
+    }
+
+    // Columna E con departamentos únicos para lista desplegable
+    $uniqueDeptoCol = 'E';
+    $catSheet->getStyle('E1')->applyFromArray([
+        'fill' => ['fillType' => Fill::FILL_SOLID, 'startColor' => ['rgb' => '1F4E79']],
+        'font' => ['color' => ['rgb' => 'FFFFFF'], 'bold' => true, 'size' => 11, 'name' => 'Calibri'],
+        'alignment' => ['horizontal' => Alignment::HORIZONTAL_CENTER],
+    ]);
+    $catSheet->setCellValue('E1', 'DEPTOS ÚNICOS');
+    $catSheet->getColumnDimension('E')->setWidth(25);
+}
 
 $rowUD = 2;
 foreach ($uniqueDeptos as $ud) {
-    $catSheet->setCellValue("E{$rowUD}", $ud);
+    $catSheet->setCellValue("{$uniqueDeptoCol}{$rowUD}", $ud);
     $rowUD++;
 }
 
@@ -393,31 +483,41 @@ for ($r = 2; $r <= 200; $r++) {
     $validation->setShowDropDown(true);
     $validation->setErrorTitle('Departamento de Catálogo');
     $validation->setError('Selecciona un departamento de la lista o consulta la pestaña Catálogos.');
-    $validation->setFormula1("'Catálogos'!\$E\$2:\$E\${$totalDeptosUnicos}");
+    $validation->setFormula1("'Catálogos'!\${$uniqueDeptoCol}\$2:\${$uniqueDeptoCol}\${$totalDeptosUnicos}");
 }
 
 // ── Hoja de instrucciones ────────────────────────────────────────────────────
 $instrSheet = $spreadsheet->createSheet();
 $instrSheet->setTitle('Instrucciones');
 
+$requiereDeptoMuniSV = ($esClienteC807 || $esClienteMailAmericasSV);
+$textoDeptoExtra = $esClienteMailAmericasSV
+    ? ' Requerido para cobertura MailAmericas El Salvador.'
+    : ($esClienteC807 ? ' Requerido para C807.' : '');
+$textoNotaCobertura = $esClienteMailAmericasSV
+    ? '• Cobertura MailAmericas El Salvador: DEPARTAMENTO y MUNICIPIO son obligatorios. Si dejas Código Postal vacío, el sistema lo asignará automáticamente desde la pestaña "Catálogos" (donde también puedes ver el TIEMPO DE ENTREGA: Next day / 48 horas).'
+    : ($esClienteC807
+        ? '• Envíos para C807 / El Salvador: DEPARTAMENTO y MUNICIPIO son obligatorios para rutear la entrega.'
+        : '• Puedes consultar la pestaña "Catálogos" para verificar departamentos y municipios válidos.');
+
 $instrucciones = [
     ['CAMPO / COLUMNA',        'REQ.',  'DESCRIPCIÓN Y VALORES ACEPTADOS'],
     ['A: numero_orden',        'SÍ',    'ID externo único del pedido (número entero). Ej: 28028424'],
     ['B: fecha_ingreso',       'No',    'Fecha de ingreso en formato DD/MM/YYYY. Ej: 26/05/2025'],
     ['C: destinatario',        'SÍ',    'Nombre completo del destinatario'],
-    ['D: telefono',            'SÍ',    'Teléfono con código de país. Ej: 50245173646'],
+    ['D: telefono',            'SÍ',    $esClienteMailAmericasSV ? 'Teléfono con código de país. Ej: 50371234567' : 'Teléfono con código de país. Ej: 50245173646'],
     ['E: direccion',           'SÍ',    'Dirección completa de entrega'],
     ['F: comentario',          'SÍ',    'Notas de entrega o coordenadas GPS. Ej: 14.302022, -90.799585'],
     ['G: zona',                'No',    'Zona de reparto. Ej: Norte, Sur, Centro'],
-    ['H: codigo_postal',       'No',    'Código postal. Ej: GT3155'],
+    ['H: codigo_postal',       'No',    $esClienteMailAmericasSV ? 'Código postal de 4 dígitos (Ej: 1501). Opcional: se completa automáticamente según Departamento y Municipio de "Catálogos".' : 'Código postal. Ej: GT3155'],
     ['I: pais',                'No',    'País en texto libre. Ej: El Salvador, Guatemala'],
-    ['J: departamento',        $esClienteC807 ? 'SÍ*' : 'No', 'Departamento de entrega. Usa el desplegable o consulta la pestaña "Catálogos".' . ($esClienteC807 ? ' Requerido para C807.' : '')],
-    ['K: municipio',           $esClienteC807 ? 'SÍ*' : 'No', 'Municipio de entrega. Debe coincidir con el catálogo en la pestaña "Catálogos".' . ($esClienteC807 ? ' Requerido para C807.' : '')],
+    ['J: departamento',        $requiereDeptoMuniSV ? 'SÍ*' : 'No', 'Departamento de entrega. Usa el desplegable o consulta la pestaña "Catálogos".' . $textoDeptoExtra],
+    ['K: municipio',           $requiereDeptoMuniSV ? 'SÍ*' : 'No', 'Municipio de entrega. Debe coincidir con el catálogo en la pestaña "Catálogos".' . $textoDeptoExtra],
     ['L: barrio',              'No',    'Barrio o colonia en texto libre'],
     ['M: entre_calles',        'No',    'Referencia de calles cruzadas'],
     ['N: estado',              'No',    'Nombre del estado del pedido. Ej: En ruta o proceso, Pendiente'],
     ['O: fecha_entrega',       'No',    'Fecha de entrega prometida en formato DD/MM/YYYY'],
-    ['P: precio_total_local',  'SÍ',    'Precio total en moneda local (número mayor a 0). Ej: 870'],
+    ['P: precio_total_local',  'SÍ',    $esClienteMailAmericasSV ? 'Precio total en moneda local (número mayor a 0). Ej: 25' : 'Precio total en moneda local (número mayor a 0). Ej: 870'],
     ['Q: moneda',              'No',    'Código de moneda. Ej: USD, GTQ'],
     ['R: cliente',             'SÍ',    'ID numérico del cliente dueño del pedido (pre-rellenado en la plantilla)'],
     ['S: id_proveedor',        'SÍ',    'ID numérico del proveedor de mensajería'],
@@ -436,7 +536,7 @@ $instrucciones = [
     ['AJ-AK: Producto 5 / Cantidad 5', 'No',  'Quinto producto (opcional).'],
     ['', '', ''],
     ['⚠️ NOTAS IMPORTANTES', '', ''],
-    ['', '', $esClienteC807 ? '• Envíos para C807 / El Salvador: DEPARTAMENTO y MUNICIPIO son obligatorios para rutear la entrega.' : '• Puedes consultar la pestaña "Catálogos" para verificar departamentos y municipios válidos.'],
+    ['', '', $textoNotaCobertura],
     ['', '', '• Consulta la pestaña "Catálogos" para copiar los nombres exactos de departamentos y municipios.'],
     ['', '', '• Recolección (Origen): es 100% opcional. Si se llena cualquier campo de recolección, país, departamento, municipio y dirección son obligatorios.'],
     ['', '', '• Los productos deben existir previamente en el sistema.'],
