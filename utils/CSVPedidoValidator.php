@@ -217,15 +217,15 @@ class CSVPedidoValidator
             $cp    = trim((string)($row['codigo_postal'] ?? $row['postalCode'] ?? ''));
 
             if ($muni === '' && $cp === '') {
-                $advertencias[] = "MailAmericas SV: Falta municipio/ciudad o código postal de cobertura (consulta la pestaña Catálogos).";
+                $advertencias[] = "RutaexLatam SV: Falta municipio/ciudad o código postal de cobertura (consulta la pestaña Catálogos).";
             } else {
                 $geo = MailAmericasSVCatalogService::resolverDesdeCampos($depto, $muni, $cp);
                 if (empty($geo['found'])) {
-                    $advertencias[] = "MailAmericas SV: " . ($geo['message'] ?? "El municipio '{$muni}' / CP '{$cp}' no coincide con la cobertura oficial.");
+                    $advertencias[] = "RutaexLatam SV: " . ($geo['message'] ?? "El municipio '{$muni}' / CP '{$cp}' no coincide con la cobertura oficial.");
                 } elseif ($cp !== '') {
                     $cpNorm = MailAmericasSVCatalogService::normalizarCodigoPostal($cp);
                     if ($cpNorm !== $geo['codigo_postal']) {
-                        $advertencias[] = "MailAmericas SV: El código postal '{$cp}' no coincide con el oficial para {$geo['ciudad']}, {$geo['departamento']} ({$geo['codigo_postal']}); se corregirá automáticamente.";
+                        $advertencias[] = "RutaexLatam SV: El código postal '{$cp}' no coincide con el oficial para {$geo['ciudad']}, {$geo['departamento']} ({$geo['codigo_postal']}); se corregirá automáticamente.";
                     }
                 }
             }

@@ -177,10 +177,8 @@ endif;
                                         <div class="col-md-6 mb-3">
                                             <label for="default_departamento" class="form-label">
                                                 Departamento por defecto
-                                                <?php if ($esMailAmericasSVModal && isSuperAdmin()): ?>
-                                                    <span class="badge bg-success ms-1" style="font-size:0.75rem;">MailAmericas SV</span>
-                                                <?php elseif ($esC807Modal && isSuperAdmin()): ?>
-                                                    <span class="badge bg-primary ms-1" style="font-size:0.75rem;">C807 / El Salvador</span>
+                                                <?php if (($esMailAmericasSVModal || $esC807Modal) && isSuperAdmin()): ?>
+                                                    <span class="badge bg-success ms-1" style="font-size:0.75rem;">RutaexLatam SV</span>
                                                 <?php endif; ?>
                                             </label>
                                             <select name="default_departamento" id="default_departamento" class="form-select select2-searchable" data-placeholder="Seleccionar departamento...">
@@ -195,10 +193,8 @@ endif;
                                         <div class="col-md-6 mb-3">
                                             <label for="default_municipio" class="form-label">
                                                 Municipio por defecto
-                                                <?php if ($esMailAmericasSVModal && isSuperAdmin()): ?>
-                                                    <span class="badge bg-success ms-1" style="font-size:0.75rem;">MailAmericas SV</span>
-                                                <?php elseif ($esC807Modal && isSuperAdmin()): ?>
-                                                    <span class="badge bg-primary ms-1" style="font-size:0.75rem;">C807 / El Salvador</span>
+                                                <?php if (($esMailAmericasSVModal || $esC807Modal) && isSuperAdmin()): ?>
+                                                    <span class="badge bg-success ms-1" style="font-size:0.75rem;">RutaexLatam SV</span>
                                                 <?php endif; ?>
                                             </label>
                                             <select name="default_municipio" id="default_municipio" class="form-select select2-searchable" data-placeholder="Seleccionar municipio...">

@@ -366,7 +366,7 @@ class MailAmericasSVCatalogService
             'cobertura'         => (int)$row['cobertura'] === 1,
             'tiempo_entrega'    => (string)$row['tiempo_entrega'],
             'matched_by'        => $matchedBy,
-            'message'           => "Cobertura MailAmericas SV: {$row['ciudad']}, {$row['departamento']} ({$row['departamento_iso']}) — CP {$row['codigo_postal']}",
+            'message'           => "Cobertura RutaexLatam SV: {$row['ciudad']}, {$row['departamento']} ({$row['departamento_iso']}) — CP {$row['codigo_postal']}",
         ], $extra);
     }
 
@@ -431,7 +431,7 @@ class MailAmericasSVCatalogService
             return [
                 'found'     => false,
                 'ambiguous' => false,
-                'message'   => 'Municipio/ciudad vacío para resolver en cobertura MailAmericas SV.',
+                'message'   => 'Municipio/ciudad vacío para resolver en cobertura RutaexLatam SV.',
             ];
         }
 
@@ -440,7 +440,7 @@ class MailAmericasSVCatalogService
             return [
                 'found'     => false,
                 'ambiguous' => false,
-                'message'   => 'El catálogo mailamericas_sv_cobertura está vacío o no disponible.',
+                'message'   => 'El catálogo de cobertura RutaexLatam SV está vacío o no disponible.',
             ];
         }
 
@@ -504,7 +504,7 @@ class MailAmericasSVCatalogService
                 'found'      => false,
                 'ambiguous'  => true,
                 'candidates' => $globalMatches,
-                'message'    => "Municipio '{$rawCity}' coincide con múltiples departamentos en MailAmericas SV: " . implode(', ', $deptos) . '. Especifica el departamento.',
+                'message'    => "Municipio '{$rawCity}' coincide con múltiples departamentos en RutaexLatam SV: " . implode(', ', $deptos) . '. Especifica el departamento.',
             ];
         }
 
@@ -529,7 +529,7 @@ class MailAmericasSVCatalogService
         return [
             'found'     => false,
             'ambiguous' => false,
-            'message'   => "No se encontró '{$rawCity}'" . ($departamento !== '' ? " (Depto: '{$departamento}')" : '') . " en la cobertura oficial de MailAmericas El Salvador.",
+            'message'   => "No se encontró '{$rawCity}'" . ($departamento !== '' ? " (Depto: '{$departamento}')" : '') . " en la cobertura oficial de RutaexLatam SV.",
         ];
     }
 
@@ -545,7 +545,7 @@ class MailAmericasSVCatalogService
             return [
                 'found'     => false,
                 'ambiguous' => false,
-                'message'   => 'Código postal vacío para resolver en MailAmericas SV.',
+                'message'   => 'Código postal vacío para resolver en RutaexLatam SV.',
             ];
         }
 
@@ -554,7 +554,7 @@ class MailAmericasSVCatalogService
             return [
                 'found'     => false,
                 'ambiguous' => false,
-                'message'   => 'El catálogo mailamericas_sv_cobertura está vacío o no disponible.',
+                'message'   => 'El catálogo de cobertura RutaexLatam SV está vacío o no disponible.',
             ];
         }
 
@@ -569,7 +569,7 @@ class MailAmericasSVCatalogService
             return [
                 'found'     => false,
                 'ambiguous' => false,
-                'message'   => "El código postal '{$codigoPostal}' no pertenece a la cobertura oficial de MailAmericas El Salvador.",
+                'message'   => "El código postal '{$codigoPostal}' no pertenece a la cobertura oficial de RutaexLatam SV.",
             ];
         }
 
@@ -664,7 +664,7 @@ class MailAmericasSVCatalogService
         return [
             'found'     => false,
             'ambiguous' => false,
-            'message'   => 'No se proporcionó municipio/ciudad ni código postal para resolver en MailAmericas SV.',
+            'message'   => 'No se proporcionó municipio/ciudad ni código postal para resolver en RutaexLatam SV.',
         ];
     }
 

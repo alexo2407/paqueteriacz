@@ -492,12 +492,12 @@ $instrSheet->setTitle('Instrucciones');
 
 $requiereDeptoMuniSV = ($esClienteC807 || $esClienteMailAmericasSV);
 $textoDeptoExtra = $esClienteMailAmericasSV
-    ? ' Requerido para cobertura MailAmericas El Salvador.'
-    : ($esClienteC807 ? ' Requerido para C807.' : '');
+    ? ' Requerido para cobertura RutaexLatam SV.'
+    : ($esClienteC807 ? ' Requerido para cobertura RutaexLatam SV.' : '');
 $textoNotaCobertura = $esClienteMailAmericasSV
-    ? '• Cobertura MailAmericas El Salvador: DEPARTAMENTO y MUNICIPIO son obligatorios. Si dejas Código Postal vacío, el sistema lo asignará automáticamente desde la pestaña "Catálogos" (donde también puedes ver el TIEMPO DE ENTREGA: Next day / 48 horas).'
+    ? '• Cobertura RutaexLatam SV: DEPARTAMENTO y MUNICIPIO son obligatorios. Si dejas Código Postal vacío, el sistema lo asignará automáticamente desde la pestaña "Catálogos" (donde también puedes ver el TIEMPO DE ENTREGA: Next day / 48 horas).'
     : ($esClienteC807
-        ? '• Envíos para C807 / El Salvador: DEPARTAMENTO y MUNICIPIO son obligatorios para rutear la entrega.'
+        ? '• Envíos para RutaexLatam SV: DEPARTAMENTO y MUNICIPIO son obligatorios para rutear la entrega.'
         : '• Puedes consultar la pestaña "Catálogos" para verificar departamentos y municipios válidos.');
 
 $instrucciones = [
