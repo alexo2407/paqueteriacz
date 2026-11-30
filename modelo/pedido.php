@@ -4742,9 +4742,11 @@ class PedidosModel
                     p.Location,
                     p.comentario,
                     p.codigo_postal,
+                    p.postalCode,
                     p.fecha_entrega,
                     p.fecha_ingreso,
                     p.precio_total_local,
+                    p.precio_total_usd,
                     p.precio_local,
                     p.id_cliente,
                     p.id_proveedor,
@@ -4773,9 +4775,28 @@ class PedidosModel
                     p.departmentName,
                     p.municipalitiesName,
                     COALESCE(
-                        (SELECT fg.numero_guia FROM forwarding_guias fg WHERE fg.id_pedido = p.id ORDER BY fg.id DESC LIMIT 1),
-                        (SELECT fl.external_order_id FROM forwarding_log fl WHERE fl.id_pedido = p.id AND fl.status = 'success' ORDER BY fl.id DESC LIMIT 1)
-                    ) AS c807_guia
+                        (SELECT fg.numero_guia
+                         FROM forwarding_guias fg
+                         INNER JOIN forwarding_providers fp ON fp.id = fg.id_provider
+                         WHERE fg.id_pedido = p.id AND fp.slug = 'c807'
+                         ORDER BY fg.id DESC LIMIT 1),
+                        (SELECT fl.external_order_id
+                         FROM forwarding_log fl
+                         INNER JOIN forwarding_providers fp ON fp.id = fl.id_provider
+                         WHERE fl.id_pedido = p.id AND fl.status = 'success' AND fp.slug = 'c807'
+                         ORDER BY fl.id DESC LIMIT 1)
+                    ) AS c807_guia,
+                    (SELECT fl.external_order_id
+                     FROM forwarding_log fl
+                     INNER JOIN forwarding_providers fp ON fp.id = fl.id_provider
+                     WHERE fl.id_pedido = p.id AND fl.status = 'success'
+                       AND (fp.slug = 'mailamericas_sv' OR fp.slug LIKE '%mailamericas%')
+                     ORDER BY fl.id DESC LIMIT 1) AS mailamericas_tracking,
+                    (SELECT fp.slug
+                     FROM forwarding_log fl
+                     INNER JOIN forwarding_providers fp ON fp.id = fl.id_provider
+                     WHERE fl.id_pedido = p.id AND fl.status = 'success'
+                     ORDER BY fl.id DESC LIMIT 1) AS forwarding_provider_slug
                 FROM pedidos p
                 INNER JOIN estados_pedidos ep ON ep.id = p.id_estado
                 LEFT JOIN monedas m ON m.id = p.id_moneda
@@ -4826,12 +4847,178 @@ class PedidosModel
                 $prodsByPedido = [];
             }
 
+            // Pre-cargar reglas y catálogo MailAmericas SV en lote para identificar y enriquecer pedidos sin N+1
+            $mlaActiveIds = [];
+            $mlaCatalogAvailable = false;
+            try {
+                $catPath = __DIR__ . '/../services/MailAmericasSVCatalogService.php';
+                if (file_exists($catPath)) {
+                    require_once $catPath;
+                    $mlaCatalogAvailable = true;
+                    $mlaActiveIds = MailAmericasSVCatalogService::obtenerIdsConReglaActiva($db);
+                }
+            } catch (Throwable $e) {
+                $mlaActiveIds = [];
+            }
+
+            $mlaPedidoIds = [];
+            foreach ($pedidos as &$p) {
+                if (empty($p['codigo_postal']) && !empty($p['postalCode'])) {
+                    $p['codigo_postal'] = $p['postalCode'];
+                }
+
+                $esMla = !empty($p['mailamericas_tracking'])
+                    || stripos((string)($p['forwarding_provider_slug'] ?? ''), 'mailamericas') !== false
+                    || stripos((string)($p['courier_service'] ?? ''), 'mailamericas') !== false
+                    || preg_match('/^MLSV/i', trim((string)($p['numero_traking'] ?? ''))) === 1
+                    || in_array((int)($p['id_cliente'] ?? 0), $mlaActiveIds, true)
+                    || in_array((int)($p['id_proveedor'] ?? 0), $mlaActiveIds, true);
+
+                $p['es_mailamericas'] = $esMla;
+                if ($esMla) {
+                    $mlaPedidoIds[] = (int)$p['id'];
+                }
+            }
+            unset($p);
+
+            // Cargar recolección y configuración de remitente (shipper) por lote para pedidos MailAmericas SV
+            $recoleccionesByPedido = [];
+            $mlaDefaultCfg = [];
+            $mlaRuleCfgByCliente = [];
+            if (!empty($mlaPedidoIds)) {
+                try {
+                    $recPath = __DIR__ . '/../services/PedidoRecoleccionService.php';
+                    if (file_exists($recPath)) {
+                        require_once $recPath;
+                        $recoleccionesByPedido = PedidoRecoleccionService::obtenerPorPedidosIds($mlaPedidoIds, $db);
+                    }
+                } catch (Throwable $e) {
+                    $recoleccionesByPedido = [];
+                }
+
+                try {
+                    $stProv = $db->query("
+                        SELECT id, default_config
+                        FROM forwarding_providers
+                        WHERE (slug = 'mailamericas_sv' OR slug LIKE '%mailamericas%') AND activo = 1
+                        ORDER BY (slug = 'mailamericas_sv') DESC, id ASC
+                        LIMIT 1
+                    ");
+                    $provRow = $stProv ? $stProv->fetch(PDO::FETCH_ASSOC) : null;
+                    if ($provRow) {
+                        $mlaDefaultCfg = json_decode((string)($provRow['default_config'] ?? '{}'), true) ?: [];
+                        $stRules = $db->prepare("
+                            SELECT id_cliente, config_override
+                            FROM forwarding_rules
+                            WHERE id_provider = :id_prov AND activo = 1
+                        ");
+                        $stRules->execute([':id_prov' => (int)$provRow['id']]);
+                        while ($rr = $stRules->fetch(PDO::FETCH_ASSOC)) {
+                            $ov = json_decode((string)($rr['config_override'] ?? '{}'), true);
+                            if (is_array($ov) && !empty($rr['id_cliente'])) {
+                                $mlaRuleCfgByCliente[(int)$rr['id_cliente']] = $ov;
+                            }
+                        }
+                    }
+                } catch (Throwable $e) {
+                    $mlaDefaultCfg = [];
+                    $mlaRuleCfgByCliente = [];
+                }
+            }
+
             // Normalizar nombres geográficos, productos y código de moneda ISO por país
             foreach ($pedidos as &$p) {
                 $p['departamento_nombre'] = $p['departamento_nombre_db'] ?: $p['departmentName'];
                 $p['municipio_nombre']    = $p['municipio_nombre_db'] ?: $p['municipalitiesName'];
                 $p['barrio_nombre']       = $p['barrio_nombre_db'] ?: $p['Location'];
                 $p['productos']           = $prodsByPedido[$p['id']] ?? [];
+
+                if (!empty($p['es_mailamericas'])) {
+                    $idCli = (int)($p['id_cliente'] ?? 0);
+                    $idProv = (int)($p['id_proveedor'] ?? 0);
+                    $cfgEff = array_merge(
+                        $mlaDefaultCfg,
+                        $mlaRuleCfgByCliente[$idCli] ?? ($mlaRuleCfgByCliente[$idProv] ?? [])
+                    );
+                    $rec = $recoleccionesByPedido[(int)$p['id']] ?? [];
+
+                    $recDir = trim((string)($rec['direccion'] ?? ''));
+                    $recRef = trim((string)($rec['referencia'] ?? ''));
+                    if ($recDir !== '' && $recRef !== '' && stripos($recDir, $recRef) === false) {
+                        $recDir .= ', ' . $recRef;
+                    }
+
+                    $pickFirst = static function (array $candidates): string {
+                        foreach ($candidates as $val) {
+                            $s = trim((string)$val);
+                            if ($s !== '') {
+                                return $s;
+                            }
+                        }
+                        return '';
+                    };
+
+                    $shipperName = $pickFirst([
+                        $rec['contacto'] ?? '',
+                        $cfgEff['shipper_name'] ?? '',
+                        $cfgEff['store_channel'] ?? '',
+                        $p['remitente_nombre'] ?? '',
+                        'RUTA EX LATAM SV',
+                    ]);
+                    // Marca blanca estricta: nunca exponer nombres de proveedores externos en la etiqueta
+                    if (stripos($shipperName, 'mailamericas') !== false || preg_match('/\bwyn\b/i', $shipperName)) {
+                        $shipperName = 'RUTA EX LATAM SV';
+                    }
+
+                    $shipperAddress = $pickFirst([
+                        $recDir,
+                        $cfgEff['shipper_address1'] ?? '',
+                    ]);
+                    $shipperCity = $pickFirst([
+                        $rec['municipio_nombre'] ?? '',
+                        $cfgEff['shipper_city'] ?? '',
+                        'SAN SALVADOR',
+                    ]);
+                    $shipperStateRaw = $pickFirst([
+                        $rec['departamento_nombre'] ?? '',
+                        $cfgEff['shipper_state'] ?? '',
+                        'SS',
+                    ]);
+
+                    $shipperStateIso = $mlaCatalogAvailable
+                        ? (MailAmericasSVCatalogService::resolverDepartamentoIso($shipperStateRaw) ?: 'SS')
+                        : 'SS';
+                    if (preg_match('/^[A-Za-z]{2}$/', $shipperStateRaw)) {
+                        $shipperStateIso = strtoupper($shipperStateRaw);
+                    }
+
+                    $p['shipper_name']    = $shipperName;
+                    $p['shipper_address'] = $shipperAddress;
+                    $p['shipper_city']    = $shipperCity;
+                    $p['shipper_state']   = $shipperStateIso;
+
+                    // Geografía oficial SV para Consignatario / Destinatario
+                    $depDest = trim((string)($p['departamento_nombre'] ?? ''));
+                    $munDest = trim((string)($p['municipio_nombre'] ?? ''));
+                    $cpDest  = trim((string)($p['codigo_postal'] ?? $p['postalCode'] ?? ''));
+
+                    if ($mlaCatalogAvailable) {
+                        $geo = MailAmericasSVCatalogService::resolverDesdeCampos($depDest, $munDest, $cpDest, $db);
+                        if (!empty($geo['found'])) {
+                            $p['sv_ciudad']        = $geo['ciudad'];
+                            $p['sv_depto_iso']     = $geo['departamento_iso'];
+                            $p['sv_codigo_postal'] = $geo['codigo_postal'];
+                        } else {
+                            $p['sv_ciudad']        = $munDest !== '' ? $munDest : ($depDest !== '' ? $depDest : 'SAN SALVADOR');
+                            $p['sv_depto_iso']     = MailAmericasSVCatalogService::resolverDepartamentoIso($depDest) ?: 'SS';
+                            $p['sv_codigo_postal'] = $cpDest !== '' ? MailAmericasSVCatalogService::normalizarCodigoPostal($cpDest) : '1101';
+                        }
+                    } else {
+                        $p['sv_ciudad']        = $munDest !== '' ? $munDest : 'SAN SALVADOR';
+                        $p['sv_depto_iso']     = 'SS';
+                        $p['sv_codigo_postal'] = $cpDest !== '' ? $cpDest : '1101';
+                    }
+                }
 
                 // Determinar código de moneda normalizado (CRC, USD, NIO, GTQ, COP, MXN, HNL, UYU, ARS)
                 $mCod = strtoupper(trim($p['moneda_codigo'] ?? ''));

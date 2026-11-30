@@ -101,10 +101,34 @@ class ThermalLabelService
     }
 
     /**
+     * Determina si un pedido trabaja con MailAmericas El Salvador (formato marca blanca RutaEx).
+     */
+    private static function esPedidoMailAmericas(array $p): bool
+    {
+        if (!empty($p['es_mailamericas']) || !empty($p['mailamericas_tracking'])) {
+            return true;
+        }
+        $slug = strtolower(trim((string)($p['forwarding_provider_slug'] ?? '')));
+        if ($slug !== '' && strpos($slug, 'mailamericas') !== false) {
+            return true;
+        }
+        $courier = strtolower(trim((string)($p['courier_service'] ?? '')));
+        if ($courier !== '' && strpos($courier, 'mailamericas') !== false) {
+            return true;
+        }
+        $tracking = trim((string)($p['numero_traking'] ?? ''));
+        return $tracking !== '' && preg_match('/^MLSV/i', $tracking) === 1;
+    }
+
+    /**
      * Determina si un pedido corresponde al formato de etiqueta C807 (El Salvador).
      */
     private static function esPedidoC807(array $p): bool
     {
+        if (self::esPedidoMailAmericas($p)) {
+            return false;
+        }
+
         $idCliente = (int)($p['id_cliente'] ?? 0);
         $idPais    = (int)($p['id_pais'] ?? 0);
         $paisIso   = strtoupper(trim($p['pais_iso'] ?? ''));
@@ -123,11 +147,12 @@ class ThermalLabelService
      */
     private static function resolveAdaptiveCanvas(array $p, float $targetW, float $targetH, string $fitMode): array
     {
-        $esC807 = self::esPedidoC807($p);
+        $esMla  = self::esPedidoMailAmericas($p);
+        $esC807 = !$esMla && self::esPedidoC807($p);
         $baseW  = 80.0;
-        $baseH  = $esC807 ? 130.5 : 136.0;
+        $baseH  = $esMla ? 128.0 : ($esC807 ? 130.5 : 136.0);
 
-        if (!$esC807) {
+        if (!$esC807 && !$esMla) {
             $numProd = !empty($p['productos']) && is_array($p['productos']) ? count($p['productos']) : 1;
             $dirLen  = mb_strlen(trim((string)($p['direccion'] ?? '')), 'UTF-8');
             $extraH  = max(0, $numProd - 1) * 4.8 + max(0, ceil($dirLen / 42) - 2) * 3.4;
@@ -243,6 +268,10 @@ class ThermalLabelService
      */
     private static function renderEtiqueta(PDF_Code128 $pdf, array $p, int $indice = 1, int $total = 1, float $canvasW = 80.0, float $canvasH = 145.0)
     {
+        if (self::esPedidoMailAmericas($p)) {
+            self::renderEtiquetaMailAmericas($pdf, $p, $indice, $total, $canvasW, $canvasH);
+            return;
+        }
         if (self::esPedidoC807($p)) {
             self::renderEtiquetaC807($pdf, $p, $indice, $total, $canvasW, $canvasH);
             return;
@@ -676,7 +705,7 @@ class ThermalLabelService
     /**
      * Genera un archivo temporal PNG con el código QR usando chillerlan/php-qrcode
      */
-    private static function generarImagenQR(string $data): ?string
+    private static function generarImagenQR(string $data, int $quietzoneSize = 2): ?string
     {
         try {
             $options = new QROptions([
@@ -685,7 +714,7 @@ class ThermalLabelService
                 'eccLevel'     => QRCode::ECC_M,
                 'scale'        => 8,
                 'imageBase64'  => false,
-                'quietzoneSize'=> 2,
+                'quietzoneSize'=> max(0, $quietzoneSize),
             ]);
 
             $qrcode = new QRCode($options);
@@ -1169,6 +1198,346 @@ class ThermalLabelService
         $pdf->SetXY($x0, $yFoot + (($footH - 4.2) / 2.0));
         $pdf->SetFont('Arial', 'B', round(8.8 * $fScale, 1));
         $pdf->Cell($usableW, 4.2, 'https://rutaex.com/', 0, 1, 'C');
+    }
+
+    /**
+     * Renderiza una etiqueta térmica con el formato operativo de MailAmericas SV
+     * 100% marca blanca RutaEx | Latam (sin exponer nombres ni logos de proveedores externos).
+     */
+    private static function renderEtiquetaMailAmericas(PDF_Code128 $pdf, array $p, int $indice = 1, int $total = 1, float $canvasW = 80.0, float $canvasH = 128.0): void
+    {
+        $marginX = 3.0;
+        $marginY = 3.0;
+        $usableW = max(50.0, $canvasW - ($marginX * 2.0));
+        $usableH = max(80.0, $canvasH - ($marginY * 2.0));
+        $x0      = $marginX;
+        $y0      = $marginY;
+
+        $wScale = $usableW / 74.0;
+        $hScale = $usableH / 122.0;
+        $fScale = max(0.92, min(1.35, sqrt($wScale * $hScale)));
+
+        // Reset de estado gráfico
+        $pdf->SetTextColor(0, 0, 0);
+        $pdf->SetDrawColor(0, 0, 0);
+        $pdf->SetFillColor(0, 0, 0);
+        $pdf->SetLineWidth(0.32);
+
+        // ── Datos del pedido (sanitizando cualquier referencia externa) ────────
+        $numOrden = !empty($p['numero_orden']) ? trim((string)$p['numero_orden']) : 'ORD-' . ($p['id'] ?? 0);
+        $tracking = '';
+        foreach ([$p['mailamericas_tracking'] ?? '', $p['numero_traking'] ?? '', $numOrden] as $cand) {
+            $s = trim((string)$cand);
+            if ($s !== '') {
+                $tracking = $s;
+                break;
+            }
+        }
+        $qrData      = $tracking;
+        $barcodeData = $tracking;
+
+        $rawShipperName = trim((string)($p['shipper_name'] ?? ''));
+        if ($rawShipperName === '') {
+            $rawShipperName = trim((string)($p['remitente_nombre'] ?? ''));
+        }
+        if ($rawShipperName === '' || stripos($rawShipperName, 'mailamericas') !== false || preg_match('/\bwyn\b/i', $rawShipperName)) {
+            $rawShipperName = 'RUTA EX LATAM SV';
+        }
+        $shipperName  = mb_strtoupper($rawShipperName, 'UTF-8');
+        $shipperAddr  = mb_strtoupper(trim((string)($p['shipper_address'] ?? '')), 'UTF-8');
+        $shipperCity  = mb_strtoupper(trim((string)($p['shipper_city'] ?? 'SAN SALVADOR')) ?: 'SAN SALVADOR', 'UTF-8');
+        $shipperState = strtoupper(trim((string)($p['shipper_state'] ?? 'SS')) ?: 'SS');
+
+        $destinatario = trim((string)($p['destinatario'] ?? '')) ?: 'Consignatario Final';
+        $domicilio    = trim((string)($p['direccion'] ?? ''));
+        $telefono     = trim((string)($p['telefono'] ?? '')) ?: 'N/D';
+
+        $cp = trim((string)($p['sv_codigo_postal'] ?? $p['codigo_postal'] ?? $p['postalCode'] ?? ''));
+        if ($cp === '') {
+            $cp = '1101';
+        }
+
+        $ciudadRaw = trim((string)($p['sv_ciudad'] ?? $p['municipio_nombre'] ?? $p['municipalitiesName'] ?? ''));
+        if ($ciudadRaw === '') {
+            $ciudadRaw = 'SAN SALVADOR';
+        }
+        $ciudadUpper = mb_strtoupper($ciudadRaw, 'UTF-8');
+
+        $deptoIso = strtoupper(trim((string)($p['sv_depto_iso'] ?? '')));
+        if ($deptoIso === '') {
+            $depTxt = trim((string)($p['departamento_nombre'] ?? $p['departmentName'] ?? ''));
+            if ($depTxt !== '' && class_exists('MailAmericasSVCatalogService')) {
+                $deptoIso = MailAmericasSVCatalogService::resolverDepartamentoIso($depTxt) ?: 'SS';
+            } else {
+                $deptoIso = 'SS';
+                if ($depTxt !== '') {
+                    $catFile = __DIR__ . '/MailAmericasSVCatalogService.php';
+                    if (file_exists($catFile)) {
+                        require_once $catFile;
+                        $deptoIso = MailAmericasSVCatalogService::resolverDepartamentoIso($depTxt) ?: 'SS';
+                    }
+                }
+            }
+        }
+
+        // Instrucciones: comentario real, o referencia si no viene repetida en domicilio
+        $instrucciones = trim((string)($p['comentario'] ?? ''));
+        if (strcasecmp($instrucciones, 'Sin comentarios') === 0) {
+            $instrucciones = '';
+        }
+        if ($instrucciones === '') {
+            foreach ([$p['betweenStreets'] ?? '', $p['Location'] ?? ''] as $refCand) {
+                $rc = trim((string)$refCand);
+                if ($rc !== '' && ($domicilio === '' || stripos($domicilio, $rc) === false)) {
+                    $instrucciones = $rc;
+                    break;
+                }
+            }
+        }
+
+        // COD
+        $totalCobrar = floatval($p['precio_total_local'] ?? ($p['precio_local'] ?? ($p['precio_total_usd'] ?? 0)));
+        if ($totalCobrar > 0) {
+            $codTexto = 'COD: $' . number_format($totalCobrar, 2, '.', ',') . ' USD';
+        } else {
+            $codTexto = 'COD: $0.00';
+        }
+
+        // ── 1. BLOQUE SUPERIOR: QR DERECHA + LOGO RUTAEX | PRIORITY + SHIPPER ─
+        $qrSize   = round(min($usableW * 0.34, $usableH * 0.215), 2);
+        $qrX      = $x0 + $usableW - $qrSize;
+        $qrY      = $y0;
+        $leftColW = round($usableW - $qrSize - 2.5, 2);
+
+        $tempQr = self::generarImagenQR($qrData, 1);
+        if ($tempQr && file_exists($tempQr)) {
+            $pdf->Image($tempQr, $qrX, $qrY, $qrSize, $qrSize, 'PNG');
+            @unlink($tempQr);
+        }
+
+        // 1.1 Banner Logo "RutaEx | Latam" (#061C4C)
+        $bannerH = round(9.5 * min(1.22, $hScale), 2);
+        $pdf->SetFillColor(6, 28, 76);
+        $pdf->Rect($x0, $y0, $leftColW, $bannerH, 'F');
+
+        $logoFontSize = round(13.2 * $fScale, 1);
+        $pipePad      = 1.8;
+        $pipeThick    = 0.25;
+        while ($logoFontSize > 8.0) {
+            $pdf->SetFont('Arial', 'B', $logoFontSize);
+            $wRuta = $pdf->GetStringWidth('Ruta');
+            $wEx   = $pdf->GetStringWidth('Ex');
+            $pdf->SetFont('Arial', '', $logoFontSize);
+            $wLatam = $pdf->GetStringWidth('Latam');
+            $totalLogoW = $wRuta + $wEx + ($pipePad * 2.0) + $pipeThick + $wLatam;
+            if ($totalLogoW <= ($leftColW - 3.6)) {
+                break;
+            }
+            $logoFontSize = round($logoFontSize - 0.4, 1);
+        }
+        $pdf->SetFont('Arial', 'B', $logoFontSize);
+        $wRuta = $pdf->GetStringWidth('Ruta');
+        $wEx   = $pdf->GetStringWidth('Ex');
+        $pdf->SetFont('Arial', '', $logoFontSize);
+        $wLatam     = $pdf->GetStringWidth('Latam');
+        $totalLogoW = $wRuta + $wEx + ($pipePad * 2.0) + $pipeThick + $wLatam;
+
+        $logoStartX = $x0 + (($leftColW - $totalLogoW) / 2.0);
+        $pdf->SetXY($logoStartX, $y0);
+        $pdf->SetFont('Arial', 'B', $logoFontSize);
+        $pdf->SetTextColor(255, 255, 255);
+        $pdf->Cell($wRuta, $bannerH, 'Ruta', 0, 0, 'L');
+
+        $pdf->SetTextColor(255, 138, 0);
+        $pdf->Cell($wEx, $bannerH, 'Ex', 0, 0, 'L');
+
+        $pipeX = $logoStartX + $wRuta + $wEx + $pipePad;
+        $pdf->SetDrawColor(140, 158, 185);
+        $pdf->SetLineWidth($pipeThick);
+        $pdf->Line($pipeX, $y0 + ($bannerH * 0.22), $pipeX, $y0 + ($bannerH * 0.78));
+
+        $pdf->SetXY($pipeX + $pipeThick + $pipePad, $y0);
+        $pdf->SetFont('Arial', '', $logoFontSize);
+        $pdf->SetTextColor(235, 240, 248);
+        $pdf->Cell($wLatam, $bannerH, 'Latam', 0, 0, 'L');
+
+        // Restaurar colores inmediatamente
+        $pdf->SetTextColor(0, 0, 0);
+        $pdf->SetDrawColor(0, 0, 0);
+        $pdf->SetFillColor(0, 0, 0);
+        $pdf->SetLineWidth(0.32);
+
+        // 1.2 Pill "Priority"
+        $yPill = $y0 + $bannerH + (1.6 * min(1.2, $hScale));
+        $pillW = round($leftColW * 0.74, 2);
+        $pillH = round(5.6 * min(1.2, $hScale), 2);
+
+        $pdf->SetFillColor(28, 28, 28);
+        $pdf->Rect($x0, $yPill, $pillW, $pillH, 'F');
+        $pdf->SetTextColor(255, 255, 255);
+        $pdf->SetFont('Times', 'B', round(9.2 * $fScale, 1));
+        $pdf->SetXY($x0, $yPill);
+        $pdf->Cell($pillW, $pillH, 'Priority', 0, 0, 'C');
+
+        $pdf->SetTextColor(0, 0, 0);
+        $pdf->SetFillColor(0, 0, 0);
+
+        // 1.3 Caja Shipper
+        $yShip = $yPill + $pillH + (2.0 * min(1.2, $hScale));
+        $shipH = round(27.0 * $hScale, 2);
+        $pdf->Rect($x0, $yShip, $leftColW, $shipH);
+
+        $pdf->SetXY($x0 + 2.0, $yShip + (1.2 * $hScale));
+        $pdf->SetFont('Arial', 'B', round(9.5 * $fScale, 1));
+        $pdf->Cell($leftColW - 4.0, 4.0 * $hScale, 'Shipper', 0, 1, 'L');
+
+        $yOrderId  = $yShip + $shipH - (4.6 * $hScale);
+        $shipTextW = $leftColW - 4.0;
+        $shipLineH = 3.05 * min(1.18, $hScale);
+        $curY      = $yShip + (5.8 * $hScale);
+
+        $pdf->SetFont('Times', '', round(7.2 * $fScale, 1));
+        $shipLines = [$shipperName];
+        if ($shipperAddr !== '') {
+            $shipLines[] = self::truncar($shipperAddr, 78);
+        }
+        $shipLines[] = $shipperCity;
+        $shipLines[] = $shipperState;
+
+        foreach ($shipLines as $sLine) {
+            if ($curY + $shipLineH > $yOrderId - 0.5) {
+                break;
+            }
+            $pdf->SetXY($x0 + 2.0, $curY);
+            $pdf->MultiCell($shipTextW, $shipLineH, self::utf8($sLine), 0, 'L');
+            $curY = $pdf->GetY();
+        }
+
+        $ordIso = self::utf8('Order ID: ' . $numOrden);
+        $pdf->SetXY($x0 + 2.0, $yOrderId);
+        self::fitFontSize($pdf, 'Times', 'B', 8.2 * $fScale, 6.5, $ordIso, $shipTextW);
+        $pdf->Cell($shipTextW, 3.8 * $hScale, $ordIso, 0, 0, 'L');
+
+        // ── 2. BLOQUE CENTRAL: CONSIGNATARIO + INSTRUCCIONES + COD ───────────
+        $yConsig = max($yShip + $shipH, $qrY + $qrSize) + (3.0 * $hScale);
+        $consigH = round(32.5 * $hScale, 2);
+        $instrH  = round(11.5 * $hScale, 2);
+        $codH    = round(7.8 * $hScale, 2);
+
+        // Caja blanca superior (CONSIGNATARIO / DESTINATARIO)
+        $pdf->Rect($x0, $yConsig, $usableW, $consigH);
+
+        $pdf->SetXY($x0 + 2.2, $yConsig + (1.6 * $hScale));
+        $pdf->SetFont('Arial', 'B', round(9.5 * $fScale, 1));
+        $pdf->Cell($usableW - 4.4, 4.2 * $hScale, 'CONSIGNATARIO / DESTINATARIO', 0, 1, 'L');
+
+        $fontConsig = round(7.8 * $fScale, 1);
+        $lineConsig = 3.4 * min(1.18, $hScale);
+        $yNom       = $yConsig + (7.2 * $hScale);
+
+        $pdf->SetXY($x0 + 2.2, $yNom);
+        $pdf->SetFont('Times', '', $fontConsig);
+        $nomLbl = 'Nombre: ';
+        $wNomLbl = $pdf->GetStringWidth($nomLbl);
+        $pdf->Cell($wNomLbl, $lineConsig, $nomLbl, 0, 0, 'L');
+        $nomIso = self::utf8(self::truncar($destinatario, 52));
+        self::fitFontSize($pdf, 'Times', '', $fontConsig, 6.4, $nomIso, $usableW - 4.4 - $wNomLbl);
+        $pdf->Cell($usableW - 4.4 - $wNomLbl, $lineConsig, $nomIso, 0, 1, 'L');
+
+        // Domicilio con sangría francesa para CP y Ciudad - Estado
+        $yDom = $yNom + $lineConsig + (0.4 * $hScale);
+        $pdf->SetXY($x0 + 2.2, $yDom);
+        $pdf->SetFont('Times', '', $fontConsig);
+        $domLbl  = 'Domicilio: ';
+        $wDomLbl = $pdf->GetStringWidth($domLbl) + 0.6;
+        $pdf->Cell($wDomLbl, $lineConsig, $domLbl, 0, 0, 'L');
+
+        $xAddr = $x0 + 2.2 + $wDomLbl;
+        $wAddr = ($x0 + $usableW - 2.2) - $xAddr;
+        $yTel  = $yConsig + $consigH - (4.6 * $hScale);
+
+        if ($domicilio !== '') {
+            $pdf->SetXY($xAddr, $yDom);
+            $pdf->MultiCell($wAddr, $lineConsig, self::utf8(self::truncar($domicilio, 110)), 0, 'L');
+            $yAfterDom = $pdf->GetY();
+        } else {
+            $yAfterDom = $yDom + $lineConsig;
+        }
+
+        if ($yAfterDom + $lineConsig <= $yTel - 0.3) {
+            $pdf->SetXY($xAddr, $yAfterDom);
+            $pdf->Cell($wAddr, $lineConsig, self::utf8($cp), 0, 1, 'L');
+            $yAfterCp = $yAfterDom + $lineConsig;
+        } else {
+            $yAfterCp = $yAfterDom;
+        }
+
+        if ($yAfterCp + $lineConsig <= $yTel - 0.2) {
+            $cityLineIso = self::utf8($ciudadUpper . ' - ' . $deptoIso);
+            $pdf->SetXY($xAddr, $yAfterCp);
+            self::fitFontSize($pdf, 'Times', '', $fontConsig, 6.2, $cityLineIso, $wAddr);
+            $pdf->Cell($wAddr, $lineConsig, $cityLineIso, 0, 1, 'L');
+        }
+
+        // Teléfono al pie de Consignatario
+        $pdf->SetXY($x0 + 2.2, $yTel);
+        $pdf->SetFont('Times', '', $fontConsig);
+        $pdf->Cell($usableW - 4.4, $lineConsig, self::utf8('Teléfono: ' . $telefono), 0, 0, 'L');
+
+        // 2.2 Franja negra INSTRUCCIONES:
+        $yInstr = $yConsig + $consigH;
+        $pdf->SetFillColor(28, 28, 28);
+        $pdf->Rect($x0, $yInstr, $usableW, $instrH, 'F');
+        $pdf->SetTextColor(255, 255, 255);
+
+        $pdf->SetXY($x0 + 2.2, $yInstr + (1.4 * $hScale));
+        $pdf->SetFont('Arial', 'B', round(8.3 * $fScale, 1));
+        $pdf->Cell($usableW - 4.4, 3.6 * $hScale, 'INSTRUCCIONES:', 0, 1, 'L');
+
+        if ($instrucciones !== '') {
+            $pdf->SetXY($x0 + 2.2, $yInstr + (5.2 * $hScale));
+            $pdf->SetFont('Times', '', round(7.4 * $fScale, 1));
+            $pdf->MultiCell($usableW - 4.4, 2.9 * $hScale, self::utf8(self::truncar($instrucciones, 92)), 0, 'L');
+        }
+
+        $pdf->SetTextColor(0, 0, 0);
+        $pdf->SetFillColor(0, 0, 0);
+
+        // 2.3 Franja COD
+        $yCod = $yInstr + $instrH;
+        $pdf->Line($x0, $yCod, $x0, $yCod + $codH);
+        $pdf->Line($x0 + $usableW, $yCod, $x0 + $usableW, $yCod + $codH);
+        $pdf->Line($x0, $yCod + $codH, $x0 + ($usableW * 0.44), $yCod + $codH);
+        $pdf->Line($x0 + ($usableW * 0.65), $yCod + $codH, $x0 + $usableW, $yCod + $codH);
+
+        $pdf->SetXY($x0 + 2.2, $yCod + (1.5 * $hScale));
+        $codIso = self::utf8($codTexto);
+        self::fitFontSize($pdf, 'Times', 'B', 9.4 * $fScale, 7.2, $codIso, $usableW * 0.55);
+        $pdf->Cell($usableW * 0.60, 4.8 * $hScale, $codIso, 0, 0, 'L');
+
+        $pdf->SetXY($x0 + $usableW - 14.0, $yCod + (1.5 * $hScale));
+        $pdf->SetFont('Times', 'B', round(10.0 * $fScale, 1));
+        $pdf->Cell(10.5, 4.8 * $hScale, '-', 0, 0, 'R');
+
+        // ── 3. CÓDIGO DE BARRAS CODE 128 + TRACKING ESPACIADO ────────────────
+        $yBar = $yCod + $codH + (3.8 * $hScale);
+        $bcW  = round($usableW * 0.92, 2);
+        $bcX  = $x0 + (($usableW - $bcW) / 2.0);
+        $bcH  = round(13.6 * $hScale, 2);
+
+        $pdf->Code128($bcX, $yBar, $barcodeData, $bcW, $bcH);
+
+        $yBarTxt = $yBar + $bcH + (0.8 * $hScale);
+        $chars   = str_split($barcodeData);
+        $nChars  = count($chars);
+        if ($nChars > 0) {
+            $slotW = $bcW / $nChars;
+            $pdf->SetFont('Arial', '', round(6.8 * $fScale, 1));
+            foreach ($chars as $idxChar => $ch) {
+                $pdf->SetXY($bcX + ($idxChar * $slotW), $yBarTxt);
+                $pdf->Cell($slotW, 3.2 * $hScale, $ch, 0, 0, 'C');
+            }
+        }
     }
 
     /**
