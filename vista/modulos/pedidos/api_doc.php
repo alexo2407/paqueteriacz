@@ -387,6 +387,109 @@ include("vista/includes/header.php");
                         </div>
                     </div>
                 </div>
+
+                <!-- 5. Consultar Permisos de Edición -->
+                <div class="accordion-item">
+                    <h2 class="accordion-header" id="headingApiPermisosGet">
+                        <button class="accordion-button collapsed d-flex align-items-center gap-2" type="button" data-bs-toggle="collapse" data-bs-target="#collapseApiPermisosGet" aria-expanded="false" aria-controls="collapseApiPermisosGet">
+                            <span class="api-method-badge api-method-get">GET</span>
+                            <span class="font-monospace">/api/pedidos/permisos</span>
+                            <span class="text-muted fw-normal small ms-1">— Consultar Permisos de Edición</span>
+                        </button>
+                    </h2>
+                    <div id="collapseApiPermisosGet" class="accordion-collapse collapse" aria-labelledby="headingApiPermisosGet" data-bs-parent="#apiDocAccordion">
+                        <div class="accordion-body">
+                            <p class="small text-muted mb-2">
+                                Permite verificar si la cuenta autenticada tiene habilitado <code>puede_editar_pedidos</code>, conocer la lista de <code>campos_editables</code> permitidos y consultar los <code>estados_terminales_bloqueados</code>. Un <strong>Administrador</strong> puede consultar los permisos de otro usuario enviando opcionalmente <code>?id_usuario=&lt;ID&gt;</code>, <code>?id_cliente=&lt;ID&gt;</code> o <code>?email=&lt;CORREO&gt;</code>.
+                            </p>
+                            <div class="api-code-wrapper mb-3">
+                                <button type="button" class="api-copy-btn" data-copy-target="#codeApiPermisosGet">
+                                    <i class="bi bi-clipboard"></i>Copiar
+                                </button>
+<pre class="api-code-block" id="codeApiPermisosGet"><?= htmlspecialchars("curl -X GET \"{$apiBaseUrl}/pedidos/permisos\" \\\n  -H \"Authorization: Bearer <TOKEN_JWT>\"", ENT_QUOTES, 'UTF-8') ?></pre>
+                            </div>
+                            <div class="small fw-semibold text-muted mb-1">Ejemplo de respuesta (200 OK):</div>
+                            <div class="api-code-wrapper">
+                                <button type="button" class="api-copy-btn" data-copy-target="#codeApiPermisosGetResp">
+                                    <i class="bi bi-clipboard"></i>Copiar
+                                </button>
+<pre class="api-code-block" id="codeApiPermisosGetResp">{
+  "success": true,
+  "message": "Permisos de edición consultados correctamente.",
+  "data": {
+    "id_usuario": <?= (int)($uidApiDoc ?: 45) ?>,
+    "nombre": "<?= htmlspecialchars($nombreUsuarioApi, ENT_QUOTES, 'UTF-8') ?>",
+    "email": "<?= htmlspecialchars($emailUsuarioApi ?: 'cliente@ejemplo.com', ENT_QUOTES, 'UTF-8') ?>",
+    "es_admin": false,
+    "puede_editar_pedidos": true,
+    "puede_editar_pedidos_flag": 1,
+    "puede_agregar_comentarios": true,
+    "todos_los_campos": false,
+    "campos_editables": [
+      "destinatario", "telefono", "correo", "direccion", "zona",
+      "codigo_postal", "postalCode", "id_codigo_postal",
+      "id_pais", "id_departamento", "id_municipio", "id_barrio",
+      "departmentName", "municipalitiesName", "Location", "betweenStreets",
+      "code_city", "latitud", "longitud", "comentario", "fecha_entrega",
+      "peso", "unidad_peso", "bultos", "observaciones_combo", "recoleccion"
+    ],
+    "estados_terminales_bloqueados": [
+      { "id": 3, "nombre": "Entregado" },
+      { "id": 7, "nombre": "Devuelto" },
+      { "id": 14, "nombre": "Entregado-liquidado" },
+      { "id": 15, "nombre": "Devuelto a bodega" },
+      { "id": 17, "nombre": "Cancelado" }
+    ]
+  }
+}</pre>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- 6. Activar / Desactivar Permiso por Cliente (Solo Admin) -->
+                <div class="accordion-item">
+                    <h2 class="accordion-header" id="headingApiPermisosPatch">
+                        <button class="accordion-button collapsed d-flex align-items-center gap-2" type="button" data-bs-toggle="collapse" data-bs-target="#collapseApiPermisosPatch" aria-expanded="false" aria-controls="collapseApiPermisosPatch">
+                            <span class="api-method-badge api-method-patch">PATCH</span>
+                            <span class="font-monospace">/api/pedidos/permisos</span>
+                            <span class="text-muted fw-normal small ms-1">— Activar o Desactivar Permiso por Cliente</span>
+                            <span class="badge bg-danger bg-opacity-10 text-danger border border-danger border-opacity-25 ms-1">Solo Admin</span>
+                        </button>
+                    </h2>
+                    <div id="collapseApiPermisosPatch" class="accordion-collapse collapse" aria-labelledby="headingApiPermisosPatch" data-bs-parent="#apiDocAccordion">
+                        <div class="accordion-body">
+                            <p class="small text-muted mb-2">
+                                Acepta <code>PATCH</code>, <code>PUT</code> o <code>POST</code> y permite a un <strong>Administrador</strong> habilitar (<code>true</code> / <code>1</code>) o deshabilitar (<code>false</code> / <code>0</code>) el permiso <code>puede_editar_pedidos</code> de un cliente identificándolo por <code>id_usuario</code>, <code>id_cliente</code> o <code>email</code>. Registra auditoría automática; las cuentas no administrativas reciben <code>403</code>.
+                            </p>
+                            <div class="api-code-wrapper mb-3">
+                                <button type="button" class="api-copy-btn" data-copy-target="#codeApiPermisosPatch">
+                                    <i class="bi bi-clipboard"></i>Copiar
+                                </button>
+<pre class="api-code-block" id="codeApiPermisosPatch"><?= htmlspecialchars("curl -X PATCH \"{$apiBaseUrl}/pedidos/permisos\" \\\n  -H \"Authorization: Bearer <TOKEN_JWT_ADMIN>\" \\\n  -H \"Content-Type: application/json\" \\\n  -d '{\n    \"email\": \"" . ($emailUsuarioApi ?: 'cliente@ejemplo.com') . "\",\n    \"puede_editar_pedidos\": true\n  }'", ENT_QUOTES, 'UTF-8') ?></pre>
+                            </div>
+                            <div class="small fw-semibold text-muted mb-1">Ejemplo de respuesta (200 OK):</div>
+                            <div class="api-code-wrapper">
+                                <button type="button" class="api-copy-btn" data-copy-target="#codeApiPermisosPatchResp">
+                                    <i class="bi bi-clipboard"></i>Copiar
+                                </button>
+<pre class="api-code-block" id="codeApiPermisosPatchResp">{
+  "success": true,
+  "message": "Permiso puede_editar_pedidos habilitado correctamente para <?= htmlspecialchars($nombreUsuarioApi, ENT_QUOTES, 'UTF-8') ?>.",
+  "data": {
+    "id_usuario": <?= (int)($uidApiDoc ?: 45) ?>,
+    "nombre": "<?= htmlspecialchars($nombreUsuarioApi, ENT_QUOTES, 'UTF-8') ?>",
+    "email": "<?= htmlspecialchars($emailUsuarioApi ?: 'cliente@ejemplo.com', ENT_QUOTES, 'UTF-8') ?>",
+    "puede_editar_pedidos": true,
+    "puede_editar_pedidos_flag": 1,
+    "valor_anterior": 0,
+    "actualizado": true
+  }
+}</pre>
+                            </div>
+                        </div>
+                    </div>
+                </div>
             </div>
 
             <!-- Códigos HTTP -->

@@ -124,6 +124,11 @@ if (preg_match('/\/api\/pedidos\/comentario$/', $path) && ($method === 'POST' ||
     exit;
 }
 
+if (preg_match('/\/api\/pedidos\/permisos$/', $path) && in_array($method, ['GET', 'POST', 'PUT', 'PATCH', 'OPTIONS'], true)) {
+    require_once __DIR__ . '/pedidos/permisos.php';
+    exit;
+}
+
 if (preg_match('/\/api\/pedidos\/reprogramaciones$/', $path) && $method === 'GET') {
     require_once __DIR__ . '/pedidos/reprogramaciones.php';
     exit;
