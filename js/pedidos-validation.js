@@ -440,6 +440,10 @@
             const errors = validateFields(summaryFields);
             showSummaryErrors(errors);
             if (errors.length > 0) {
+                const boxErr = document.getElementById('formErrors');
+                if (boxErr && typeof boxErr.scrollIntoView === 'function') {
+                    boxErr.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                }
                 return false;
             }
 
@@ -526,6 +530,7 @@
         const form = document.getElementById('formEditarPedido');
         if (!form) return;
 
+        const isClientMode = form.dataset.clientMode === '1';
         const productoSelect = document.getElementById('producto_id');
         const cantidadInput = document.getElementById('cantidad_producto');
         const monedaSelect = document.getElementById('moneda');
@@ -553,88 +558,105 @@
             return Number.isNaN(num) ? NaN : num;
         };
 
-        const summaryFields = [
-            { id: 'producto_id', fn: v => v !== null && v !== '', msg: 'Por favor, selecciona un producto.' },
-            { id: 'cantidad_producto', fn: v => v !== '' && Number.isInteger(Number(v)) && Number(v) >= 1, msg: 'La cantidad debe ser al menos 1.' },
-            { id: 'precio_local', fn: v => v === '' || validarDecimal(v), msg: 'Precio local inválido.' },
-            { id: 'moneda', fn: v => v !== null && v !== '', msg: 'Selecciona una moneda.' }
-        ];
+        let summaryFields;
+        if (isClientMode) {
+            summaryFields = [
+                { id: 'destinatario', fn: v => v !== null && v.trim().length >= 2, msg: 'El destinatario debe tener al menos 2 caracteres.' },
+                { id: 'telefono', fn: v => v !== null && v.trim().length >= 7, msg: 'El teléfono debe tener al menos 7 caracteres.' },
+                { id: 'direccion', fn: v => v !== null && v.trim().length >= 3, msg: 'La dirección debe tener al menos 3 caracteres.' }
+            ];
+        } else {
+            summaryFields = [
+                { id: 'producto_id', fn: v => v !== null && v !== '', msg: 'Por favor, selecciona un producto.' },
+                { id: 'cantidad_producto', fn: v => v !== '' && Number.isInteger(Number(v)) && Number(v) >= 1, msg: 'La cantidad debe ser al menos 1.' },
+                { id: 'precio_local', fn: v => v === '' || validarDecimal(v), msg: 'Precio local inválido.' },
+                { id: 'moneda', fn: v => v !== null && v !== '', msg: 'Selecciona una moneda.' }
+            ];
 
-        // Solo validar proveedor si el campo es un select visible (no hidden input)
-        const proveedorFieldEdit = document.getElementById('proveedor');
-        if (proveedorFieldEdit && proveedorFieldEdit.tagName === 'SELECT') {
-            summaryFields.push({ id: 'proveedor', fn: v => v !== null && v !== '', msg: 'Selecciona un proveedor.' });
-        }
+            // Solo validar proveedor si el campo es un select visible (no hidden input)
+            const proveedorFieldEdit = document.getElementById('proveedor');
+            if (proveedorFieldEdit && proveedorFieldEdit.tagName === 'SELECT') {
+                summaryFields.push({ id: 'proveedor', fn: v => v !== null && v !== '', msg: 'Selecciona un proveedor.' });
+            }
 
-        // If the form uses multiple product rows (productos[]), validate them instead
-        const productosContainerEd = document.getElementById('productosContainer');
-        if (productosContainerEd) {
-            summaryFields.push({
-                id: 'productos',
-                fn: function () {
-                    const rows = productosContainerEd.querySelectorAll('.producto-row');
-                    if (!rows || rows.length === 0) return false;
-                    for (let i = 0; i < rows.length; i++) {
-                        const sel = rows[i].querySelector('.producto-select');
-                        const qty = rows[i].querySelector('.producto-cantidad');
-                        if (!sel || !qty) return false;
-                        const val = sel.value;
-                        const qv = qty.value;
-                        if (!val || val === '') return false;
-                        const num = Number(qv);
-                        if (!Number.isInteger(num) || num < 1) return false;
-                    }
-                    return true;
-                },
-                msg: 'Agrega al menos un producto con cantidad válida.'
-            });
+            // If the form uses multiple product rows (productos[]), validate them instead
+            const productosContainerEd = document.getElementById('productosContainer');
+            if (productosContainerEd) {
+                summaryFields.push({
+                    id: 'productos',
+                    fn: function () {
+                        const rows = productosContainerEd.querySelectorAll('.producto-row');
+                        if (!rows || rows.length === 0) return false;
+                        for (let i = 0; i < rows.length; i++) {
+                            const sel = rows[i].querySelector('.producto-select');
+                            const qty = rows[i].querySelector('.producto-cantidad');
+                            if (!sel || !qty) return false;
+                            const val = sel.value;
+                            const qv = qty.value;
+                            if (!val || val === '') return false;
+                            const num = Number(qv);
+                            if (!Number.isInteger(num) || num < 1) return false;
+                        }
+                        return true;
+                    },
+                    msg: 'Agrega al menos un producto con cantidad válida.'
+                });
+            }
         }
 
         attachRealtime(summaryFields);
 
-        // Rellenar precio desde producto si está vacío
-        if (productoSelect) {
-            const fillFromProduct = function (force) {
-                const usd = getProductoUsd();
-                if (!Number.isNaN(usd) && (force || (precioUsdInput && precioUsdInput.value.trim() === ''))) {
-                    if (precioUsdInput) precioUsdInput.value = usd.toFixed(2);
-                    // si tenemos tasa, calcular local
-                    const tasa = getTasaMoneda();
-                    if (!Number.isNaN(tasa) && tasa > 0 && precioLocalInput) {
-                        precioLocalInput.value = (usd * tasa).toFixed(2);  // USD × tasa = Local
+        if (!isClientMode) {
+            // Rellenar precio desde producto si está vacío
+            if (productoSelect) {
+                const fillFromProduct = function (force) {
+                    const usd = getProductoUsd();
+                    if (!Number.isNaN(usd) && (force || (precioUsdInput && precioUsdInput.value.trim() === ''))) {
+                        if (precioUsdInput) precioUsdInput.value = usd.toFixed(2);
+                        // si tenemos tasa, calcular local
+                        const tasa = getTasaMoneda();
+                        if (!Number.isNaN(tasa) && tasa > 0 && precioLocalInput) {
+                            precioLocalInput.value = (usd * tasa).toFixed(2);  // USD × tasa = Local
+                        }
                     }
-                }
-            };
-            productoSelect.addEventListener('change', function () { fillFromProduct(true); });
-            fillFromProduct(false);
-        }
+                };
+                productoSelect.addEventListener('change', function () { fillFromProduct(true); });
+                fillFromProduct(false);
+            }
 
-        // Recalcular precio cuando cambia moneda
-        if (monedaSelect) {
-            monedaSelect.addEventListener('change', function () {
-                if (!precioUsdInput || !precioLocalInput) return;
-                const usd = precioUsdInput.value.trim();
-                const tasa = getTasaMoneda();
-                if (usd !== '' && validarDecimal(usd) && !Number.isNaN(tasa) && tasa > 0) {
-                    precioLocalInput.value = (parseFloat(usd) * tasa).toFixed(2);  // USD × tasa = Local
-                }
-            });
+            // Recalcular precio cuando cambia moneda
+            if (monedaSelect) {
+                monedaSelect.addEventListener('change', function () {
+                    if (!precioUsdInput || !precioLocalInput) return;
+                    const usd = precioUsdInput.value.trim();
+                    const tasa = getTasaMoneda();
+                    if (usd !== '' && validarDecimal(usd) && !Number.isNaN(tasa) && tasa > 0) {
+                        precioLocalInput.value = (parseFloat(usd) * tasa).toFixed(2);  // USD × tasa = Local
+                    }
+                });
+            }
         }
 
         form.addEventListener('submit', function (e) {
             e.preventDefault();
 
-            // Asegurar consistencia de precios antes de validar
-            if (precioLocalInput && precioLocalInput.value.trim() === '' && precioUsdInput && precioUsdInput.value.trim() !== '') {
-                const tasa = getTasaMoneda();
-                if (!Number.isNaN(tasa) && tasa > 0) {
-                    precioLocalInput.value = (parseFloat(precioUsdInput.value) * tasa).toFixed(2);  // USD × tasa = Local
+            if (!isClientMode) {
+                // Asegurar consistencia de precios antes de validar
+                if (precioLocalInput && precioLocalInput.value.trim() === '' && precioUsdInput && precioUsdInput.value.trim() !== '') {
+                    const tasa = getTasaMoneda();
+                    if (!Number.isNaN(tasa) && tasa > 0) {
+                        precioLocalInput.value = (parseFloat(precioUsdInput.value) * tasa).toFixed(2);  // USD × tasa = Local
+                    }
                 }
             }
 
             const errors = validateFields(summaryFields);
             showSummaryErrors(errors);
             if (errors.length > 0) {
+                const boxErr = document.getElementById('formErrors');
+                if (boxErr && typeof boxErr.scrollIntoView === 'function') {
+                    boxErr.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                }
                 return false;
             }
 
@@ -676,12 +698,18 @@
             }).then(function (data) {
                 setLoading(false);
                 if (data && data.success) {
-                    // Usuario solicitó eliminar el alert de éxito.
-                    // if (window.Swal && typeof window.Swal.fire === 'function') {
-                    //     window.Swal.fire({ icon: 'success', title: 'Guardado', text: data.message || 'Pedido actualizado correctamente.' });
-                    // } else {
-                    //     alert(data.message || 'Pedido actualizado correctamente.');
-                    // }
+                    if (window.Swal && typeof window.Swal.fire === 'function') {
+                        window.Swal.fire({
+                            icon: 'success',
+                            title: '¡Guardado!',
+                            text: data.message || 'Pedido actualizado correctamente.',
+                            timer: 1800,
+                            showConfirmButton: false
+                        });
+                    }
+                    if (typeof window.cargarHistorialPedido === 'function') {
+                        window.cargarHistorialPedido();
+                    }
                     console.log('Pedido actualizado correctamente');
                 } else {
                     if (window.Swal && typeof window.Swal.fire === 'function') {

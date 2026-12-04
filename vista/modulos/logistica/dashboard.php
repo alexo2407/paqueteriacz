@@ -212,6 +212,13 @@ function renderNotificationCard($notif)
         $iconClass = 'bg-soft-success';
         $typeClass = 'type-lead';
         $subtitle = "Pedido creado para " . htmlspecialchars($notif['destinatario']);
+    } elseif (($datosNuevos['tipo'] ?? '') === 'comentario') {
+        $title = "Comentario Pedido #" . htmlspecialchars($notif['numero_orden']);
+        $icon = '<i class="bi bi-chat-left-text"></i>';
+        $iconClass = 'bg-soft-info';
+        $typeClass = 'type-update';
+        $textoCom = trim((string)($datosNuevos['comentario'] ?? $datosNuevos['observaciones'] ?? 'Nuevo comentario de seguimiento'));
+        $subtitle = htmlspecialchars(mb_strimwidth($textoCom, 0, 110, '…')) . ' - ' . htmlspecialchars($notif['destinatario']);
     } else {
         $title = "Actualización Pedido #" . htmlspecialchars($notif['numero_orden']);
         $icon = '<i class="bi bi-arrow-repeat"></i>';

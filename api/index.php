@@ -114,6 +114,16 @@ if (preg_match('/\/api\/pedidos\/reprogramar$/', $path) && $method === 'POST') {
     exit;
 }
 
+if (preg_match('/\/api\/pedidos\/actualizar$/', $path) && in_array($method, ['POST', 'PUT', 'PATCH', 'OPTIONS'], true)) {
+    require_once __DIR__ . '/pedidos/actualizar.php';
+    exit;
+}
+
+if (preg_match('/\/api\/pedidos\/comentario$/', $path) && ($method === 'POST' || $method === 'OPTIONS')) {
+    require_once __DIR__ . '/pedidos/comentario.php';
+    exit;
+}
+
 if (preg_match('/\/api\/pedidos\/reprogramaciones$/', $path) && $method === 'GET') {
     require_once __DIR__ . '/pedidos/reprogramaciones.php';
     exit;

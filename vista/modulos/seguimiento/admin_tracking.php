@@ -494,24 +494,34 @@ document.addEventListener('DOMContentLoaded', function() {
                 const statusInfo = getStatusInfo(h.estado_nuevo);
                 const fechaPretty = formatFriendlyLabel(h.fecha_cambio);
                 const uRealizo = h.realizado_por || 'Sistema';
-                
-                const prevLabel = h.estado_anterior 
-                    ? `<span class="text-muted small text-decoration-line-through me-2" style="opacity: 0.6;">${h.estado_anterior}</span><i class="bi bi-arrow-right text-muted small me-2"></i>` 
+                const esSoloComentario = h.id_estado_anterior !== null && h.id_estado_anterior !== undefined && parseInt(h.id_estado_anterior) === parseInt(h.id_estado_nuevo);
+
+                const prevLabel = (!esSoloComentario && h.estado_anterior)
+                    ? `<span class="text-muted small text-decoration-line-through me-2" style="opacity: 0.6;">${h.estado_anterior}</span><i class="bi bi-arrow-right text-muted small me-2"></i>`
                     : '';
 
-                const motivoHtml = h.comentario 
-                    ? `<div class="mt-2 text-dark"><i class="bi bi-chat-left-text me-2 text-secondary"></i><strong>Motivo:</strong> ${h.comentario}</div>` 
+                const dotColorClass = esSoloComentario
+                    ? 'bg-info'
+                    : `bg-${statusInfo.class === 'badge-delivered' ? 'success' : (statusInfo.class === 'badge-shipping' ? 'primary' : (statusInfo.class === 'badge-canceled' ? 'danger' : 'secondary'))}`;
+                const dotIcon = esSoloComentario ? 'bi-chat-left-dots-fill' : 'bi-clock';
+                const cardTitleHtml = esSoloComentario
+                    ? `Comentario de Seguimiento`
+                    : `Cambio de Estado: <span class="ms-1 text-primary">${h.estado_nuevo}</span>`;
+                const comentarioEtiqueta = esSoloComentario ? 'Comentario:' : 'Motivo:';
+
+                const motivoHtml = h.comentario
+                    ? `<div class="mt-2 text-dark"><i class="bi bi-chat-left-text me-2 text-secondary"></i><strong>${comentarioEtiqueta}</strong> ${h.comentario}</div>`
                     : `<div class="mt-2 text-muted small"><i class="bi bi-chat-left me-2"></i>Sin motivo registrado</div>`;
 
                 html += `
                     <div class="timeline-item">
-                        <div class="timeline-dot bg-${statusInfo.class === 'badge-delivered' ? 'success' : (statusInfo.class === 'badge-shipping' ? 'primary' : (statusInfo.class === 'badge-canceled' ? 'danger' : 'secondary'))}">
-                            <i class="bi bi-clock"></i>
+                        <div class="timeline-dot ${dotColorClass}">
+                            <i class="bi ${dotIcon}"></i>
                         </div>
                         <div class="timeline-card">
                             <div class="d-flex justify-content-between align-items-start flex-wrap gap-2 mb-2">
                                 <div class="fw-bold text-dark fs-6">
-                                    Cambio de Estado: <span class="ms-1 text-primary">${h.estado_nuevo}</span>
+                                    ${cardTitleHtml}
                                 </div>
                                 <div class="text-end">
                                     <small class="text-secondary fw-bold"><i class="bi bi-calendar3 me-1"></i>${fechaPretty}</small>

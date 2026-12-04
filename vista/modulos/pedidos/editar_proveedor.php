@@ -673,9 +673,12 @@ document.addEventListener('DOMContentLoaded', function() {
                     
                     const colorAnt = getBadgeColor(item.estado_anterior_nombre);
                     const colorNuevo = getBadgeColor(item.estado_nombre);
+                    const esSoloComentario = item.id_estado_anterior !== null && item.id_estado_anterior !== undefined && parseInt(item.id_estado_anterior) === parseInt(item.id_estado_nuevo);
                     
-                    const estadoAnt = item.estado_anterior_nombre ? `<span class="badge bg-${colorAnt}">${item.estado_anterior_nombre}</span> <i class="bi bi-arrow-right mx-1"></i> ` : '';
+                    const estadoAnt = (!esSoloComentario && item.estado_anterior_nombre) ? `<span class="badge bg-${colorAnt}">${item.estado_anterior_nombre}</span> <i class="bi bi-arrow-right mx-1"></i> ` : '';
                     const estadoNuevo = `<span class="badge bg-${colorNuevo}">${item.estado_nombre}</span>`;
+                    const tituloTimeline = esSoloComentario ? `<span class="text-info me-2"><i class="bi bi-chat-left-dots me-1"></i>Comentario de Seguimiento</span>${estadoNuevo}` : `${estadoAnt}${estadoNuevo}`;
+                    const iconoTimeline = esSoloComentario ? 'bi-chat-left-dots text-info' : 'bi-clock text-primary';
                     const obs = item.observaciones ? `<div class="mt-2 p-2 bg-light rounded small border-start border-4 border-info"><i class="bi bi-info-circle me-1"></i> ${item.observaciones}</div>` : '';
                     
                     html += `
@@ -683,10 +686,10 @@ document.addEventListener('DOMContentLoaded', function() {
                             <div class="d-flex justify-content-between align-items-center mb-2">
                                 <div class="d-flex align-items-center">
                                     <div class="avatar-sm bg-light rounded-circle p-2 me-3 text-center" style="width: 35px; height: 35px; display: flex; align-items: center; justify-content: center;">
-                                        <i class="bi bi-clock text-primary"></i>
+                                        <i class="bi ${iconoTimeline}"></i>
                                     </div>
                                     <div>
-                                        <div class="fw-bold">${estadoAnt}${estadoNuevo}</div>
+                                        <div class="fw-bold">${tituloTimeline}</div>
                                         <small class="text-muted"><i class="bi bi-person me-1"></i>${usuario}</small>
                                     </div>
                                 </div>

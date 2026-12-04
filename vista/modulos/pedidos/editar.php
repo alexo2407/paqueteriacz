@@ -12,19 +12,33 @@ if (!$id_pedido) {
 // Instanciar el controlador
 $pedidoController = new PedidosController();
 
-// Redireccionar a vista restringida si es Proveedor de Logística (y no Admin)
+// Detectar rol y permisos de edición
 require_once __DIR__ . '/../../../utils/permissions.php';
+require_once __DIR__ . '/../../../utils/session.php';
+start_secure_session();
 
-// Strict Check: Clients cannot edit, redirect to view
-if (isCliente() && !isSuperAdmin() && !isVendedor()) {
-    // Check if the user is the owner of the order (optional, but good for security, though 'ver' handles it too)
-    // For now, just redirect to 'ver' which has its own checks
-    header('Location: ' . RUTA_URL . 'pedidos/ver/' . $id_pedido);
-    exit;
-}
+$isAdminUser = isSuperAdmin();
+$rolesNombres = $_SESSION['roles_nombres'] ?? [];
+$sessionRol = (int)($_SESSION['rol'] ?? 0);
+$sessionUserId = (int)($_SESSION['user_id'] ?? $_SESSION['idUsuario'] ?? 0);
+$isClientAccount = !$isAdminUser && !isVendedor() && (
+    in_array('Cliente', $rolesNombres, true) ||
+    in_array('cliente', $rolesNombres, true) ||
+    $sessionRol === 4
+);
+$esModoClienteEditor = false;
 
-if (isProveedor() && !isSuperAdmin()) {
+if ($isClientAccount) {
+    if (!canClientEditOrders($sessionUserId)) {
+        header('Location: ' . RUTA_URL . 'pedidos/ver/' . $id_pedido);
+        exit;
+    }
+    $esModoClienteEditor = true;
+} elseif (!$isAdminUser && !isVendedor() && isProveedor()) {
     require __DIR__ . '/editar_proveedor.php';
+    exit;
+} elseif (!$isAdminUser && !isVendedor() && isCliente()) {
+    header('Location: ' . RUTA_URL . 'pedidos/ver/' . $id_pedido);
     exit;
 }
 
@@ -35,6 +49,31 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     // guardarEdicion maneja la respuesta (JSON para AJAX, Redirect para normal) y termina la ejecución
     $pedidoController->guardarEdicion($_POST);
     exit;
+}
+
+if ($esModoClienteEditor) {
+    $pedidoCheck = $pedidoController->obtenerPedido($id_pedido);
+    $esDueno = $pedidoCheck && (
+        ((int)($pedidoCheck['id_cliente'] ?? 0) === $sessionUserId) ||
+        ((int)($pedidoCheck['id_proveedor'] ?? 0) === $sessionUserId)
+    );
+    $estaBloqueado = $pedidoCheck && !empty($pedidoCheck['bloqueado_edicion']) && (int)$pedidoCheck['bloqueado_edicion'] === 1;
+    $esTerminal = $pedidoCheck && in_array((int)($pedidoCheck['id_estado'] ?? 0), getTerminalOrderStatesForClientEdit(), true);
+
+    if (!$pedidoCheck || !$esDueno || $estaBloqueado || $esTerminal) {
+        if (!$pedidoCheck) {
+            set_flash('error', 'Pedido no encontrado.');
+        } elseif (!$esDueno) {
+            set_flash('error', 'Solo puedes editar tus propios pedidos.');
+        } elseif ($estaBloqueado) {
+            set_flash('error', 'Este pedido está bloqueado para edición.');
+        } else {
+            set_flash('error', 'No puedes editar un pedido en estado terminal.');
+        }
+        ob_end_clean();
+        header('Location: ' . RUTA_URL . 'pedidos/ver/' . $id_pedido);
+        exit;
+    }
 }
 
 // Flush buffer and continue with normal page rendering
@@ -111,7 +150,7 @@ $id_pais_usuario = $_SESSION['id_pais'] ?? $_SESSION['pais_id'] ?? null;
 if (!$id_pais_usuario && isset($_SESSION['usuario_id'])) {
     require_once __DIR__ . '/../../../modelo/usuario.php';
     try {
-        $usuarioData = UsuarioModel::obtenerPorId($_SESSION['usuario_id']);
+        $usuarioData = (new UsuarioModel())->obtenerPorId($_SESSION['usuario_id']);
         if ($usuarioData && isset($usuarioData['id_pais'])) {
             $id_pais_usuario = $usuarioData['id_pais'];
         }
@@ -146,7 +185,7 @@ $old_edit = $_SESSION['old_pedido_edit_' . $id_pedido] ?? null;
 if (isset($_SESSION['old_pedido_edit_' . $id_pedido])) unset($_SESSION['old_pedido_edit_' . $id_pedido]);
 if ($old_edit) {
     // override scalar values present in old edit
-    $fieldsToCopy = ['numero_orden','destinatario','telefono','direccion','codigo_postal','comentario','latitud','longitud','precio_local','precio_usd','precio_total_local','precio_total_usd','tasa_conversion_usd','id_pais','id_departamento','id_municipio','id_barrio','proveedor','moneda','vendedor','estado'];
+    $fieldsToCopy = ['numero_orden','destinatario','telefono','correo','direccion','zona','codigo_postal','comentario','fecha_entrega','peso','unidad_peso','bultos','latitud','longitud','precio_local','precio_usd','precio_total_local','precio_total_usd','tasa_conversion_usd','id_pais','id_departamento','id_municipio','id_barrio','proveedor','moneda','vendedor','estado'];
     foreach ($fieldsToCopy as $f) {
         if (isset($old_edit[$f])) $pedido[$f] = $old_edit[$f];
     }
@@ -241,108 +280,306 @@ if (empty($pedido['es_combo']) || $pedido['es_combo'] == 0) {
     }
 }
 
+// Variables de apoyo para cabecera y resumen en modo cliente
+$estadoNombreActual = $pedido['nombre_estado'] ?? 'Sin estado';
+$estadoUpper = mb_strtoupper((string)$estadoNombreActual, 'UTF-8');
+if (strpos($estadoUpper, 'ENTREGADO') !== false || strpos($estadoUpper, 'VENDIDO') !== false) {
+    $estadoBadgeClass = 'bg-success';
+} elseif (strpos($estadoUpper, 'LIQUIDADO') !== false) {
+    $estadoBadgeClass = 'bg-dark';
+} elseif (strpos($estadoUpper, 'CANCELADO') !== false || strpos($estadoUpper, 'RECHAZADO') !== false || strpos($estadoUpper, 'DEVUELTO') !== false || strpos($estadoUpper, 'DEVOLUCI') !== false) {
+    $estadoBadgeClass = 'bg-danger';
+} elseif (strpos($estadoUpper, 'RUTA') !== false || strpos($estadoUpper, 'TRANSITO') !== false || strpos($estadoUpper, 'TRÁNSITO') !== false) {
+    $estadoBadgeClass = 'bg-info text-dark';
+} elseif (strpos($estadoUpper, 'BODEGA') !== false) {
+    $estadoBadgeClass = 'bg-primary';
+} else {
+    $estadoBadgeClass = 'bg-warning text-dark';
+}
+
+$tieneCoords = is_numeric($pedido['latitud'] ?? null) && is_numeric($pedido['longitud'] ?? null)
+    && ((float)$pedido['latitud'] != 0.0 || (float)$pedido['longitud'] != 0.0);
+$coordPreview = $tieneCoords
+    ? number_format((float)$pedido['latitud'], 5) . ', ' . number_format((float)$pedido['longitud'], 5)
+    : 'Sin coordenadas asignadas';
+
+$monedaLabel = trim((string)($pedido['moneda_nombre'] ?? '') . (!empty($pedido['moneda_codigo']) ? ' (' . $pedido['moneda_codigo'] . ')' : ''));
+if ($monedaLabel === '' && !empty($pedido['id_moneda']) && !empty($monedas)) {
+    foreach ($monedas as $mon) {
+        if ((int)$mon['id'] === (int)$pedido['id_moneda']) {
+            $monedaLabel = trim((string)($mon['nombre'] ?? '') . (!empty($mon['codigo']) ? ' (' . $mon['codigo'] . ')' : ''));
+            break;
+        }
+    }
+}
+
 ?>
 <style>
 .editar-pedido-card {
     border: none;
     border-radius: 16px;
     box-shadow: 0 4px 24px rgba(0,0,0,0.08);
-    overflow: hidden;
+    overflow: visible;
 }
 .editar-pedido-header {
     background: linear-gradient(135deg, #0B4EA2 0%, #061C4C 100%);
     color: white;
     padding: 1.5rem 2rem;
+    border-radius: 16px 16px 0 0;
 }
 .editar-pedido-header h3 {
     margin: 0;
     font-weight: 600;
 }
-.form-section {
-    background: #f8f9fa;
+.edit-section-card {
+    border: 1px solid #e9ecef;
     border-radius: 12px;
-    padding: 1.25rem;
-    margin-bottom: 1.5rem;
-}
-.form-section-title {
-    font-weight: 600;
-    color: #061C4C;
-    margin-bottom: 1rem;
-    display: flex;
-    align-items: center;
-    gap: 0.5rem;
-    font-size: 1.1rem;
-}
-.form-section-title i {
-    color: #0B4EA2;
+    box-shadow: 0 2px 10px rgba(0,0,0,0.03);
 }
 .btn-submit-order {
     background: linear-gradient(135deg, #0B4EA2 0%, #061C4C 100%);
     border: none;
-    padding: 0.75rem 2rem;
+    padding: 0.65rem 1.75rem;
     font-weight: 600;
     border-radius: 10px;
-    font-size: 1rem;
+    font-size: 0.95rem;
 }
 .btn-submit-order:hover {
-    transform: translateY(-2px);
-    box-shadow: 0 6px 20px rgba(102, 126, 234, 0.4);
-}
-.product-row {
-    background: white;
-    border: 1px solid #e9ecef;
-    border-radius: 10px;
-    padding: 1rem;
-    margin-bottom: 0.75rem;
+    transform: translateY(-1px);
+    box-shadow: 0 6px 20px rgba(11, 78, 162, 0.35);
 }
 .order-info-badge {
     background: rgba(255,255,255,0.2);
-    padding: 0.4rem 0.8rem;
+    padding: 0.4rem 0.85rem;
     border-radius: 50px;
     font-size: 0.85rem;
 }
-
-/* ==================== MODERN TABS STYLING ==================== */
-#pills-tab {
-    background: linear-gradient(135deg, #f8f9fa 0%, #e9ecef 100%) !important;
-    padding: 0.5rem !important;
-    border-radius: 12px !important;
-    border: 1px solid rgba(0,0,0,0.08) !important;
-    box-shadow: 0 2px 8px rgba(0,0,0,0.04);
-    gap: 0.5rem;
-    margin-bottom: 2rem;
+@media (min-width: 992px) {
+    .edit-sidebar-sticky {
+        position: sticky;
+        top: calc(var(--navbar-height, 60px) + 1rem);
+    }
 }
-.nav-pills .nav-link {
-    color: #495057;
-    padding: 0.75rem 1.25rem;
-    font-size: 0.95rem;
-    font-weight: 500;
+.tracking-scroll-body {
+    max-height: 480px;
+    overflow-y: auto;
+    padding-right: 0.25rem;
+}
+.sticky-save-bar {
+    position: sticky;
+    bottom: 0;
+    z-index: 1020;
+    background: rgba(255, 255, 255, 0.96);
+    backdrop-filter: blur(8px);
+    border-top: 1px solid #dee2e6;
+    border-radius: 0 0 16px 16px;
+    padding: 0.9rem 1.5rem;
+    margin: 1.5rem -1.5rem -1.5rem -1.5rem;
+    box-shadow: 0 -4px 16px rgba(0,0,0,0.06);
+}
+/* Override global estilos.css border-radius:30px dentro del formulario */
+.editar-pedido-card .form-control,
+.editar-pedido-card .form-select {
+    border-radius: 10px !important;
+}
+.editar-pedido-card .input-group > .input-group-text:first-child {
+    border-radius: 10px 0 0 10px !important;
+}
+.editar-pedido-card .input-group > .form-control:not(:first-child),
+.editar-pedido-card .input-group > .form-select:not(:first-child) {
+    border-top-left-radius: 0 !important;
+    border-bottom-left-radius: 0 !important;
+}
+/* Tracking & Comment History */
+.tracking-composer {
+    background: #f8fafc;
+    border: 1px solid #e2e8f0;
+    border-radius: 12px;
+    padding: 0.75rem;
+}
+.tracking-composer .tracking-textarea {
+    border-radius: 8px !important;
+    border: 1px solid #cbd5e1;
+    background: #ffffff;
+    font-size: 0.875rem;
+    line-height: 1.45;
+    min-height: 68px;
+    resize: vertical;
+    padding: 0.5rem 0.75rem;
+}
+.tracking-composer .tracking-textarea:focus {
+    border-color: #0B4EA2;
+    box-shadow: 0 0 0 3px rgba(11, 78, 162, 0.12);
+}
+.tracking-btn-send {
+    background: linear-gradient(135deg, #0B4EA2 0%, #061C4C 100%);
+    border: none;
     border-radius: 8px;
-    transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
-    position: relative;
-    overflow: hidden;
-    background: transparent;
-    border: 1px solid transparent;
+    padding: 0.35rem 0.9rem;
+    font-size: 0.82rem;
+    font-weight: 600;
+    color: #ffffff;
+    transition: opacity 0.15s ease, transform 0.15s ease;
 }
-.nav-pills .nav-link:hover:not(.active) {
-    background: rgba(255, 255, 255, 0.8);
-    color: #0B4EA2;
+.tracking-btn-send:hover:not(:disabled) {
+    color: #ffffff;
+    opacity: 0.94;
     transform: translateY(-1px);
 }
-.nav-pills .nav-link.active {
-    background: linear-gradient(135deg, #0B4EA2 0%, #0a58ca 100%);
-    color: white;
-    font-weight: 600;
-    box-shadow: 0 4px 12px rgba(13, 110, 253, 0.3);
-    transform: translateY(-2px);
+.tracking-filter-bar {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 4px;
+    background: #f1f5f9;
+    padding: 4px;
+    border-radius: 10px;
 }
-.nav-pills .nav-link i { margin-right: 0.5rem; }
+.tracking-filter-btn {
+    border: none;
+    background: transparent;
+    color: #475569;
+    font-size: 0.8rem;
+    font-weight: 600;
+    border-radius: 7px;
+    padding: 0.42rem 0.6rem;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    transition: all 0.15s ease;
+    cursor: pointer;
+}
+.tracking-filter-btn:hover:not(.active) {
+    color: #0B4EA2;
+    background: rgba(255, 255, 255, 0.55);
+}
+.tracking-filter-btn.active {
+    background: #ffffff;
+    color: #0B4EA2;
+    box-shadow: 0 1px 3px rgba(15, 23, 42, 0.12);
+}
+.tracking-filter-count {
+    font-size: 0.72rem;
+    font-weight: 700;
+    padding: 0.1rem 0.48rem;
+    border-radius: 999px;
+    background: #e2e8f0;
+    color: #334155;
+    line-height: 1.25;
+}
+.tracking-filter-btn.active .tracking-filter-count {
+    background: #e0edff;
+    color: #0B4EA2;
+}
+.tracking-timeline {
+    position: relative;
+    list-style: none;
+    margin: 0;
+    padding: 0.25rem 0 0.25rem 1.85rem;
+}
+.tracking-timeline::before {
+    content: '';
+    position: absolute;
+    left: 11px;
+    top: 12px;
+    bottom: 12px;
+    width: 2px;
+    background: #e2e8f0;
+    border-radius: 2px;
+}
+.tracking-timeline-item {
+    position: relative;
+    padding-bottom: 1rem;
+}
+.tracking-timeline-item:last-child {
+    padding-bottom: 0.15rem;
+}
+.tracking-node {
+    position: absolute;
+    left: -1.85rem;
+    top: 2px;
+    width: 24px;
+    height: 24px;
+    border-radius: 50%;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border: 2px solid #ffffff;
+    box-shadow: 0 0 0 1px #e2e8f0;
+}
+.tracking-node i {
+    font-size: 0.74rem !important;
+    line-height: 1;
+    color: inherit !important;
+}
+.tracking-node-comment {
+    background: #e0f2fe;
+    color: #0284c7;
+}
+.tracking-node-status {
+    background: #e0edff;
+    color: #0B4EA2;
+}
+.tracking-item-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+    flex-wrap: wrap;
+}
+.tracking-item-author {
+    font-weight: 600;
+    font-size: 0.85rem;
+    color: #0f172a;
+}
+.tracking-item-meta {
+    font-size: 0.74rem;
+    color: #64748b;
+    margin-top: 2px;
+}
+.tracking-state-pill {
+    font-size: 0.69rem;
+    font-weight: 600;
+    padding: 0.18rem 0.52rem;
+    border-radius: 999px;
+    letter-spacing: 0.01em;
+}
+.tracking-comment-box {
+    margin-top: 0.45rem;
+    background: #f8fafc;
+    border: 1px solid #e2e8f0;
+    border-left: 3px solid #0284c7;
+    border-radius: 8px;
+    padding: 0.5rem 0.75rem;
+    font-size: 0.855rem;
+    color: #1e293b;
+    line-height: 1.45;
+    word-break: break-word;
+}
+.tracking-comment-box.is-status {
+    border-left-color: #0B4EA2;
+}
+.tracking-empty {
+    text-align: center;
+    padding: 1.75rem 1rem;
+    color: #64748b;
+    background: #f8fafc;
+    border: 1px dashed #cbd5e1;
+    border-radius: 10px;
+    font-size: 0.85rem;
+}
+.tracking-empty i {
+    display: block;
+    font-size: 1.5rem !important;
+    color: #94a3b8 !important;
+    margin-bottom: 0.4rem;
+}
 </style>
 
 <div class="container-fluid py-4">
     <div class="card editar-pedido-card">
         <div class="editar-pedido-header">
-            <div class="d-flex justify-content-between align-items-center">
+            <div class="d-flex flex-wrap justify-content-between align-items-center gap-3">
                 <div class="d-flex align-items-center gap-3">
                     <div class="bg-white bg-opacity-25 rounded-circle p-3">
                         <i class="bi bi-pencil-square fs-3"></i>
@@ -352,142 +589,85 @@ if (empty($pedido['es_combo']) || $pedido['es_combo'] == 0) {
                         <p class="mb-0 opacity-75">Modifica los datos del pedido #<?= htmlspecialchars($pedido['numero_orden'] ?? $id_pedido) ?></p>
                     </div>
                 </div>
-                <div class="order-info-badge">
-                    <i class="bi bi-hash me-1"></i>ID: <?= $id_pedido ?>
+                <div class="d-flex flex-wrap align-items-center gap-2">
+                    <span class="badge <?= $estadoBadgeClass ?> rounded-pill px-3 py-2"><?= htmlspecialchars($estadoNombreActual) ?></span>
+                    <span class="order-info-badge">
+                        <i class="bi bi-hash me-1"></i>ID: <?= (int)$id_pedido ?>
+                    </span>
+                    <a href="<?= RUTA_URL ?>pedidos/listar" class="btn btn-sm btn-light bg-white bg-opacity-25 text-white border-0">
+                        <i class="bi bi-arrow-left me-1"></i>Volver
+                    </a>
                 </div>
             </div>
         </div>
         
         <div class="card-body p-4">
 
-            <!-- TABS NAVIGATION -->
-            <ul class="nav nav-pills mb-4" id="pills-tab" role="tablist">
-                <li class="nav-item" role="presentation">
-                    <button class="nav-link active" id="pills-info-tab" data-bs-toggle="pill" data-bs-target="#pills-info" type="button" role="tab">
-                        <i class="bi bi-clipboard-data"></i> Información Básica
-                    </button>
-                </li>
-                <li class="nav-item" role="presentation">
-                    <button class="nav-link" id="pills-destinatario-tab" data-bs-toggle="pill" data-bs-target="#pills-destinatario" type="button" role="tab">
-                        <i class="bi bi-person-badge"></i> Destinatario
-                    </button>
-                </li>
-                <li class="nav-item" role="presentation">
-                    <button class="nav-link" id="pills-productos-tab" data-bs-toggle="pill" data-bs-target="#pills-productos" type="button" role="tab">
-                        <i class="bi bi-bag"></i> Productos y Precios
-                    </button>
-                </li>
-                <li class="nav-item" role="presentation">
-                    <button class="nav-link" id="pills-asignacion-tab" data-bs-toggle="pill" data-bs-target="#pills-asignacion" type="button" role="tab">
-                        <i class="bi bi-gear"></i> Asignación y Estado
-                    </button>
-                </li>
-                <li class="nav-item" role="presentation">
-                    <button class="nav-link" id="pills-tracking-tab" data-bs-toggle="pill" data-bs-target="#pills-tracking" type="button" role="tab">
-                        <i class="bi bi-clock-history"></i> Tracking
-                    </button>
-                </li>
-            </ul>
-
             <?= $mensaje ?? '' ?>
 
-            <div id="formErrors" class="alert alert-danger d-none" role="alert" tabindex="-1" style="display:block">
+            <?php if ($esModoClienteEditor): ?>
+            <div class="alert alert-info d-flex align-items-center mb-4">
+                <i class="bi bi-info-circle-fill fs-5 me-2"></i>
+                <div>
+                    <strong>Modo edición de cliente habilitado:</strong> Puedes modificar datos de contacto, entrega, ubicación, fecha de entrega, peso, bultos, comentarios y recolección. Los productos, precios, número de orden y estado están protegidos.
+                </div>
+            </div>
+            <?php endif; ?>
+
+            <div id="formErrors" class="alert alert-danger d-none" role="alert" tabindex="-1">
                 <ul id="formErrorsList" class="mb-0"></ul>
             </div>
 
-            <!-- FORM START (Wraps all tabs) -->
-            <form id="formEditarPedido" method="POST" action="">
+            <!-- FORM START (Single-page 2-column layout) -->
+            <form id="formEditarPedido" method="POST" action="" data-client-mode="<?= $esModoClienteEditor ? '1' : '0' ?>">
                 <?php 
                 require_once __DIR__ . '/../../../utils/csrf.php';
                 echo csrf_field(); 
                 ?>
                 <input type="hidden" name="id_pedido" value="<?= htmlspecialchars($pedido['id']) ?>">
 
-                <div class="tab-content" id="pills-tabContent">
-                    
-                    <!-- TAB 1: INFORMACIÓN BÁSICA -->
-                    <div class="tab-pane fade show active" id="pills-info" role="tabpanel">
-                        <div class="card mb-4 border-0 shadow-sm">
-                            <div class="card-body p-4">
-                                <h5 class="mb-4 text-primary"><i class="bi bi-clipboard-data me-2"></i>Información General</h5>
-                                <div class="row">
-                                    <div class="col-md-6">
-                                        <div class="mb-3">
-                                            <label for="numero_orden" class="form-label">Número de Orden</label>
-                                            <input type="number" class="form-control form-control-lg" id="numero_orden" name="numero_orden" value="<?= htmlspecialchars($pedido['numero_orden']) ?>" required>
-                                        </div>
-                                    </div>
-                                    <div class="col-md-6">
-                                        <div class="mb-3">
-                                            <label for="moneda" class="form-label">Moneda del Pedido</label>
-                                            <select class="form-control select2-searchable form-select-lg" id="moneda" name="moneda" required data-placeholder="Seleccionar moneda...">
-                                                <option value="">Selecciona una moneda</option>
-                                                <?php foreach ($monedas as $moneda): 
-                                                    $isSelected = ((int)$pedido['id_moneda'] === (int)$moneda['id']);
-                                                ?>
-                                                    <option value="<?= $moneda['id'] ?>" data-tasa="<?= htmlspecialchars($moneda['tasa_usd']) ?>" <?= $isSelected ? 'selected' : '' ?>>
-                                                        <?= htmlspecialchars($moneda['nombre']) ?> (<?= htmlspecialchars($moneda['codigo']) ?>)
-                                                    </option>
-                                                <?php endforeach; ?>
-                                            </select>
-                                            <?php if ($monedaLocalUsuario && (int)$pedido['id_moneda'] === (int)$monedaLocalUsuario): ?>
-                                                <small class="form-text text-success"><i class="bi bi-check-circle"></i> Moneda local</small>
-                                            <?php endif; ?>
-                                        </div>
-                                    </div>
-                                </div>
-                                <div class="mb-3">
-                                    <label for="comentario" class="form-label">Comentarios / Notas Internas</label>
-                                    <textarea class="form-control" id="comentario" name="comentario" maxlength="500" rows="4"><?= htmlspecialchars($pedido['comentario']) ?></textarea>
-                                </div>
-                                <div class="mb-3">
-                                    <label for="courier_service" class="form-label">Courier Service</label>
-                                    <input type="text" class="form-control" id="courier_service" name="courier_service"
-                                           maxlength="100"
-                                           placeholder="Ej: DHL, FedEx, UPS, Correos..."
-                                           value="<?= htmlspecialchars($pedido['courier_service'] ?? '') ?>">
-                                    <small class="form-text text-muted">Servicio de mensajería para el envío (opcional)</small>
-                                </div>
-                            </div>
-                        </div>
-                        <!-- Botones de Acción Globales (visible en cada tab o al final) -->
-                        <div class="d-flex justify-content-end">
-                            <button type="button" class="btn btn-primary" onclick="var t = new bootstrap.Tab(document.querySelector('#pills-destinatario-tab')); t.show();">Siguiente <i class="bi bi-arrow-right"></i></button>
-                        </div>
-                    </div>
+                <div class="row g-4 align-items-start">
+                    <!-- COLUMNA IZQUIERDA: SECCIONES EDITABLES -->
+                    <div class="col-lg-8">
 
-                    <!-- TAB: DESTINATARIO (2da en orden) -->
-                    <div class="tab-pane fade" id="pills-destinatario" role="tabpanel">
-                        <div class="card mb-4 border-0 shadow-sm">
+                        <!-- CARD 1: DESTINATARIO Y ENTREGA -->
+                        <div class="card mb-4 edit-section-card">
                             <div class="card-body p-4">
-                                <h5 class="mb-4 text-info"><i class="bi bi-geo-alt me-2"></i>Datos de Entrega</h5>
+                                <h5 class="mb-4 text-primary"><i class="bi bi-geo-alt me-2"></i>Destinatario y Entrega</h5>
                                 <div class="row">
-                                    <!-- Fila 1: Contacto (Prioridad) -->
-                                    <div class="col-md-6 mb-3">
-                                        <label for="destinatario" class="form-label fw-bold">Nombre del Destinatario</label>
+                                    <!-- Fila 1: Contacto -->
+                                    <div class="col-md-4 mb-3">
+                                        <label for="destinatario" class="form-label fw-bold">Nombre del Destinatario <span class="text-danger">*</span></label>
                                         <div class="input-group">
                                             <span class="input-group-text bg-light"><i class="bi bi-person"></i></span>
-                                            <input type="text" class="input-group-field form-control" id="destinatario" name="destinatario" value="<?= htmlspecialchars($pedido['destinatario']) ?>" required>
+                                            <input type="text" class="form-control" id="destinatario" name="destinatario" value="<?= htmlspecialchars($pedido['destinatario'] ?? '') ?>" required>
                                         </div>
                                     </div>
-                                    <div class="col-md-6 mb-3">
-                                        <label for="telefono" class="form-label fw-bold">Teléfono de Contacto</label>
+                                    <div class="col-md-4 mb-3">
+                                        <label for="telefono" class="form-label fw-bold">Teléfono de Contacto <span class="text-danger">*</span></label>
                                         <div class="input-group">
                                             <span class="input-group-text bg-light"><i class="bi bi-telephone"></i></span>
-                                            <input type="tel" class="form-control" id="telefono" name="telefono" value="<?= htmlspecialchars($pedido['telefono']) ?>" required>
+                                            <input type="tel" class="form-control" id="telefono" name="telefono" value="<?= htmlspecialchars($pedido['telefono'] ?? '') ?>" required>
+                                        </div>
+                                    </div>
+                                    <div class="col-md-4 mb-3">
+                                        <label for="correo" class="form-label fw-bold">Correo Electrónico</label>
+                                        <div class="input-group">
+                                            <span class="input-group-text bg-light"><i class="bi bi-envelope"></i></span>
+                                            <input type="email" class="form-control" id="correo" name="correo" maxlength="150" placeholder="correo@ejemplo.com" value="<?= htmlspecialchars($pedido['correo'] ?? '') ?>">
                                         </div>
                                     </div>
 
-                                    <!-- Fila 2: Punto Exacto -->
+                                    <!-- Fila 2: Dirección exacta -->
                                     <div class="col-12 mb-3">
-                                        <label for="direccion" class="form-label fw-bold">Dirección Exacta / Referencias</label>
-                                        <textarea class="form-control" id="direccion" name="direccion" rows="2" required><?= htmlspecialchars($pedido['direccion']) ?></textarea>
+                                        <label for="direccion" class="form-label fw-bold">Dirección Exacta / Referencias <span class="text-danger">*</span></label>
+                                        <textarea class="form-control" id="direccion" name="direccion" rows="2" required><?= htmlspecialchars($pedido['direccion'] ?? '') ?></textarea>
                                     </div>
 
-                                    <!-- Fila 3: Localización Global -->
+                                    <!-- Fila 3: Código Postal y País -->
                                     <div class="col-md-6 mb-3">
-                                        <label for="codigo_postal" class="form-label fw-bold">Código Postal 📮</label>
-                                        <input type="text" class="form-control form-control-lg border-primary border-opacity-25" id="codigo_postal" name="codigo_postal" placeholder="Ej: 10101, 17008..." value="<?= htmlspecialchars($pedido['codigo_postal'] ?? '') ?>">
+                                        <label for="codigo_postal" class="form-label fw-bold">Código Postal</label>
+                                        <input type="text" class="form-control border-primary border-opacity-25" id="codigo_postal" name="codigo_postal" placeholder="Ej: 10101, 17008..." value="<?= htmlspecialchars($pedido['codigo_postal'] ?? '') ?>">
                                         <input type="hidden" name="id_codigo_postal" id="id_codigo_postal" value="<?= htmlspecialchars($pedido['id_codigo_postal'] ?? '') ?>">
                                         <div id="cp_status_container" class="mt-1">
                                             <span id="cp_badge" class="badge bg-secondary">Sin validar</span>
@@ -502,7 +682,7 @@ if (empty($pedido['es_combo']) || $pedido['es_combo'] == 0) {
                                         </div>
                                     </div>
                                     <div class="col-md-6 mb-3">
-                                        <label class="form-label fw-bold">País</label>
+                                        <label for="id_pais" class="form-label fw-bold">País</label>
                                         <select class="form-select select2-searchable" id="id_pais" name="id_pais">
                                             <option value="">Selecciona</option>
                                             <?php foreach ($paises as $p): ?>
@@ -511,9 +691,9 @@ if (empty($pedido['es_combo']) || $pedido['es_combo'] == 0) {
                                         </select>
                                     </div>
 
-                                    <!-- Fila 4: Estructura Geográfica -->
-                                    <div class="col-md-6 mb-3">
-                                        <label class="form-label fw-bold">Departamento</label>
+                                    <!-- Fila 4: Estructura geográfica -->
+                                    <div class="col-md-4 mb-3">
+                                        <label for="id_departamento" class="form-label fw-bold">Departamento</label>
                                         <select class="form-select select2-searchable" id="id_departamento" name="id_departamento">
                                             <option value="">Selecciona</option>
                                             <?php foreach ($departamentosAll as $d): ?>
@@ -521,55 +701,132 @@ if (empty($pedido['es_combo']) || $pedido['es_combo'] == 0) {
                                             <?php endforeach; ?>
                                         </select>
                                     </div>
-                                    <div class="col-md-6 mb-3">
+                                    <div class="col-md-4 mb-3">
                                         <label for="id_municipio" class="form-label fw-bold">Municipio</label>
                                         <select class="form-select select2-searchable" id="id_municipio" name="id_municipio">
                                             <option value="">Selecciona</option>
-                                            <!-- Dynamically populated -->
                                         </select>
                                     </div>
-
-                                    <!-- Fila 5: Detalle Local -->
-                                    <div class="col-md-6 mb-3">
+                                    <div class="col-md-4 mb-3">
                                         <label for="id_barrio" class="form-label fw-bold">Barrio</label>
                                         <select class="form-select select2-searchable" id="id_barrio" name="id_barrio">
                                             <option value="">Selecciona</option>
-                                            <!-- Dynamically populated -->
                                         </select>
                                     </div>
+
+                                    <!-- Fila 5: Zona y Disparador de Mapa Colapsable -->
                                     <div class="col-md-6 mb-3">
                                         <label for="zona" class="form-label fw-bold">Zona / Sector</label>
                                         <input type="text" class="form-control" id="zona" name="zona" placeholder="Ej: Zona 1 / Residencial / Sector..." maxlength="100" value="<?= htmlspecialchars($pedido['zona'] ?? '') ?>">
                                     </div>
-
-                                    <!-- Fila 6: Digital -->
                                     <div class="col-md-6 mb-3">
-                                        <label for="latitud" class="form-label small text-muted">Latitud</label>
-                                        <input type="text" class="form-control form-control-sm bg-light" id="latitud" name="latitud" placeholder="Lat" value="<?= htmlspecialchars($pedido['latitud']) ?>">
-                                    </div>
-                                    <div class="col-md-6 mb-3">
-                                        <label for="longitud" class="form-label small text-muted">Longitud</label>
-                                        <input type="text" class="form-control form-control-sm bg-light" id="longitud" name="longitud" placeholder="Lng" value="<?= htmlspecialchars($pedido['longitud']) ?>">
+                                        <label class="form-label fw-bold">Ubicación GPS</label>
+                                        <div class="bg-light border rounded p-2 d-flex justify-content-between align-items-center gap-2">
+                                            <small id="coordPreviewText" class="text-muted font-monospace text-truncate"><?= htmlspecialchars($coordPreview) ?></small>
+                                            <button type="button" class="btn btn-sm btn-outline-primary flex-shrink-0" id="btnToggleMapa" data-bs-toggle="collapse" data-bs-target="#collapseMapa" aria-expanded="false" aria-controls="collapseMapa">
+                                                <i class="bi bi-map me-1"></i>Ver / ajustar en mapa
+                                            </button>
+                                        </div>
                                     </div>
 
-                                    <!-- Fila 7: Visual -->
-                                    <div class="col-12 mt-2">
-                                        <div id="map" style="width: 100%; height: 350px; border-radius: 8px;" class="border shadow-sm"></div>
-                                        <small class="text-muted mt-1 d-block"><i class="bi bi-info-circle me-1"></i> Puedes arrastrar el marcador en el mapa para ajustar la ubicación exacta.</small>
+                                    <!-- Fila 6: Contenedor colapsable de Coordenadas + Google Maps -->
+                                    <div class="col-12">
+                                        <div class="collapse mt-2" id="collapseMapa">
+                                            <div class="border rounded p-3 bg-light">
+                                                <div class="row g-2">
+                                                    <div class="col-md-6">
+                                                        <label for="latitud" class="form-label small text-muted mb-1">Latitud</label>
+                                                        <input type="text" class="form-control form-control-sm" id="latitud" name="latitud" placeholder="Lat" value="<?= htmlspecialchars($pedido['latitud'] ?? '') ?>">
+                                                    </div>
+                                                    <div class="col-md-6">
+                                                        <label for="longitud" class="form-label small text-muted mb-1">Longitud</label>
+                                                        <input type="text" class="form-control form-control-sm" id="longitud" name="longitud" placeholder="Lng" value="<?= htmlspecialchars($pedido['longitud'] ?? '') ?>">
+                                                    </div>
+                                                </div>
+                                                <div id="map" style="width: 100%; height: 320px; border-radius: 8px;" class="border shadow-sm mt-2 bg-white"></div>
+                                                <small class="text-muted mt-2 d-block"><i class="bi bi-info-circle me-1"></i> Puedes arrastrar el marcador en el mapa para ajustar la ubicación exacta.</small>
+                                            </div>
+                                        </div>
                                     </div>
                                 </div>
                             </div>
                         </div>
 
-                        <!-- CARD: DATOS DE RECOLECCIÓN (ORIGEN) -->
+                        <!-- CARD 2: DETALLES DEL PEDIDO Y ENVÍO -->
+                        <div class="card mb-4 edit-section-card">
+                            <div class="card-body p-4">
+                                <h5 class="mb-4 text-primary"><i class="bi bi-clipboard-data me-2"></i>Detalles del Pedido y Envío</h5>
+
+                                <?php if (!$esModoClienteEditor): ?>
+                                <div class="row">
+                                    <div class="col-md-4 mb-3">
+                                        <label for="numero_orden" class="form-label fw-bold">Número de Orden</label>
+                                        <input type="number" class="form-control" id="numero_orden" name="numero_orden" value="<?= htmlspecialchars($pedido['numero_orden']) ?>" required>
+                                    </div>
+                                    <div class="col-md-4 mb-3">
+                                        <label for="moneda" class="form-label fw-bold">Moneda del Pedido</label>
+                                        <select class="form-control select2-searchable" id="moneda" name="moneda" required data-placeholder="Seleccionar moneda...">
+                                            <option value="">Selecciona una moneda</option>
+                                            <?php foreach ($monedas as $moneda): 
+                                                $isSelected = ((int)$pedido['id_moneda'] === (int)$moneda['id']);
+                                            ?>
+                                                <option value="<?= $moneda['id'] ?>" data-tasa="<?= htmlspecialchars($moneda['tasa_usd']) ?>" <?= $isSelected ? 'selected' : '' ?>>
+                                                    <?= htmlspecialchars($moneda['nombre']) ?> (<?= htmlspecialchars($moneda['codigo']) ?>)
+                                                </option>
+                                            <?php endforeach; ?>
+                                        </select>
+                                        <?php if ($monedaLocalUsuario && (int)$pedido['id_moneda'] === (int)$monedaLocalUsuario): ?>
+                                            <small class="form-text text-success"><i class="bi bi-check-circle"></i> Moneda local</small>
+                                        <?php endif; ?>
+                                    </div>
+                                    <?php if ($isAdminUser || canViewCourier()): ?>
+                                    <div class="col-md-4 mb-3">
+                                        <label for="courier_service" class="form-label fw-bold">Courier Service</label>
+                                        <input type="text" class="form-control" id="courier_service" name="courier_service"
+                                               maxlength="100"
+                                               placeholder="Ej: DHL, FedEx, UPS, Correos..."
+                                               value="<?= htmlspecialchars($pedido['courier_service'] ?? '') ?>">
+                                    </div>
+                                    <?php endif; ?>
+                                </div>
+                                <?php endif; ?>
+
+                                <div class="mb-3">
+                                    <label for="comentario" class="form-label fw-bold">Comentarios / Notas Internas</label>
+                                    <textarea class="form-control" id="comentario" name="comentario" maxlength="500" rows="3"><?= htmlspecialchars($pedido['comentario'] ?? '') ?></textarea>
+                                    <small class="form-text text-muted">Nota fija del pedido (se sobrescribe al guardar). Para agregar múltiples comentarios con fecha y usuario, usa el panel <strong>Seguimiento y Comentarios</strong> a la derecha.</small>
+                                </div>
+
+                                <div class="row">
+                                    <div class="col-sm-6 col-md-3 mb-3 mb-md-0">
+                                        <label for="fecha_entrega" class="form-label fw-bold">Fecha de Entrega</label>
+                                        <input type="date" class="form-control" id="fecha_entrega" name="fecha_entrega" value="<?= htmlspecialchars(!empty($pedido['fecha_entrega']) ? date('Y-m-d', strtotime($pedido['fecha_entrega'])) : '') ?>">
+                                    </div>
+                                    <div class="col-sm-6 col-md-3 mb-3 mb-md-0">
+                                        <label for="peso" class="form-label fw-bold">Peso</label>
+                                        <input type="number" class="form-control" id="peso" name="peso" step="0.01" min="0" placeholder="Ej: 1.50" value="<?= htmlspecialchars($pedido['peso'] ?? '') ?>">
+                                    </div>
+                                    <div class="col-sm-6 col-md-3 mb-3 mb-sm-0">
+                                        <label for="unidad_peso" class="form-label fw-bold">Unidad de Peso</label>
+                                        <input type="text" class="form-control" id="unidad_peso" name="unidad_peso" maxlength="10" placeholder="Ej: kg, lb" value="<?= htmlspecialchars($pedido['unidad_peso'] ?? '') ?>">
+                                    </div>
+                                    <div class="col-sm-6 col-md-3">
+                                        <label for="bultos" class="form-label fw-bold">Bultos</label>
+                                        <input type="number" class="form-control" id="bultos" name="bultos" min="1" step="1" value="<?= htmlspecialchars($pedido['bultos'] ?? '1') ?>">
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+
+                        <!-- CARD 3: DATOS DE RECOLECCIÓN (ORIGEN) -->
                         <?php 
                         $rec = $pedido['recoleccion'] ?? null; 
                         $tieneRecoleccion = !empty($rec);
                         ?>
-                        <div class="card mb-4 border-0 shadow-sm">
+                        <div class="card mb-4 edit-section-card">
                             <div class="card-body p-4">
                                 <input type="hidden" name="recoleccion_presente" value="1">
-                                <div class="d-flex justify-content-between align-items-center mb-3">
+                                <div class="d-flex justify-content-between align-items-center mb-2">
                                     <h5 class="mb-0 text-primary">
                                         <i class="bi bi-box-arrow-up me-2"></i>Datos de Recolección (Origen)
                                     </h5>
@@ -578,9 +835,9 @@ if (empty($pedido['es_combo']) || $pedido['es_combo'] == 0) {
                                         <label class="form-check-label fw-bold user-select-none" for="habilitar_recoleccion">Habilitar Recolección</label>
                                     </div>
                                 </div>
-                                <p class="text-muted small mb-3">Activa esta opción si el paquete se recolecta en una dirección de origen específica (remitente/sucursal). Desmarca para retirar la recolección.</p>
+                                <p class="text-muted small mb-0">Activa esta opción si el paquete se recolecta en una dirección de origen específica (remitente/sucursal). Desmarca para retirar la recolección.</p>
 
-                                <div id="seccion_recoleccion" style="display: <?= $tieneRecoleccion ? 'block' : 'none' ?>;">
+                                <div id="seccion_recoleccion" class="mt-3" style="display: <?= $tieneRecoleccion ? 'block' : 'none' ?>;">
                                     <div class="row">
                                         <div class="col-md-4 mb-3">
                                             <label for="recoleccion_id_pais" class="form-label fw-bold">País de Recolección <span class="text-danger">*</span></label>
@@ -621,7 +878,7 @@ if (empty($pedido['es_combo']) || $pedido['es_combo'] == 0) {
                                             <input type="tel" class="form-control" id="recoleccion_telefono" name="recoleccion_telefono" placeholder="+50588888888" maxlength="30" value="<?= htmlspecialchars($rec['telefono'] ?? '') ?>">
                                         </div>
 
-                                        <div class="col-12 mb-2">
+                                        <div class="col-12">
                                             <label for="recoleccion_referencia" class="form-label fw-bold">Punto de Referencia</label>
                                             <input type="text" class="form-control" id="recoleccion_referencia" name="recoleccion_referencia" placeholder="Ej: Portón azul, frente a gasolinera..." maxlength="255" value="<?= htmlspecialchars($rec['referencia'] ?? '') ?>">
                                         </div>
@@ -630,29 +887,21 @@ if (empty($pedido['es_combo']) || $pedido['es_combo'] == 0) {
                             </div>
                         </div>
 
-                        <div class="d-flex justify-content-between">
-                             <button type="button" class="btn btn-outline-secondary" onclick="var t = new bootstrap.Tab(document.querySelector('#pills-info-tab')); t.show();"><i class="bi bi-arrow-left"></i> Anterior</button>
-                             <button type="button" class="btn btn-primary" onclick="var t = new bootstrap.Tab(document.querySelector('#pills-productos-tab')); t.show();">Siguiente <i class="bi bi-arrow-right"></i></button>
-                        </div>
-                    </div>
-
-                    <!-- TAB: PRODUCTOS Y PRECIOS (3ra en orden) -->
-                    <div class="tab-pane fade" id="pills-productos" role="tabpanel">
-                        <div class="card mb-4 border-0 shadow-sm">
+                        <?php if (!$esModoClienteEditor): ?>
+                        <!-- CARD 4 (SOLO ADMIN/VENDEDOR): PRODUCTOS Y PRECIOS -->
+                        <div class="card mb-4 edit-section-card">
                             <div class="card-body p-4">
                                 <div class="d-flex justify-content-between align-items-center mb-4">
                                     <h5 class="mb-0 text-success"><i class="bi bi-bag me-2"></i>Detalle de Productos</h5>
-                                    <div>
-                                         <button type="button" id="btnAddProducto" class="btn btn-success btn-sm"><i class="bi bi-plus-lg"></i> Agregar Item</button>
-                                    </div>
+                                    <button type="button" id="btnAddProducto" class="btn btn-success btn-sm"><i class="bi bi-plus-lg"></i> Agregar Item</button>
                                 </div>
-                                
+
                                 <div id="productosContainer" class="mb-4"></div>
-                                
+
                                 <hr class="my-4">
-                                
+
                                 <h5 class="mb-3 text-success"><i class="bi bi-cash-coin me-2"></i>Resumen Financiero</h5>
-                                
+
                                 <div class="alert alert-light border mb-3">
                                     <div class="form-check form-switch">
                                         <input class="form-check-input" type="checkbox" id="es_combo" name="es_combo" value="1" <?= (!empty($pedido['es_combo']) && $pedido['es_combo'] == 1) ? 'checked' : '' ?>>
@@ -685,21 +934,15 @@ if (empty($pedido['es_combo']) || $pedido['es_combo'] == 0) {
                                 </div>
                             </div>
                         </div>
-                        <div class="d-flex justify-content-between">
-                             <button type="button" class="btn btn-outline-secondary" onclick="var t = new bootstrap.Tab(document.querySelector('#pills-destinatario-tab')); t.show();"><i class="bi bi-arrow-left"></i> Anterior</button>
-                             <button type="button" class="btn btn-primary" onclick="var t = new bootstrap.Tab(document.querySelector('#pills-asignacion-tab')); t.show();">Siguiente <i class="bi bi-arrow-right"></i></button>
-                        </div>
-                    </div>
 
-                    <!-- TAB: ASIGNACIÓN Y ESTADO (4ta en orden) -->
-                    <div class="tab-pane fade" id="pills-asignacion" role="tabpanel">
-                        <div class="card mb-4 border-0 shadow-sm">
+                        <!-- CARD 5 (SOLO ADMIN/VENDEDOR): ASIGNACIÓN Y ESTADO -->
+                        <div class="card mb-4 edit-section-card">
                             <div class="card-body p-4">
-                                <h5 class="mb-4 text-warning"><i class="bi bi-gear me-2"></i>Configuración de Asignación</h5>
+                                <h5 class="mb-4 text-warning"><i class="bi bi-gear me-2"></i>Asignación y Estado</h5>
                                 <div class="row">
-                                    <div class="col-md-6 mb-4">
+                                    <div class="col-md-6 mb-3">
                                         <label for="estado" class="form-label fw-bold">Estado Actual</label>
-                                        <select class="form-control select2-searchable form-select-lg" id="estado" name="estado">
+                                        <select class="form-control select2-searchable" id="estado" name="estado">
                                             <option value="">Selecciona un estado</option>
                                             <?php foreach ($estados as $estado): ?>
                                                 <option value="<?= $estado['id'] ?>" <?= $pedido['id_estado'] == $estado['id'] ? 'selected' : '' ?>>
@@ -708,14 +951,14 @@ if (empty($pedido['es_combo']) || $pedido['es_combo'] == 0) {
                                             <?php endforeach; ?>
                                         </select>
                                     </div>
-                                    
-                                    <div class="col-md-6 mb-4">
+
+                                    <div class="col-md-6 mb-3">
                                         <label for="proveedor" class="form-label fw-bold">Proveedor de Servicio</label>
                                         <?php if (canSelectAnyProveedor()): ?>
                                             <select class="form-control select2-searchable" id="proveedor" name="proveedor" required>
                                                 <option value="">Selecciona un proveedor</option>
                                                 <?php foreach ($proveedores as $prov): ?>
-                                                    <option value="<?= (int)$prov['id'] ?>" <?= ((int)$pedido['id_proveedor'] === (int)$prov['id']) ? 'selected' : '' ?> >
+                                                    <option value="<?= (int)$prov['id'] ?>" <?= ((int)$pedido['id_proveedor'] === (int)$prov['id']) ? 'selected' : '' ?>>
                                                         <?= htmlspecialchars($prov['nombre']) ?><?= isset($prov['email']) && $prov['email'] ? ' — ' . htmlspecialchars($prov['email']) : '' ?>
                                                     </option>
                                                 <?php endforeach; ?>
@@ -726,7 +969,7 @@ if (empty($pedido['es_combo']) || $pedido['es_combo'] == 0) {
                                         <?php endif; ?>
                                     </div>
 
-                                    <div class="col-md-6 mb-4">
+                                    <div class="col-md-6 mb-3 mb-md-0">
                                         <label for="cliente" class="form-label fw-bold">Cliente (Opcional)</label>
                                         <select class="form-control select2-searchable" id="cliente" name="id_cliente">
                                             <option value="">Sin Cliente asignado</option>
@@ -749,7 +992,7 @@ if (empty($pedido['es_combo']) || $pedido['es_combo'] == 0) {
                                         </select>
                                     </div>
 
-                                    <div class="col-md-6 mb-4">
+                                    <div class="col-md-6">
                                         <label for="vendedor" class="form-label fw-bold">Repartidor / Operador Asignado</label>
                                         <select class="form-control select2-searchable" id="vendedor" name="vendedor">
                                             <option value="">Sin Asignar</option>
@@ -763,162 +1006,422 @@ if (empty($pedido['es_combo']) || $pedido['es_combo'] == 0) {
                                 </div>
                             </div>
                         </div>
-                        <div class="d-flex justify-content-between">
-                             <button type="button" class="btn btn-outline-secondary" onclick="var t = new bootstrap.Tab(document.querySelector('#pills-productos-tab')); t.show();"><i class="bi bi-arrow-left"></i> Anterior</button>
-                             <div>
-                                 <a href="<?= RUTA_URL ?>pedidos/listar" class="btn btn-link text-decoration-none me-3">Cancelar</a>
-                                 <button type="submit" class="btn btn-primary btn-lg px-5 shadow"><i class="bi bi-check-lg"></i> Guardar Cambios</button>
-                             </div>
-                        </div>
+                        <?php endif; ?>
+
                     </div>
 
-                    <!-- TAB: TRACKING (5ta en orden) -->
-                    <div class="tab-pane fade" id="pills-tracking" role="tabpanel">
-                        <div class="p-4 border rounded bg-white shadow-sm">
-                            <h5 class="mb-4 text-primary"><i class="bi bi-clock-history me-2"></i>Timeline de Actividad</h5>
-                            <div id="historial-container">
-                                <!-- Ajax content -->
-                            </div>
-                        </div>
-                    </div>
+                    <!-- COLUMNA DERECHA: RESUMEN (MODO CLIENTE) + TRACKING -->
+                    <div class="col-lg-4">
+                        <div class="edit-sidebar-sticky">
 
-                </div> <!-- End Tab Content -->
-            </form>
-
-<script>
-document.addEventListener('DOMContentLoaded', function() {
-    // Tab persistence logic
-    const tabKey = 'activeTab_editar_pedido';
-    const tabs = document.querySelectorAll('button[data-bs-toggle="pill"]');
-    
-    // Check local storage or URL hash
-    const savedTab = localStorage.getItem(tabKey) || (window.location.hash ? window.location.hash.replace('#', '') : null);
-    
-    if (savedTab) {
-        // Compatibility: map old 'historial' to new 'tracking'
-        const targetTab = (savedTab === 'historial') ? 'tracking' : savedTab;
-        const triggerEl = document.querySelector(`#pills-${targetTab}-tab`);
-        
-        if (triggerEl) {
-            const tab = new bootstrap.Tab(triggerEl);
-            tab.show();
-        }
-    }
-
-    tabs.forEach(tab => {
-        tab.addEventListener('shown.bs.tab', event => {
-            const targetId = event.target.getAttribute('data-bs-target').replace('#pills-', '');
-            localStorage.setItem(tabKey, targetId);
-            // Optional: update URL hash without scrolling
-            history.replaceState(null, null, `#${targetId}`);
-        });
-    });
-
-    // History loading logic
-    const ordenId = <?= json_encode($id_pedido) ?>;
-    const container = document.getElementById('historial-container');
-    
-    fetch('<?= RUTA_URL ?>pedidos/historial/' + ordenId)
-        .then(response => response.json())
-        .then(res => {
-            if(res.success && res.data && res.data.length > 0) {
-                const getBadgeColor = (estado) => {
-                    if (!estado) return 'secondary';
-                    const s = estado.toUpperCase();
-                    if (s.includes('ENTREGADO') || s.includes('VENDIDO')) return 'success';
-                    if (s.includes('CANCELADO') || s.includes('RECHAZADO') || s.includes('DEVUELTO')) return 'danger';
-                    if (s.includes('RUTA') || s.includes('TRANSITO')) return 'info text-dark';
-                    if (s.includes('BODEGA')) return 'primary';
-                    if (s.includes('AGENCIA') || s.includes('RETIRAR')) return 'warning text-dark';
-                    if (s.includes('DEVOLUCION') || s.includes('PENDIENTE') || s.includes('DOMICILIO')) return 'warning text-dark';
-                    if (s.includes('LIQUIDADO')) return 'dark';
-                    return 'secondary';
-                };
-
-                const getFriendlyDate = (dateStr) => {
-                    if (!dateStr) return '';
-                    let dtStr = dateStr;
-                    if (!dtStr.includes('Z')) {
-                        dtStr = dtStr.replace(' ', 'T') + 'Z';
-                    }
-                    const d = new Date(dtStr);
-                    const now = new Date();
-                    const diffMs = now - d;
-                    const diffSec = Math.floor(diffMs / 1000);
-                    
-                    const tz = 'America/Managua';
-                    let mesStr = d.toLocaleDateString('es-ES', { timeZone: tz, month: 'short' }).replace('.', '');
-                    let dDia = d.toLocaleDateString('es-ES', { timeZone: tz, day: 'numeric' });
-                    let dYear = d.toLocaleDateString('es-ES', { timeZone: tz, year: 'numeric' });
-                    let nowYear = now.toLocaleDateString('es-ES', { timeZone: tz, year: 'numeric' });
-                    
-                    let yearAppend = dYear !== nowYear ? ' ' + dYear : '';
-                    const dateFormatted = `${dDia} de ${mesStr}${yearAppend}, ` + d.toLocaleTimeString('en-US', { timeZone: tz, hour: 'numeric', minute: '2-digit', hour12: true }).toLowerCase();
-
-                    if (diffSec < 0) return dateFormatted;
-                    if (diffSec < 60) return `hace unos segundos (${dateFormatted})`;
-                    
-                    const diffMin = Math.floor(diffSec / 60);
-                    if (diffMin < 60) return `hace ${diffMin} minuto${diffMin === 1 ? '' : 's'} (${dateFormatted})`;
-                    
-                    const diffHour = Math.floor(diffMin / 60);
-                    if (diffHour < 24) return `hace ${diffHour} hora${diffHour === 1 ? '' : 's'} (${dateFormatted})`;
-                    
-                    const diffDay = Math.floor(diffHour / 24);
-                    if (diffDay === 1) return `ayer (${dateFormatted})`;
-                    if (diffDay < 7) return `hace ${diffDay} días (${dateFormatted})`;
-                    
-                    return dateFormatted;
-                };
-
-                let html = '<ul class="list-group list-group-flush">';
-                res.data.forEach(item => {
-                    const fecha = getFriendlyDate(item.created_at);
-                    const usuario = item.usuario_nombre || 'Sistema';
-                    
-                    const colorAnt = getBadgeColor(item.estado_anterior_nombre);
-                    const colorNuevo = getBadgeColor(item.estado_nombre);
-                    
-                    const estadoAnt = item.estado_anterior_nombre ? `<span class="badge bg-${colorAnt}">${item.estado_anterior_nombre}</span> <i class="bi bi-arrow-right mx-1"></i> ` : '';
-                    const estadoNuevo = `<span class="badge bg-${colorNuevo}">${item.estado_nombre}</span>`;
-                    const obs = item.observaciones ? `<div class="mt-2 p-2 bg-light rounded small border-start border-4 border-info"><i class="bi bi-info-circle me-1"></i> ${item.observaciones}</div>` : '';
-                    
-                    html += `
-                        <li class="list-group-item py-3 px-0 bg-transparent border-bottom">
-                            <div class="d-flex justify-content-between align-items-center mb-2">
-                                <div class="d-flex align-items-center">
-                                    <div class="avatar-sm bg-light rounded-circle p-2 me-3 text-center" style="width: 35px; height: 35px; display: flex; align-items: center; justify-content: center;">
-                                        <i class="bi bi-clock text-primary"></i>
+                            <?php if ($esModoClienteEditor): ?>
+                            <!-- TARJETA A: RESUMEN SOLO LECTURA (MODO CLIENTE) -->
+                            <div class="card mb-4 edit-section-card">
+                                <div class="card-header bg-white border-bottom py-3 d-flex justify-content-between align-items-center">
+                                    <h6 class="mb-0 fw-bold text-primary"><i class="bi bi-receipt me-2"></i>Resumen del Pedido</h6>
+                                    <span class="badge bg-light text-dark border"><i class="bi bi-shield-lock me-1"></i>Protegido</span>
+                                </div>
+                                <div class="card-body p-3">
+                                    <div class="d-flex justify-content-between align-items-center mb-2">
+                                        <span class="text-muted small">Número de Orden</span>
+                                        <strong class="font-monospace">#<?= htmlspecialchars($pedido['numero_orden'] ?? $id_pedido) ?></strong>
                                     </div>
-                                    <div>
-                                        <div class="fw-bold">${estadoAnt}${estadoNuevo}</div>
-                                        <small class="text-muted"><i class="bi bi-person me-1"></i>${usuario}</small>
+                                    <div class="d-flex justify-content-between align-items-center mb-2">
+                                        <span class="text-muted small">Estado Actual</span>
+                                        <span class="badge <?= $estadoBadgeClass ?>"><?= htmlspecialchars($estadoNombreActual) ?></span>
+                                    </div>
+                                    <?php if ($monedaLabel !== ''): ?>
+                                    <div class="d-flex justify-content-between align-items-center mb-2">
+                                        <span class="text-muted small">Moneda</span>
+                                        <span class="small fw-semibold"><?= htmlspecialchars($monedaLabel) ?></span>
+                                    </div>
+                                    <?php endif; ?>
+                                    <?php if (canViewCourier() && !empty($pedido['courier_service'])): ?>
+                                    <div class="d-flex justify-content-between align-items-center mb-2">
+                                        <span class="text-muted small">Mensajería</span>
+                                        <span class="small fw-semibold"><?= htmlspecialchars(getDisplayCourierName($pedido['courier_service']) ?? '') ?></span>
+                                    </div>
+                                    <?php endif; ?>
+
+                                    <hr class="my-2">
+                                    <div class="d-flex justify-content-between align-items-center mb-2">
+                                        <span class="text-muted small fw-semibold">Productos</span>
+                                        <?php if (!empty($pedido['es_combo']) && (int)$pedido['es_combo'] === 1): ?>
+                                            <span class="badge bg-info text-dark">Combo / Precio Cerrado</span>
+                                        <?php endif; ?>
+                                    </div>
+                                    <?php if (!empty($pedido['productos']) && is_array($pedido['productos'])): ?>
+                                    <ul class="list-group list-group-flush small mb-2">
+                                        <?php foreach ($pedido['productos'] as $item):
+                                            $qtyItem = (int)($item['cantidad'] ?? 1);
+                                            $nomItem = trim((string)($item['nombre'] ?? ('Producto #' . ($item['id_producto'] ?? ''))));
+                                        ?>
+                                        <li class="list-group-item px-0 py-1 d-flex justify-content-between align-items-start border-0">
+                                            <span><?= htmlspecialchars($nomItem) ?></span>
+                                            <span class="badge bg-light text-dark border ms-2">×<?= $qtyItem ?></span>
+                                        </li>
+                                        <?php endforeach; ?>
+                                    </ul>
+                                    <?php else: ?>
+                                    <p class="text-muted small mb-2">Sin productos detallados.</p>
+                                    <?php endif; ?>
+
+                                    <hr class="my-2">
+                                    <div class="d-flex justify-content-between align-items-center mb-1">
+                                        <span class="text-muted small">Total (Moneda Local)</span>
+                                        <strong class="text-dark"><?= htmlspecialchars(!empty($pedido['moneda_codigo']) ? $pedido['moneda_codigo'] . ' ' : '') ?><?= number_format((float)($pedido['precio_total_local'] ?? $pedido['precio_local'] ?? 0), 2) ?></strong>
+                                    </div>
+                                    <div class="d-flex justify-content-between align-items-center">
+                                        <span class="text-muted small">Total (USD)</span>
+                                        <span class="small fw-semibold">$<?= number_format((float)($pedido['precio_total_usd'] ?? $pedido['precio_usd'] ?? 0), 2) ?></span>
                                     </div>
                                 </div>
-                                <span class="badge bg-white text-dark rounded-pill border shadow-sm font-monospace">${fecha}</span>
                             </div>
-                            ${obs}
-                        </li>
-                    `;
-                });
-                html += '</ul>';
-                container.innerHTML = html;
+                            <?php endif; ?>
+
+                            <!-- TARJETA B: SEGUIMIENTO Y COMENTARIOS -->
+                            <?php
+                            $puedeAgregarComentario = $isAdminUser || canClientEditOrders($sessionUserId);
+                            ?>
+                            <div class="card edit-section-card">
+                                <div class="card-header bg-white border-bottom py-3 d-flex justify-content-between align-items-center">
+                                    <h6 class="mb-0 fw-bold text-primary"><i class="bi bi-clock-history me-2"></i>Seguimiento y Comentarios</h6>
+                                    <button type="button" id="btnRefreshHistorial" class="btn btn-sm btn-outline-secondary" title="Actualizar seguimiento">
+                                        <i class="bi bi-arrow-clockwise"></i>
+                                    </button>
+                                </div>
+                                <div class="card-body p-3">
+                                    <?php if ($puedeAgregarComentario): ?>
+                                    <div id="composerComentarioTracking" class="tracking-composer mb-3">
+                                        <label for="nuevoComentarioTracking" class="form-label small fw-bold text-dark mb-1">Agregar comentario al historial</label>
+                                        <textarea id="nuevoComentarioTracking" class="form-control tracking-textarea" rows="2" maxlength="1000" placeholder="Escribe un comentario (se guarda sin cambiar el estado)..."></textarea>
+                                        <div class="d-flex justify-content-between align-items-center mt-2">
+                                            <small id="contadorComentarioTracking" class="text-muted" style="font-size: 0.75rem;">0 / 1000</small>
+                                            <button type="button" id="btnAgregarComentarioTracking" class="btn tracking-btn-send" title="Enviar (Ctrl + Enter)">
+                                                <i class="bi bi-send me-1"></i>Agregar
+                                            </button>
+                                        </div>
+                                    </div>
+                                    <?php endif; ?>
+
+                                    <div class="tracking-filter-bar mb-3" role="group" id="filtroHistorialGroup">
+                                        <button type="button" class="tracking-filter-btn active" data-filter="all">
+                                            <span>Todos</span>
+                                            <span id="badgeCountTodos" class="tracking-filter-count">0</span>
+                                        </button>
+                                        <button type="button" class="tracking-filter-btn" data-filter="comentarios">
+                                            <span>Solo comentarios</span>
+                                            <span id="badgeCountComentarios" class="tracking-filter-count">0</span>
+                                        </button>
+                                    </div>
+
+                                    <div id="historial-container" class="tracking-scroll-body">
+                                        <div class="tracking-empty">
+                                            <div class="spinner-border spinner-border-sm text-primary me-2" role="status"></div>
+                                            Cargando historial...
+                                        </div>
+                                    </div>
+                                </div>
+                            </div>
+
+                        </div>
+                    </div>
+                </div>
+
+                <!-- BARRA INFERIOR FIJA DE GUARDADO -->
+                <div class="sticky-save-bar d-flex flex-wrap justify-content-between align-items-center gap-2">
+                    <div class="text-muted small">
+                        <i class="bi bi-pencil me-1"></i>Editando pedido <strong>#<?= htmlspecialchars($pedido['numero_orden'] ?? $id_pedido) ?></strong>
+                    </div>
+                    <div class="d-flex flex-wrap align-items-center gap-2">
+                        <a href="<?= RUTA_URL ?>pedidos/ver/<?= (int)$id_pedido ?>" class="btn btn-outline-secondary btn-sm px-3">
+                            <i class="bi bi-eye me-1"></i>Ver Detalle
+                        </a>
+                        <a href="<?= RUTA_URL ?>pedidos/listar" class="btn btn-outline-secondary px-3">Cancelar</a>
+                        <button type="submit" id="btnGuardarPedido" class="btn btn-submit-order text-white px-4 shadow-sm">
+                            <i class="bi bi-check-lg me-1"></i>Guardar Cambios
+                        </button>
+                    </div>
+                </div>
+            </form>
+        </div><!-- /.card-body -->
+    </div><!-- /.editar-pedido-card -->
+</div><!-- /.container-fluid -->
+
+<script>
+// Carga, filtrado y publicación de comentarios en el Timeline de Seguimiento
+(function() {
+    const ordenId = <?= json_encode($id_pedido) ?>;
+    let historialItemsCache = [];
+    let historialFilter = 'all';
+
+    function escapeHtmlText(str) {
+        if (str === null || str === undefined) return '';
+        return String(str)
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;')
+            .replace(/'/g, '&#039;');
+    }
+
+    function isCommentItem(item) {
+        return item && item.id_estado_anterior !== null && item.id_estado_anterior !== undefined
+            && parseInt(item.id_estado_anterior, 10) === parseInt(item.id_estado_nuevo, 10);
+    }
+
+    function getBadgeColor(estado) {
+        if (!estado) return 'secondary';
+        const s = String(estado).toUpperCase();
+        if (s.includes('ENTREGADO') || s.includes('VENDIDO')) return 'success';
+        if (s.includes('CANCELADO') || s.includes('RECHAZADO') || s.includes('DEVUELTO')) return 'danger';
+        if (s.includes('RUTA') || s.includes('TRANSITO')) return 'info text-dark';
+        if (s.includes('BODEGA')) return 'primary';
+        if (s.includes('AGENCIA') || s.includes('RETIRAR')) return 'warning text-dark';
+        if (s.includes('DEVOLUCION') || s.includes('PENDIENTE') || s.includes('DOMICILIO')) return 'warning text-dark';
+        if (s.includes('LIQUIDADO')) return 'dark';
+        return 'secondary';
+    }
+
+    function getFriendlyDate(dateStr) {
+        if (!dateStr) return '';
+        let dtStr = String(dateStr);
+        if (!dtStr.includes('Z')) {
+            dtStr = dtStr.replace(' ', 'T') + 'Z';
+        }
+        const d = new Date(dtStr);
+        if (isNaN(d.getTime())) return String(dateStr);
+        const now = new Date();
+        const diffSec = Math.floor((now - d) / 1000);
+
+        const tz = 'America/Managua';
+        const mesStr = d.toLocaleDateString('es-ES', { timeZone: tz, month: 'short' }).replace('.', '');
+        const dDia = d.toLocaleDateString('es-ES', { timeZone: tz, day: 'numeric' });
+        const dYear = d.toLocaleDateString('es-ES', { timeZone: tz, year: 'numeric' });
+        const nowYear = now.toLocaleDateString('es-ES', { timeZone: tz, year: 'numeric' });
+
+        const yearAppend = dYear !== nowYear ? ' ' + dYear : '';
+        const dateFormatted = `${dDia} de ${mesStr}${yearAppend}, ` + d.toLocaleTimeString('en-US', { timeZone: tz, hour: 'numeric', minute: '2-digit', hour12: true }).toLowerCase();
+
+        if (diffSec < 0) return dateFormatted;
+        if (diffSec < 60) return `hace unos segundos (${dateFormatted})`;
+
+        const diffMin = Math.floor(diffSec / 60);
+        if (diffMin < 60) return `hace ${diffMin} minuto${diffMin === 1 ? '' : 's'} (${dateFormatted})`;
+
+        const diffHour = Math.floor(diffMin / 60);
+        if (diffHour < 24) return `hace ${diffHour} hora${diffHour === 1 ? '' : 's'} (${dateFormatted})`;
+
+        const diffDay = Math.floor(diffHour / 24);
+        if (diffDay === 1) return `ayer (${dateFormatted})`;
+        if (diffDay < 7) return `hace ${diffDay} días (${dateFormatted})`;
+
+        return dateFormatted;
+    }
+
+    function renderHistorialPedido() {
+        const container = document.getElementById('historial-container');
+        if (!container) return;
+
+        const items = historialFilter === 'comentarios'
+            ? historialItemsCache.filter(isCommentItem)
+            : historialItemsCache;
+
+        if (!items || items.length === 0) {
+            const emptyMsg = historialFilter === 'comentarios'
+                ? 'No hay comentarios registrados en el historial todavía.'
+                : 'No hay cambios de estado registrados en el historial detallado.';
+            const emptyIcon = historialFilter === 'comentarios' ? 'bi-chat-left-text' : 'bi-clock-history';
+            container.innerHTML = `<div class="tracking-empty"><i class="bi ${emptyIcon}"></i>${escapeHtmlText(emptyMsg)}</div>`;
+            return;
+        }
+
+        let html = '<ul class="tracking-timeline">';
+        items.forEach(item => {
+            const fecha = escapeHtmlText(getFriendlyDate(item.created_at));
+            const usuario = escapeHtmlText(item.usuario_nombre || 'Sistema');
+            const nombreAntRaw = item.estado_anterior_nombre || '';
+            const nombreNuevoRaw = item.estado_nombre || '';
+            const colorAnt = getBadgeColor(nombreAntRaw);
+            const colorNuevo = getBadgeColor(nombreNuevoRaw);
+            const esSoloComentario = isCommentItem(item);
+
+            const nodeClass = esSoloComentario ? 'tracking-node-comment' : 'tracking-node-status';
+            const nodeIcon = esSoloComentario ? 'bi-chat-left-text-fill' : 'bi-arrow-repeat';
+            const estadoNuevo = `<span class="badge tracking-state-pill bg-${colorNuevo}">${escapeHtmlText(nombreNuevoRaw)}</span>`;
+            const obsSafe = item.observaciones ? escapeHtmlText(item.observaciones).replace(/\r?\n/g, '<br>') : '';
+
+            let headerHtml = '';
+            let metaLine = '';
+            let obsHtml = '';
+
+            if (esSoloComentario) {
+                headerHtml = `<div class="tracking-item-header"><span class="tracking-item-author">${usuario}</span>${estadoNuevo}</div>`;
+                metaLine = fecha;
+                obsHtml = obsSafe ? `<div class="tracking-comment-box">${obsSafe}</div>` : '';
             } else {
-                container.innerHTML = '<div class="alert alert-light text-center border p-4"><i class="bi bi-info-circle fs-2 d-block mb-2"></i> No hay cambios de estado registrados en el historial detallado.</div>';
+                const estadoAnt = nombreAntRaw
+                    ? `<span class="badge tracking-state-pill bg-${colorAnt}">${escapeHtmlText(nombreAntRaw)}</span> <i class="bi bi-arrow-right text-muted mx-1"></i> `
+                    : '';
+                headerHtml = `<div class="tracking-item-header"><div class="d-flex align-items-center flex-wrap gap-1">${estadoAnt}${estadoNuevo}</div></div>`;
+                metaLine = `${usuario} &middot; ${fecha}`;
+                obsHtml = obsSafe ? `<div class="tracking-comment-box is-status">${obsSafe}</div>` : '';
             }
-        })
-        .catch(err => {
-             console.error(err);
-             container.innerHTML = '<div class="alert alert-warning text-center">No se pudo cargar el historial.</div>';
+
+            html += `
+                <li class="tracking-timeline-item">
+                    <span class="tracking-node ${nodeClass}"><i class="bi ${nodeIcon}"></i></span>
+                    ${headerHtml}
+                    <div class="tracking-item-meta">${metaLine}</div>
+                    ${obsHtml}
+                </li>
+            `;
         });
-});
+        html += '</ul>';
+        container.innerHTML = html;
+    }
+
+    window.cargarHistorialPedido = function() {
+        const container = document.getElementById('historial-container');
+        if (!container) return;
+
+        fetch('<?= RUTA_URL ?>pedidos/historial/' + ordenId, { credentials: 'same-origin' })
+            .then(response => response.json())
+            .then(res => {
+                historialItemsCache = (res && res.success && Array.isArray(res.data)) ? res.data : [];
+                const badgeTodos = document.getElementById('badgeCountTodos');
+                const badgeCom = document.getElementById('badgeCountComentarios');
+                if (badgeTodos) badgeTodos.textContent = String(historialItemsCache.length);
+                if (badgeCom) badgeCom.textContent = String(historialItemsCache.filter(isCommentItem).length);
+                renderHistorialPedido();
+            })
+            .catch(err => {
+                console.error(err);
+                container.innerHTML = '<div class="tracking-empty text-danger"><i class="bi bi-exclamation-triangle"></i>No se pudo cargar el historial.</div>';
+            });
+    };
+
+    document.addEventListener('DOMContentLoaded', function() {
+        window.cargarHistorialPedido();
+
+        const btnRefresh = document.getElementById('btnRefreshHistorial');
+        if (btnRefresh) {
+            btnRefresh.addEventListener('click', function() {
+                window.cargarHistorialPedido();
+            });
+        }
+
+        const filterGroup = document.getElementById('filtroHistorialGroup');
+        if (filterGroup) {
+            filterGroup.querySelectorAll('button[data-filter]').forEach(btn => {
+                btn.addEventListener('click', function() {
+                    historialFilter = this.getAttribute('data-filter') || 'all';
+                    filterGroup.querySelectorAll('button[data-filter]').forEach(b => b.classList.remove('active'));
+                    this.classList.add('active');
+                    renderHistorialPedido();
+                });
+            });
+        }
+
+        const textarea = document.getElementById('nuevoComentarioTracking');
+        const counter = document.getElementById('contadorComentarioTracking');
+        const btnAgregar = document.getElementById('btnAgregarComentarioTracking');
+
+        if (textarea && counter) {
+            textarea.addEventListener('input', function() {
+                counter.textContent = textarea.value.length + ' / 1000';
+            });
+            textarea.addEventListener('keydown', function(e) {
+                if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && btnAgregar) {
+                    e.preventDefault();
+                    btnAgregar.click();
+                }
+            });
+        }
+
+        if (btnAgregar && textarea) {
+            btnAgregar.addEventListener('click', function() {
+                const texto = textarea.value.trim();
+                if (!texto) {
+                    if (window.Swal && typeof window.Swal.fire === 'function') {
+                        window.Swal.fire({ icon: 'warning', title: 'Comentario vacío', text: 'Escribe un comentario antes de enviar.' });
+                    } else {
+                        alert('Escribe un comentario antes de enviar.');
+                    }
+                    textarea.focus();
+                    return;
+                }
+
+                const csrfInput = document.querySelector('#formEditarPedido input[name="csrf_token"]');
+                const csrfToken = csrfInput ? csrfInput.value : '';
+
+                const fd = new FormData();
+                fd.append('id_pedido', String(ordenId));
+                fd.append('comentario', texto);
+                if (csrfToken) fd.append('csrf_token', csrfToken);
+
+                const origHtml = btnAgregar.innerHTML;
+                btnAgregar.disabled = true;
+                btnAgregar.innerHTML = '<span class="spinner-border spinner-border-sm me-1"></span>Enviando...';
+
+                fetch('<?= RUTA_URL ?>pedidos/agregarComentario', {
+                    method: 'POST',
+                    body: fd,
+                    headers: {
+                        'X-Requested-With': 'XMLHttpRequest',
+                        'Accept': 'application/json'
+                    },
+                    credentials: 'same-origin'
+                })
+                .then(resp => resp.json().catch(() => ({ success: false, message: 'Respuesta inválida del servidor.' })))
+                .then(data => {
+                    btnAgregar.disabled = false;
+                    btnAgregar.innerHTML = origHtml;
+
+                    if (data && data.success) {
+                        textarea.value = '';
+                        if (counter) counter.textContent = '0 / 1000';
+                        if (window.Swal && typeof window.Swal.fire === 'function') {
+                            window.Swal.fire({
+                                icon: 'success',
+                                title: 'Comentario agregado al historial',
+                                toast: true,
+                                position: 'top-end',
+                                showConfirmButton: false,
+                                timer: 2000
+                            });
+                        }
+                        window.cargarHistorialPedido();
+                    } else {
+                        const errMsg = (data && data.message) ? data.message : 'No fue posible agregar el comentario.';
+                        if (window.Swal && typeof window.Swal.fire === 'function') {
+                            window.Swal.fire({ icon: 'error', title: 'Error', text: errMsg });
+                        } else {
+                            alert(errMsg);
+                        }
+                    }
+                })
+                .catch(err => {
+                    btnAgregar.disabled = false;
+                    btnAgregar.innerHTML = origHtml;
+                    console.error('Error agregando comentario:', err);
+                    if (window.Swal && typeof window.Swal.fire === 'function') {
+                        window.Swal.fire({ icon: 'error', title: 'Error de red', text: 'No se pudo conectar con el servidor.' });
+                    } else {
+                        alert('Error de conexión al guardar el comentario.');
+                    }
+                });
+            });
+        }
+    });
+})();
 </script>
 
 <script>
-// Sync first product row into legacy hidden inputs for compatibility (editar)
+// Sync first product row into legacy hidden inputs for compatibility (editar - Admin/Vendedor)
 (function(){
     const form = document.getElementById('formEditarPedido');
-    if (!form) return;
+    if (!form || form.dataset.clientMode === '1') return;
     // create hidden legacy inputs if not present
     if (!document.getElementById('producto_id')) {
         const hidProd = document.createElement('input'); hidProd.type = 'hidden'; hidProd.id = 'producto_id'; hidProd.name = 'producto_id'; form.appendChild(hidProd);
@@ -941,53 +1444,101 @@ document.addEventListener('DOMContentLoaded', function() {
 </script>
 <script src="https://maps.googleapis.com/maps/api/js?key=<?= API_MAP ?>&callback=initMap" async defer></script>
 <script>
-    let map, marker;
+// Google Maps con inicialización diferida dentro del collapse #collapseMapa
+(function() {
+    let map = null;
+    let marker = null;
+    let googleMapsReady = false;
 
-    function initMap() {
-        // Coordenadas iniciales desde la base de datos
-        const initialPosition = {
-            lat: parseFloat(document.getElementById("latitud").value) || 12.13282,
-            lng: parseFloat(document.getElementById("longitud").value) || -86.2504
-        };
+    function refreshCoordPreview() {
+        const preview = document.getElementById('coordPreviewText');
+        const latInput = document.getElementById('latitud');
+        const lngInput = document.getElementById('longitud');
+        if (!preview || !latInput || !lngInput) return;
 
-        // Crear el mapa
-        map = new google.maps.Map(document.getElementById("map"), {
-            center: initialPosition,
-            zoom: 15,
-        });
-
-        // Crear un marcador inicial
-        marker = new google.maps.Marker({
-            position: initialPosition,
-            map: map,
-            draggable: true, // Permitir arrastrar el marcador
-        });
-
-        // Actualizar los campos de latitud y longitud al mover el marcador
-        marker.addListener("dragend", (event) => {
-            const position = event.latLng;
-            document.getElementById("latitud").value = position.lat();
-            document.getElementById("longitud").value = position.lng();
-        });
-
-        // Actualizar el marcador cuando cambien los inputs manualmente
-        document.getElementById("latitud").addEventListener("input", updateMapPosition);
-        document.getElementById("longitud").addEventListener("input", updateMapPosition);
+        const lat = parseFloat(latInput.value);
+        const lng = parseFloat(lngInput.value);
+        if (!isNaN(lat) && !isNaN(lng) && (lat !== 0 || lng !== 0)) {
+            preview.textContent = lat.toFixed(5) + ', ' + lng.toFixed(5);
+        } else {
+            preview.textContent = 'Sin coordenadas asignadas';
+        }
     }
 
     function updateMapPosition() {
-        const lat = parseFloat(document.getElementById("latitud").value);
-        const lng = parseFloat(document.getElementById("longitud").value);
-
+        refreshCoordPreview();
+        if (!map || !marker) return;
+        const lat = parseFloat(document.getElementById('latitud').value);
+        const lng = parseFloat(document.getElementById('longitud').value);
         if (!isNaN(lat) && !isNaN(lng)) {
-            const newPosition = {
-                lat: lat,
-                lng: lng
-            };
+            const newPosition = { lat: lat, lng: lng };
             marker.setPosition(newPosition);
             map.setCenter(newPosition);
         }
     }
+
+    function ensureMapInitialized() {
+        if (!googleMapsReady || typeof google === 'undefined' || !google.maps) return;
+        const mapEl = document.getElementById('map');
+        const latEl = document.getElementById('latitud');
+        const lngEl = document.getElementById('longitud');
+        if (!mapEl || !latEl || !lngEl) return;
+
+        if (!map) {
+            const initialPosition = {
+                lat: parseFloat(latEl.value) || 12.13282,
+                lng: parseFloat(lngEl.value) || -86.2504
+            };
+            map = new google.maps.Map(mapEl, {
+                center: initialPosition,
+                zoom: 15
+            });
+            marker = new google.maps.Marker({
+                position: initialPosition,
+                map: map,
+                draggable: true
+            });
+            marker.addListener('dragend', function(event) {
+                const position = event.latLng;
+                latEl.value = position.lat();
+                lngEl.value = position.lng();
+                refreshCoordPreview();
+            });
+        } else {
+            google.maps.event.trigger(map, 'resize');
+            if (marker) {
+                map.setCenter(marker.getPosition());
+            }
+        }
+    }
+
+    window.initMap = function() {
+        googleMapsReady = true;
+        const col = document.getElementById('collapseMapa');
+        if (col && col.classList.contains('show')) {
+            ensureMapInitialized();
+        }
+    };
+
+    document.addEventListener('DOMContentLoaded', function() {
+        const latEl = document.getElementById('latitud');
+        const lngEl = document.getElementById('longitud');
+        if (latEl) latEl.addEventListener('input', updateMapPosition);
+        if (lngEl) lngEl.addEventListener('input', updateMapPosition);
+
+        const col = document.getElementById('collapseMapa');
+        const btn = document.getElementById('btnToggleMapa');
+        if (col) {
+            col.addEventListener('shown.bs.collapse', function() {
+                if (btn) btn.innerHTML = '<i class="bi bi-chevron-up me-1"></i>Ocultar mapa';
+                ensureMapInitialized();
+            });
+            col.addEventListener('hidden.bs.collapse', function() {
+                if (btn) btn.innerHTML = '<i class="bi bi-map me-1"></i>Ver / ajustar en mapa';
+            });
+        }
+    });
+})();
 </script>
 
 <script>
@@ -1074,8 +1625,11 @@ document.addEventListener('DOMContentLoaded', function() {
         require_once __DIR__ . '/../../../utils/permissions.php';
         echo isSuperAdmin() ? 'true' : 'false'; 
     ?>;
-    
+    const esModoClienteEditor = <?= $esModoClienteEditor ? 'true' : 'false' ?>;
+
     const productosContainer = document.getElementById('productosContainer');
+    if (esModoClienteEditor || !productosContainer) return;
+
     const btnAdd = document.getElementById('btnAddProducto');
     const precioTotalLocalInput = document.getElementById('precio_total_local');
     const precioTotalUsdInput = document.getElementById('precio_total_usd');
@@ -1154,6 +1708,9 @@ document.addEventListener('DOMContentLoaded', function() {
 
     // Función para recalcular totales automáticamente cuando NO es combo
     function recalcularTotalesNoCombo() {
+        if (esModoClienteEditor) {
+            return;
+        }
         // Solo recalcular si NO es combo
         const esComboCheckbox = document.getElementById('es_combo');
         if (esComboCheckbox && esComboCheckbox.checked) {
@@ -1239,19 +1796,23 @@ document.addEventListener('DOMContentLoaded', function() {
         const row = document.createElement('div');
         row.className = 'row mb-2 producto-row align-items-center';
         const index = Date.now() + Math.floor(Math.random() * 1000); // Unique index
+        const disabledAttr = esModoClienteEditor ? 'disabled' : '';
+        const removeBtnHtml = esModoClienteEditor
+            ? ''
+            : `<button type="button" class="btn btn-outline-danger btnRemove w-100">
+                    <i class="bi bi-trash"></i> Eliminar
+                </button>`;
         row.innerHTML = `
             <div class="col-md-7">
-                <select name="productos[${index}][producto_id]" class="form-select producto-select" required>
+                <select name="productos[${index}][producto_id]" class="form-select producto-select" ${disabledAttr} required>
                     ${makeProductOptions(selectedId)}
                 </select>
             </div>
             <div class="col-md-2">
-                <input type="number" name="productos[${index}][cantidad]" class="form-control producto-cantidad" min="1" value="${qty ? qty : 1}" placeholder="Cantidad" required>
+                <input type="number" name="productos[${index}][cantidad]" class="form-control producto-cantidad" min="1" value="${qty ? qty : 1}" placeholder="Cantidad" ${disabledAttr} required>
             </div>
             <div class="col-md-3">
-                <button type="button" class="btn btn-outline-danger btnRemove w-100">
-                    <i class="bi bi-trash"></i> Eliminar
-                </button>
+                ${removeBtnHtml}
             </div>
         `;
         productosContainer.appendChild(row);
@@ -1295,15 +1856,18 @@ document.addEventListener('DOMContentLoaded', function() {
             recalcularTotalesNoCombo();
         });
         
-        row.querySelector('.btnRemove').addEventListener('click', () => {
-            // Destruir Select2 antes de eliminar el elemento
-            if (typeof $ !== 'undefined' && $.fn.select2) {
-                $(select).select2('destroy');
-            }
-            row.remove();
-            updateProductOptionsAvailability();
-            recalcularTotalesNoCombo(); // Recalcular después de eliminar
-        });
+        const btnRemoveRow = row.querySelector('.btnRemove');
+        if (btnRemoveRow) {
+            btnRemoveRow.addEventListener('click', () => {
+                // Destruir Select2 antes de eliminar el elemento
+                if (typeof $ !== 'undefined' && $.fn.select2) {
+                    $(select).select2('destroy');
+                }
+                row.remove();
+                updateProductOptionsAvailability();
+                recalcularTotalesNoCombo(); // Recalcular después de eliminar
+            });
+        }
         
         // Actualizar opciones al agregar nueva fila
         updateProductOptionsAvailability();
@@ -1336,9 +1900,11 @@ document.addEventListener('DOMContentLoaded', function() {
         updateProductOptionsAvailability();
     });
     
-    btnAdd.addEventListener('click', function(){ 
-        addProductRow('', 1); 
-    });
+    if (btnAdd) {
+        btnAdd.addEventListener('click', function(){ 
+            addProductRow('', 1); 
+        });
+    }
 
     // Actualizar tasa cuando cambie la moneda y recalcular precio USD
     if (monedaSelect) {
@@ -1400,13 +1966,13 @@ document.addEventListener('DOMContentLoaded', function() {
     function initSelect2ForLocationEdit() {
         if (typeof $ !== 'undefined' && $.fn.select2) {
             $('.select2-searchable').each(function() {
+                if (this.disabled) return;
                 if (!$(this).hasClass('select2-hidden-accessible')) {
                     $(this).select2({
                         theme: 'bootstrap-5',
                         placeholder: $(this).data('placeholder') || 'Seleccionar...',
-                        allowClear: true,
-                        width: '100%',
-                        dropdownParent: $(this).closest('.tab-pane')
+                        allowClear: !this.required,
+                        width: '100%'
                     });
                 }
             });
@@ -1471,7 +2037,7 @@ document.addEventListener('DOMContentLoaded', function() {
         });
         
         // Reinicializar Select2
-        initSelect2ForLocationSelects();
+        initSelect2ForLocationEdit();
     }
 
     function updatePostalCode() {
@@ -1537,45 +2103,38 @@ document.addEventListener('DOMContentLoaded', function() {
 </script>
 
 <script>
-// Toggle combo pricing behavior
-document.getElementById('es_combo').addEventListener('change', function() {
-    const precioTotalLocalInput = document.getElementById('precio_total_local');
-    const precioInfoTexto = document.getElementById('precio-info-texto');
-    const precioDescripcion = document.getElementById('precio-descripcion');
-    
-    if (this.checked) {
-        // ES COMBO: El usuario puede editar el precio total
-        precioTotalLocalInput.removeAttribute('readonly');
-        precioTotalLocalInput.classList.remove('bg-light');
-        
-        // Actualizar textos
-        if (precioInfoTexto) {
-            precioInfoTexto.textContent = 'Precio del Combo:';
+// Toggle combo pricing behavior (solo cuando #es_combo está renderizado en modo Admin/Vendedor)
+(function() {
+    const esComboEl = document.getElementById('es_combo');
+    if (!esComboEl) return;
+
+    esComboEl.addEventListener('change', function() {
+        const precioTotalLocalInput = document.getElementById('precio_total_local');
+        const precioInfoTexto = document.getElementById('precio-info-texto');
+        const precioDescripcion = document.getElementById('precio-descripcion');
+        if (!precioTotalLocalInput) return;
+
+        if (this.checked) {
+            precioTotalLocalInput.removeAttribute('readonly');
+            precioTotalLocalInput.classList.remove('bg-light');
+            if (precioInfoTexto) {
+                precioInfoTexto.textContent = 'Precio del Combo:';
+            }
+            if (precioDescripcion) {
+                precioDescripcion.textContent = 'Ingresa el precio total que te cobró el proveedor en su moneda local. El precio en USD se calculará automáticamente.';
+            }
+        } else {
+            precioTotalLocalInput.setAttribute('readonly', 'readonly');
+            precioTotalLocalInput.classList.add('bg-light');
+            if (precioInfoTexto) {
+                precioInfoTexto.textContent = 'Total del Pedido:';
+            }
+            if (precioDescripcion) {
+                precioDescripcion.textContent = 'El precio total se calcula automáticamente sumando el precio de cada producto multiplicado por su cantidad.';
+            }
         }
-        if (precioDescripcion) {
-            precioDescripcion.textContent = 'Ingresa el precio total que te cobró el proveedor en su moneda local. El precio en USD se calculará automáticamente.';
-        }
-        
-        // NO BORRAR los valores - el usuario puede querer mantenerlos como base
-        // Si quiere cambiar los precios, puede hacerlo manualmente
-        
-    } else {
-        // NO ES COMBO: El precio se calcula automáticamente
-        precioTotalLocalInput.setAttribute('readonly', 'readonly');
-        precioTotalLocalInput.classList.add('bg-light');
-        
-        // Actualizar textos
-        if (precioInfoTexto) {
-            precioInfoTexto.textContent = 'Total del Pedido:';
-        }
-        if (precioDescripcion) {
-            precioDescripcion.textContent = 'El precio total se calcula automáticamente sumando el precio de cada producto multiplicado por su cantidad.';
-        }
-        
-        // NO BORRAR los valores - el backend recalculará si es necesario
-        // Esto previene pérdida de datos si el usuario activa/desactiva accidentalmente
-    }
-});
+    });
+})();
 </script>
 
 <script>
@@ -1605,8 +2164,7 @@ document.addEventListener('DOMContentLoaded', function() {
                     theme: 'bootstrap-5',
                     placeholder: placeholder,
                     allowClear: true,
-                    width: '100%',
-                    dropdownParent: $el.closest('.tab-pane').length ? $el.closest('.tab-pane') : undefined
+                    width: '100%'
                 });
             }
         }
@@ -1716,14 +2274,6 @@ document.addEventListener('DOMContentLoaded', function() {
             seccionRec.style.display = 'none';
         }
     });
-
-    if (typeof $ !== 'undefined') {
-        $('button[data-bs-toggle="pill"]').on('shown.bs.tab', function() {
-            if (habilitarCheck.checked && seccionRec.style.display !== 'none') {
-                initSelect2Recoleccion();
-            }
-        });
-    }
 
     // Inicializar valores precargados si está activo
     if (habilitarCheck.checked && recPaisSelect.value) {

@@ -218,6 +218,9 @@ try {
         if ($omitirTracking) {
             unset($item['numero_traking']);
         }
+        $item['tipo'] = ($item['id_estado_anterior'] !== null && (int)$item['id_estado_anterior'] === (int)$item['id_estado_nuevo'])
+            ? 'comentario'
+            : 'cambio_estado';
         if (!empty($item['fecha_cambio'])) {
             try {
                 $systemTz = date_default_timezone_get();

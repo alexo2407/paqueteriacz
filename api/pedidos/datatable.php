@@ -147,6 +147,7 @@ try {
             ST_X(p.coordenadas) AS longitud,
             ep.nombre_estado AS Estado,
             ep.id            AS id_estado,
+            p.bloqueado_edicion,
             p.id_proveedor,
             p.id_cliente
         $baseFrom

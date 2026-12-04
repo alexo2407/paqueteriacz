@@ -128,7 +128,8 @@ class UsuariosController
                 'id_estado' => $_POST['id_estado'] ?? null,
                 'mostrar_courier' => isset($_POST['mostrar_courier']) ? 1 : 0,
                 'alias_courier' => !empty($_POST['alias_courier']) ? trim($_POST['alias_courier']) : null,
-                'mostrar_tracking' => isset($_POST['mostrar_tracking']) ? 1 : 0
+                'mostrar_tracking' => isset($_POST['mostrar_tracking']) ? 1 : 0,
+                'puede_editar_pedidos' => isset($_POST['puede_editar_pedidos']) ? 1 : 0
             ];
 
             require_once __DIR__ . '/../modelo/usuario.php';
@@ -315,6 +316,7 @@ class UsuariosController
             $_SESSION['mostrar_courier'] = (int)($user['mostrar_courier'] ?? 0);
             $_SESSION['alias_courier'] = $user['alias_courier'] ?? null;
             $_SESSION['mostrar_tracking'] = (int)($user['mostrar_tracking'] ?? 0);
+            $_SESSION['puede_editar_pedidos'] = (int)($user['puede_editar_pedidos'] ?? 0);
 
             // Guardar también el nombre del rol para facilitar comprobaciones por vista
             try {

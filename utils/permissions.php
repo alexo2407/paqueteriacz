@@ -766,6 +766,95 @@ function tieneAccesoMailAmericasSV($userId = null): bool {
     }
 }
 
+/**
+ * Asegura que la columna `puede_editar_pedidos` exista en la tabla `usuarios`
+ * e inicializa los valores por defecto (0 = bloqueado por defecto para todos,
+ * 1 = habilitado para Nuvo Nicaragua).
+ *
+ * @param \PDO $db
+ * @return void
+ */
+function ensurePuedeEditarPedidosColumn(\PDO $db): void {
+    static $checked = false;
+    if ($checked) {
+        return;
+    }
+    $checked = true;
+    try {
+        $stmt = $db->query("SHOW COLUMNS FROM usuarios LIKE 'puede_editar_pedidos'");
+        if (!$stmt || !$stmt->fetch()) {
+            $db->exec("ALTER TABLE usuarios ADD COLUMN puede_editar_pedidos TINYINT(1) NOT NULL DEFAULT 0 COMMENT '1 = el cliente puede editar pedidos (API/Web) y agregar comentarios de seguimiento; 0 = bloqueado por defecto'");
+            $db->exec("UPDATE usuarios SET puede_editar_pedidos = 1 WHERE email = 'nuvonicaragua@rutaexlatam.com'");
+        }
+    } catch (\Throwable $e) {
+        // Silencioso en caso de permisos restringidos de DDL
+    }
+}
+
+/**
+ * Lista canónica de estados terminales en los que un cliente no puede editar pedidos.
+ * (3=Entregado, 7=Devuelto, 14=Entregado-liquidado, 15=Devolución-entregado a bodega, 17=Cancelado)
+ *
+ * @return int[]
+ */
+function getTerminalOrderStatesForClientEdit(): array {
+    return [3, 7, 14, 15, 17];
+}
+
+/**
+ * Verifica si el usuario actual (o el indicado por $userId) tiene habilitado
+ * el permiso para editar sus propios pedidos (API/Web) y agregar comentarios de seguimiento.
+ * - Administrador / SuperAdmin: SIEMPRE permitido.
+ * - Otros usuarios: Controlado en BD por `usuarios.puede_editar_pedidos` (1 = permitido, 0 = bloqueado por defecto).
+ *
+ * @param int|null $userId
+ * @return bool
+ */
+function canClientEditOrders(?int $userId = null): bool {
+    $currentUid = (int)getCurrentUserId();
+    $uid = (int)($userId ?: $currentUid);
+
+    if ($userId === null || $uid === $currentUid) {
+        if (isAdmin() || isSuperAdmin()) {
+            return true;
+        }
+    }
+
+    if ($uid <= 0) {
+        return false;
+    }
+
+    static $cacheEditPerm = [];
+    if (isset($cacheEditPerm[$uid])) {
+        return $cacheEditPerm[$uid];
+    }
+
+    try {
+        require_once __DIR__ . '/../modelo/conexion.php';
+        $db = (new Conexion())->conectar();
+        ensurePuedeEditarPedidosColumn($db);
+
+        $stmt = $db->prepare("SELECT puede_editar_pedidos FROM usuarios WHERE id = :id LIMIT 1");
+        $stmt->execute([':id' => $uid]);
+        $val = $stmt->fetchColumn();
+
+        if ($val !== false && $val !== null) {
+            $allowed = ((int)$val) === 1;
+            $cacheEditPerm[$uid] = $allowed;
+            if ($uid === $currentUid && isset($_SESSION)) {
+                $_SESSION['puede_editar_pedidos'] = $allowed ? 1 : 0;
+            }
+            return $allowed;
+        }
+    } catch (\Throwable $e) {
+        // Fallback seguro: bloqueado por defecto
+    }
+
+    $cacheEditPerm[$uid] = false;
+    return false;
+}
+
+
 
 
 

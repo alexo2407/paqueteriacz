@@ -1094,6 +1094,8 @@ const ESTADOS_TERMINALES_CLIENTE = <?= json_encode($ESTADOS_TERMINALES_CLIENTE) 
 const IS_CLIENTE_RESTRICTO = <?= ($isClienteRestricto) ? 'true' : 'false' ?>;
 const IS_ADMIN           = <?= ($isAdmin) ? 'true' : 'false' ?>;
 const IS_SOLO_CLIENTE    = <?= ($isCliente && !$isAdmin) ? 'true' : 'false' ?>;
+const CAN_CLIENT_EDIT_ORDERS = <?= canClientEditOrders() ? 'true' : 'false' ?>;
+const ESTADOS_TERMINALES_EDICION = <?= json_encode(getTerminalOrderStatesForClientEdit()) ?>;
 
 /**
  * Construye el HTML del <select> de estado para una fila de DataTables SSP.
@@ -1145,6 +1147,9 @@ function buildAcciones(row) {
 
     if (IS_SOLO_CLIENTE) {
         html += `<a href="${RUTA_BASE}pedidos/ver/${id}" class="btn btn-info btn-sm text-white"><i class="bi bi-eye"></i> Ver Detalle</a> `;
+        if (CAN_CLIENT_EDIT_ORDERS && !ESTADOS_TERMINALES_EDICION.includes(idEstado) && parseInt(row.bloqueado_edicion || 0) !== 1) {
+            html += `<a href="${RUTA_BASE}pedidos/editar/${id}" class="btn btn-warning btn-sm"><i class="bi bi-pencil"></i> Editar</a> `;
+        }
     } else {
         html += `<a href="${RUTA_BASE}pedidos/editar/${id}" class="btn btn-warning btn-sm">Editar</a> `;
     }

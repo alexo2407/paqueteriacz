@@ -1576,6 +1576,156 @@ curl -X GET "https://cruzvalle.website/api/pedidos/etiqueta?numero_orden=88002&a
 }</code></pre>
                  </div>
 
+                 <div class="section-container" id="pedidos-actualizar">
+                    <h2 class="section-title" data-lang="en">✏️ Update Order</h2>
+                    <h2 class="section-title" data-lang="es">✏️ Editar / Actualizar Pedido</h2>
+
+                    <p data-lang="en">Partially updates an existing order identified by <code>id</code>, <code>id_pedido</code>, or <code>numero_orden</code>. Available to administrators and clients with the <code>puede_editar_pedidos</code> permission enabled in Admin (disabled by default for all clients). Only orders in non-terminal states (not Entregado, Devuelto, Liquidado, or Cancelado) and not manually locked can be edited by clients.</p>
+                    <p data-lang="es">Permite actualizar de forma parcial un pedido existente identificado por <code>id</code>, <code>id_pedido</code> o <code>numero_orden</code>. Disponible para administradores y clientes con el permiso <code>puede_editar_pedidos</code> activado desde Administración (desactivado por defecto para todos los clientes). Los clientes solo pueden editar pedidos propios en estados no terminales (excluye Entregado, Devuelto, Liquidado y Cancelado) y sin bloqueo manual.</p>
+
+                    <div class="code-block">
+                        <span class="badge-endpoint badge-post">POST / PUT / PATCH</span> /api/pedidos/actualizar
+                        <span class="badge bg-primary float-end">🔐 <span data-lang="en">Authenticated + Permission</span><span data-lang="es">Autenticado + Permiso</span></span>
+                    </div>
+
+                    <h4 data-lang="en">Request Body <small class="text-muted fw-normal">(application/json)</small></h4>
+                    <h4 data-lang="es">Cuerpo de la Petición <small class="text-muted fw-normal">(application/json)</small></h4>
+
+                    <table class="table table-sm table-bordered mt-2" data-lang="en">
+                        <thead><tr><th>Field</th><th>Type</th><th>Description</th></tr></thead>
+                        <tbody>
+                            <tr><td><code>numero_orden</code> / <code>id</code> / <code>id_pedido</code></td><td>string / int</td><td>Order identifier (at least one required). Clients cannot modify <code>numero_orden</code> when passing <code>id</code>.</td></tr>
+                            <tr><td><code>destinatario</code> (or <code>nombre</code> + <code>apellido</code>)</td><td>string</td><td>Recipient full name (if <code>nombre</code>/<code>apellido</code> are sent, they are concatenated into <code>destinatario</code>).</td></tr>
+                            <tr><td><code>telefono</code>, <code>correo</code> (alias <code>email</code>)</td><td>string</td><td>Recipient phone (7–20 chars) and email address.</td></tr>
+                            <tr><td><code>direccion</code>, <code>zona</code>, <code>betweenStreets</code> (alias <code>entre_calles</code>)</td><td>string</td><td>Delivery address, zone, and street references.</td></tr>
+                            <tr><td><code>codigo_postal</code>, <code>id_pais</code>, <code>id_departamento</code>, <code>id_municipio</code>, <code>id_barrio</code></td><td>string / int</td><td>Geographic location fields and postal code.</td></tr>
+                            <tr><td><code>departmentName</code>, <code>municipalitiesName</code>, <code>Location</code>, <code>code_city</code></td><td>string</td><td>Textual location / courier city code fields.</td></tr>
+                            <tr><td><code>latitud</code>, <code>longitud</code> (or <code>coordenadas</code>)</td><td>float / string</td><td>GPS coordinates (<code>coordenadas</code> accepts <code>"lat,lng"</code>).</td></tr>
+                            <tr><td><code>comentario</code>, <code>observaciones_combo</code>, <code>fecha_entrega</code></td><td>string / date</td><td>Notes and scheduled delivery date (<code>YYYY-MM-DD</code>).</td></tr>
+                            <tr><td><code>peso</code>, <code>unidad_peso</code>, <code>bultos</code>, <code>recoleccion</code></td><td>number / string / object</td><td>Package weight, unit, parcel count (&ge; 1), and optional pickup details.</td></tr>
+                        </tbody>
+                    </table>
+
+                    <table class="table table-sm table-bordered mt-2" data-lang="es">
+                        <thead><tr><th>Campo</th><th>Tipo</th><th>Descripción</th></tr></thead>
+                        <tbody>
+                            <tr><td><code>numero_orden</code> / <code>id</code> / <code>id_pedido</code></td><td>string / int</td><td>Identificador del pedido (enviar al menos uno). Los clientes no pueden modificar <code>numero_orden</code>.</td></tr>
+                            <tr><td><code>destinatario</code> (o <code>nombre</code> + <code>apellido</code>)</td><td>string</td><td>Nombre del destinatario (si envías <code>nombre</code> y/o <code>apellido</code>, se concatenan automáticamente en <code>destinatario</code>).</td></tr>
+                            <tr><td><code>telefono</code>, <code>correo</code> (alias <code>email</code>)</td><td>string</td><td>Teléfono (7–20 caracteres) y correo electrónico del destinatario.</td></tr>
+                            <tr><td><code>direccion</code>, <code>zona</code>, <code>betweenStreets</code> (alias <code>entre_calles</code>)</td><td>string</td><td>Dirección de entrega, zona/sector y referencias entre calles.</td></tr>
+                            <tr><td><code>codigo_postal</code>, <code>id_pais</code>, <code>id_departamento</code>, <code>id_municipio</code>, <code>id_barrio</code></td><td>string / int</td><td>Ubicación geográfica y código postal.</td></tr>
+                            <tr><td><code>departmentName</code>, <code>municipalitiesName</code>, <code>Location</code>, <code>code_city</code></td><td>string</td><td>Nombres de ubicación en texto libre y código ciudad.</td></tr>
+                            <tr><td><code>latitud</code>, <code>longitud</code> (o <code>coordenadas</code>)</td><td>float / string</td><td>Coordenadas GPS (<code>coordenadas</code> acepta <code>"lat,lng"</code>).</td></tr>
+                            <tr><td><code>comentario</code>, <code>observaciones_combo</code>, <code>fecha_entrega</code></td><td>string / fecha</td><td>Observaciones y fecha estimada de entrega (<code>YYYY-MM-DD</code>).</td></tr>
+                            <tr><td><code>peso</code>, <code>unidad_peso</code>, <code>bultos</code>, <code>recoleccion</code></td><td>number / string / objeto</td><td>Peso, unidad (<code>kg</code>, <code>lb</code>), cantidad de bultos (&ge; 1) y datos de recolección.</td></tr>
+                        </tbody>
+                    </table>
+
+                    <div class="alert alert-warning mt-2">
+                        <strong data-lang="en">🔒 Protected fields for clients:</strong>
+                        <strong data-lang="es">🔒 Campos protegidos para clientes:</strong>
+                        <span data-lang="en"><code>productos</code>, <code>precio_*</code>, <code>id_moneda</code>, <code>es_combo</code>, <code>id_estado</code>, <code>numero_orden</code>, <code>numero_traking</code>, <code>courier_service</code>, <code>id_cliente</code>, <code>id_proveedor</code>, and <code>id_vendedor</code> return <code>403 Forbidden</code> if sent for modification.</span>
+                        <span data-lang="es"><code>productos</code>, <code>precio_*</code>, <code>id_moneda</code>, <code>es_combo</code>, <code>id_estado</code>, <code>numero_orden</code>, <code>numero_traking</code>, <code>courier_service</code>, <code>id_cliente</code>, <code>id_proveedor</code> e <code>id_vendedor</code> devuelven <code>403 Forbidden</code> si el cliente intenta modificarlos.</span>
+                    </div>
+
+                    <h5 data-lang="en">Example Request (cURL)</h5>
+                    <h5 data-lang="es">Ejemplo de Petición (cURL)</h5>
+                    <pre class="code-block line-numbers"><code class="language-bash">curl -X POST "https://rutaexlatam.com/api/pedidos/actualizar" \
+  -H "Authorization: Bearer &lt;YOUR_TOKEN&gt;" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "numero_orden": "697896",
+    "nombre": "Carlos",
+    "apellido": "Mendoza",
+    "telefono": "88887777",
+    "direccion": "Contiguo al Parque Central, casa #12",
+    "zona": "Distrito I",
+    "peso": 2.5,
+    "unidad_peso": "kg",
+    "bultos": 1
+  }'</code></pre>
+
+                    <h5 data-lang="en">Success Response <span class="status-badge status-200">200 OK</span></h5>
+                    <h5 data-lang="es">Respuesta Exitosa <span class="status-badge status-200">200 OK</span></h5>
+                    <pre class="code-block line-numbers"><code class="language-json">{
+    "success": true,
+    "message": "Pedido actualizado correctamente.",
+    "data": {
+        "id_pedido": 1245,
+        "numero_orden": "697896",
+        "campos_actualizados": ["destinatario", "telefono", "direccion", "zona", "peso", "unidad_peso", "bultos"],
+        "pedido": { "id": 1245, "numero_orden": "697896", "destinatario": "Carlos Mendoza", "...": "..." }
+    }
+}</code></pre>
+
+                    <h5 data-lang="en">Error Responses (<span class="status-badge status-403">403</span> / <span class="status-badge status-404">404</span> / <span class="status-badge status-400">422</span>)</h5>
+                    <h5 data-lang="es">Respuestas de Error (<span class="status-badge status-403">403</span> / <span class="status-badge status-404">404</span> / <span class="status-badge status-400">422</span>)</h5>
+                    <pre class="code-block line-numbers"><code class="language-json">// 403 - Permiso deshabilitado o campo protegido / estado terminal
+{ "success": false, "message": "ERROR_PERMISOS", "data": { "detail": "Tu cuenta no tiene habilitada la edición de pedidos. Contacta al administrador." } }
+
+// 422 - Error de validación
+{ "success": false, "message": "VALIDATION_ERROR", "data": null, "fields": { "telefono": "El teléfono debe tener entre 7 y 20 caracteres." } }</code></pre>
+                 </div>
+
+                 <div class="section-container" id="pedidos-comentario">
+                    <h2 class="section-title" data-lang="en">💬 Add Tracking Comment (No Status Change)</h2>
+                    <h2 class="section-title" data-lang="es">💬 Agregar Comentario en Tracking (Sin Cambio de Estado)</h2>
+
+                    <p data-lang="en">Appends a follow-up comment directly to the order's tracking timeline (<code>pedidos_historial_estados</code>) <strong>without modifying the order status</strong> and without firing status-change webhooks. Reflected immediately in <code>GET /api/pedidos/historial</code>, <code>GET /api/pedidos/estado_pedidos</code>, and internal tracking views. Requires admin role or <code>puede_editar_pedidos = 1</code>.</p>
+                    <p data-lang="es">Agrega un comentario de seguimiento directamente al historial/tracking del pedido (<code>pedidos_historial_estados</code>) <strong>sin cambiar el estado actual del pedido</strong> y sin disparar webhooks de cambio de estado. Se refleja de inmediato en <code>GET /api/pedidos/historial</code>, <code>GET /api/pedidos/estado_pedidos</code> y las vistas internas de seguimiento. Requiere rol administrador o tener habilitado <code>puede_editar_pedidos = 1</code>.</p>
+
+                    <div class="code-block">
+                        <span class="badge-endpoint badge-post">POST</span> /api/pedidos/comentario
+                        <span class="badge bg-primary float-end">🔐 <span data-lang="en">Authenticated + Permission</span><span data-lang="es">Autenticado + Permiso</span></span>
+                    </div>
+
+                    <h4 data-lang="en">Request Body <small class="text-muted fw-normal">(application/json)</small></h4>
+                    <h4 data-lang="es">Cuerpo de la Petición <small class="text-muted fw-normal">(application/json)</small></h4>
+
+                    <table class="table table-sm table-bordered mt-2" data-lang="en">
+                        <thead><tr><th>Field</th><th>Type</th><th>Req.</th><th>Description</th></tr></thead>
+                        <tbody>
+                            <tr><td><code>numero_orden</code> / <code>id_pedido</code></td><td>string / int</td><td>✅</td><td>Order identifier (at least one required)</td></tr>
+                            <tr><td><code>comentario</code></td><td>string</td><td>✅</td><td>Follow-up comment text (1–1000 chars; optional aliases: <code>observaciones</code>, <code>motivo</code>)</td></tr>
+                        </tbody>
+                    </table>
+
+                    <table class="table table-sm table-bordered mt-2" data-lang="es">
+                        <thead><tr><th>Campo</th><th>Tipo</th><th>Req.</th><th>Descripción</th></tr></thead>
+                        <tbody>
+                            <tr><td><code>numero_orden</code> / <code>id_pedido</code></td><td>string / int</td><td>✅</td><td>Identificador del pedido (enviar al menos uno)</td></tr>
+                            <tr><td><code>comentario</code></td><td>string</td><td>✅</td><td>Texto del comentario para el seguimiento (1–1000 caracteres; alias opcionales: <code>observaciones</code>, <code>motivo</code>)</td></tr>
+                        </tbody>
+                    </table>
+
+                    <h5 data-lang="en">Example Request (cURL &amp; JavaScript)</h5>
+                    <h5 data-lang="es">Ejemplo de Petición (cURL y JavaScript)</h5>
+                    <pre class="code-block line-numbers"><code class="language-bash">curl -X POST "https://rutaexlatam.com/api/pedidos/comentario" \
+  -H "Authorization: Bearer &lt;YOUR_TOKEN&gt;" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "numero_orden": "697896",
+    "comentario": "El destinatario confirmó disponibilidad después de las 3:00 PM"
+  }'</code></pre>
+
+                    <h5 data-lang="en">Success Response <span class="status-badge status-200">200 OK</span></h5>
+                    <h5 data-lang="es">Respuesta Exitosa <span class="status-badge status-200">200 OK</span></h5>
+                    <pre class="code-block line-numbers"><code class="language-json">{
+    "success": true,
+    "message": "Comentario agregado al seguimiento del pedido 697896.",
+    "data": {
+        "id_historial": 148201,
+        "id_pedido": 1245,
+        "numero_orden": "697896",
+        "id_estado": 2,
+        "estado": "En ruta o proceso",
+        "comentario": "El destinatario confirmó disponibilidad después de las 3:00 PM",
+        "realizado_por": "Nuvo Nicaragua",
+        "fecha": "2026-12-03 19:15:00"
+    }
+}</code></pre>
+                 </div>
+
                  <div class="section-container">
                     <h2 class="section-title" data-lang="en">Currency Management (Monedas)</h2>
                     <h2 class="section-title" data-lang="es">Gestión de Monedas</h2>

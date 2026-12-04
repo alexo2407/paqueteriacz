@@ -802,6 +802,10 @@ include("vista/includes/header.php");
                                     $titulo = "Pedido Creado";
                                     $detalle = "El pedido fue ingresado al sistema.";
                                     $badgeColor = CLR_COMPLETADO; // verde
+                                } elseif ($cambio['accion'] === 'comentario' || ($datosNuevos['tipo'] ?? '') === 'comentario') {
+                                    $titulo = "Comentario del Cliente";
+                                    $detalle = $datosNuevos['comentario'] ?? $datosNuevos['observaciones'] ?? '';
+                                    $badgeColor = CLR_LOGISTICA;
                                 } else {
                                     // 1. Si hay cambio de estado (Formato Nuevo)
                                     if (isset($datosNuevos['estado'])) {

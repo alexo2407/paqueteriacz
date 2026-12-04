@@ -1310,7 +1310,7 @@ class PedidosModel
             }
 
             // Coordinates
-            if (isset($data['latitud']) && isset($data['longitud'])) {
+            if (isset($data['latitud']) && isset($data['longitud']) && is_numeric($data['latitud']) && is_numeric($data['longitud'])) {
                 $fields[] = 'coordenadas = ST_GeomFromText(:coordenadas)';
                 $params[':coordenadas'] = sprintf(
                     'POINT(%s %s)',
@@ -1412,7 +1412,7 @@ class PedidosModel
                 $fields[] = 'id_codigo_postal = :id_codigo_postal';
                 $params[':id_codigo_postal'] = $data['id_codigo_postal'] !== '' ? (int)$data['id_codigo_postal'] : null;
             }
-            if (isset($data['fecha_entrega'])) {
+            if (array_key_exists('fecha_entrega', $data)) {
                 $val = $data['fecha_entrega'];
                 $fields[] = 'fecha_entrega = :fecha_entrega';
                 if ($val === '' || $val === null) {
@@ -1457,6 +1457,30 @@ class PedidosModel
                 // Código de ciudad para HLExpress (city_dane_code).
                 // Fallback '' para evitar NOT NULL en producción.
                 $params[':code_city'] = ($data['code_city'] !== '' && $data['code_city'] !== null) ? $data['code_city'] : '';
+            }
+            if (array_key_exists('zona', $data)) {
+                $fields[] = 'zona = :zona';
+                $params[':zona'] = ($data['zona'] !== '' && $data['zona'] !== null) ? trim((string)$data['zona']) : null;
+            }
+            if (array_key_exists('correo', $data)) {
+                $fields[] = 'correo = :correo';
+                $params[':correo'] = ($data['correo'] !== '' && $data['correo'] !== null) ? trim((string)$data['correo']) : null;
+            }
+            if (array_key_exists('peso', $data)) {
+                $fields[] = 'peso = :peso';
+                $params[':peso'] = ($data['peso'] !== '' && $data['peso'] !== null && is_numeric($data['peso'])) ? (float)$data['peso'] : null;
+            }
+            if (array_key_exists('unidad_peso', $data)) {
+                $fields[] = 'unidad_peso = :unidad_peso';
+                $params[':unidad_peso'] = ($data['unidad_peso'] !== '' && $data['unidad_peso'] !== null) ? trim((string)$data['unidad_peso']) : null;
+            }
+            if (array_key_exists('bultos', $data)) {
+                $fields[] = 'bultos = :bultos';
+                $params[':bultos'] = ($data['bultos'] !== '' && $data['bultos'] !== null && is_numeric($data['bultos']) && (int)$data['bultos'] >= 1) ? (int)$data['bultos'] : null;
+            }
+            if (array_key_exists('observaciones_combo', $data)) {
+                $fields[] = 'observaciones_combo = :observaciones_combo';
+                $params[':observaciones_combo'] = ($data['observaciones_combo'] !== '' && $data['observaciones_combo'] !== null) ? (string)$data['observaciones_combo'] : null;
             }
 
             // Execute UPDATE if there are fields to update
@@ -2799,6 +2823,188 @@ class PedidosModel
             }
             error_log('[reprogramarPedido] ' . $e->getMessage());
             return ['success' => false, 'message' => 'Error interno al reprogramar el pedido.', 'code' => 500];
+        }
+    }
+
+    /**
+     * Agrega un comentario al seguimiento (pedidos_historial_estados) SIN modificar
+     * el estado actual del pedido ni disparar el trigger de cambio de estado.
+     *
+     * @param int|null    $idPedido
+     * @param string|null $numeroOrden
+     * @param int         $actorUserId
+     * @param int         $actorUserRole
+     * @param string      $comentario
+     * @param string|null $ipAddress
+     * @return array
+     */
+    public static function agregarComentarioTracking(
+        ?int $idPedido,
+        ?string $numeroOrden,
+        int $actorUserId,
+        int $actorUserRole,
+        string $comentario,
+        ?string $ipAddress = null
+    ): array {
+        $isAdmin = ($actorUserRole === (defined('ROL_ADMIN') ? ROL_ADMIN : 1));
+
+        try {
+            $db = (new Conexion())->conectar();
+            $db->beginTransaction();
+
+            // 1. Bloquear fila y cargar el pedido
+            if ($idPedido !== null && $idPedido > 0) {
+                $stmt = $db->prepare(
+                    'SELECT id, numero_orden, id_estado, id_cliente, id_proveedor
+                     FROM pedidos
+                     WHERE id = :id
+                     LIMIT 1
+                     FOR UPDATE'
+                );
+                $stmt->execute([':id' => $idPedido]);
+                $pedido = $stmt->fetch(PDO::FETCH_ASSOC);
+
+                if (!$pedido) {
+                    $db->rollBack();
+                    return ['success' => false, 'message' => 'Pedido no encontrado.', 'code' => 404];
+                }
+
+                if (!$isAdmin && (int)$pedido['id_cliente'] !== $actorUserId && (int)$pedido['id_proveedor'] !== $actorUserId) {
+                    $db->rollBack();
+                    return [
+                        'success' => false,
+                        'message' => 'ERROR_PERMISOS',
+                        'detail'  => 'No tienes permiso sobre este pedido.',
+                        'code'    => 403,
+                    ];
+                }
+            } else {
+                $numTrim = trim((string)$numeroOrden);
+                if ($numTrim === '') {
+                    $db->rollBack();
+                    return ['success' => false, 'message' => 'Debe proporcionar id_pedido o numero_orden.', 'code' => 400];
+                }
+
+                if ($isAdmin) {
+                    $stmt = $db->prepare(
+                        'SELECT id, numero_orden, id_estado, id_cliente, id_proveedor
+                         FROM pedidos
+                         WHERE numero_orden = :num
+                         LIMIT 1
+                         FOR UPDATE'
+                    );
+                    $stmt->execute([':num' => $numTrim]);
+                } else {
+                    $stmt = $db->prepare(
+                        'SELECT id, numero_orden, id_estado, id_cliente, id_proveedor
+                         FROM pedidos
+                         WHERE numero_orden = :num
+                           AND (id_cliente = :uid OR id_proveedor = :uid2)
+                         LIMIT 1
+                         FOR UPDATE'
+                    );
+                    $stmt->execute([':num' => $numTrim, ':uid' => $actorUserId, ':uid2' => $actorUserId]);
+                }
+
+                $pedido = $stmt->fetch(PDO::FETCH_ASSOC);
+                if (!$pedido) {
+                    $db->rollBack();
+                    return ['success' => false, 'message' => 'Pedido no encontrado o no pertenece a su cuenta.', 'code' => 404];
+                }
+            }
+
+            $realPedidoId = (int)$pedido['id'];
+            $estadoActual = (int)$pedido['id_estado'];
+            if ($estadoActual <= 0) {
+                $db->rollBack();
+                return ['success' => false, 'message' => 'El pedido no tiene un estado válido asignado.', 'code' => 400];
+            }
+
+            // 2. Obtener nombre del estado actual
+            $stmtEst = $db->prepare('SELECT nombre_estado FROM estados_pedidos WHERE id = :id LIMIT 1');
+            $stmtEst->execute([':id' => $estadoActual]);
+            $nombreEstado = $stmtEst->fetchColumn() ?: 'Sin estado';
+
+            // 3. Insertar en pedidos_historial_estados manteniendo el mismo estado (sin cambio de estado)
+            $insHist = $db->prepare(
+                'INSERT INTO pedidos_historial_estados
+                 (id_pedido, id_estado_anterior, id_estado_nuevo, id_usuario, observaciones, ip_address, created_at)
+                 VALUES (:id_pedido, :ant, :nuevo, :user, :obs, :ip, NOW())'
+            );
+            $insHist->execute([
+                ':id_pedido' => $realPedidoId,
+                ':ant'       => $estadoActual,
+                ':nuevo'     => $estadoActual,
+                ':user'      => $actorUserId,
+                ':obs'       => $comentario,
+                ':ip'        => $ipAddress,
+            ]);
+            $historialId = (int)$db->lastInsertId();
+
+            $stmtFecha = $db->prepare('SELECT created_at FROM pedidos_historial_estados WHERE id = :hid LIMIT 1');
+            $stmtFecha->execute([':hid' => $historialId]);
+            $createdAt = $stmtFecha->fetchColumn() ?: date('Y-m-d H:i:s');
+
+            // 4. Actualizar únicamente updated_at para consultas delta (NO modifica id_estado -> no dispara trigger)
+            $updPedido = $db->prepare('UPDATE pedidos SET updated_at = NOW() WHERE id = :id');
+            $updPedido->execute([':id' => $realPedidoId]);
+
+            // 5. Obtener nombre del usuario actor
+            $stmtUser = $db->prepare('SELECT nombre FROM usuarios WHERE id = :id LIMIT 1');
+            $stmtUser->execute([':id' => $actorUserId]);
+            $actorNombre = $stmtUser->fetchColumn() ?: ('Usuario #' . $actorUserId);
+
+            // 6. Registrar auditoría
+            try {
+                AuditoriaModel::registrar(
+                    'pedidos',
+                    $realPedidoId,
+                    'actualizar',
+                    $actorUserId,
+                    null,
+                    [
+                        'tipo'             => 'comentario',
+                        'comentario'       => $comentario,
+                        'observaciones'    => $comentario,
+                        'id_estado_actual' => $estadoActual,
+                        'estado_actual'    => $nombreEstado,
+                    ],
+                    $db
+                );
+            } catch (Exception $eAudit) {
+                error_log('[agregarComentarioTracking] Error auditoría: ' . $eAudit->getMessage());
+            }
+
+            $db->commit();
+
+            // 7. Notificación logística (best-effort)
+            try {
+                require_once __DIR__ . '/../utils/LogisticaNotifHelper.php';
+                LogisticaNotifHelper::notificarPedido($realPedidoId, LogisticaNotifHelper::ACCION_COMENTARIO, $comentario);
+            } catch (Throwable $eNotif) {
+                error_log('[agregarComentarioTracking] Error notificación: ' . $eNotif->getMessage());
+            }
+
+            return [
+                'success' => true,
+                'code'    => 200,
+                'data'    => [
+                    'id_historial'  => $historialId,
+                    'id_pedido'     => $realPedidoId,
+                    'numero_orden'  => (string)$pedido['numero_orden'],
+                    'id_estado'     => $estadoActual,
+                    'estado'        => $nombreEstado,
+                    'comentario'    => $comentario,
+                    'realizado_por' => $actorNombre,
+                    'created_at'    => $createdAt,
+                ],
+            ];
+        } catch (Exception $e) {
+            if (isset($db) && $db->inTransaction()) {
+                $db->rollBack();
+            }
+            error_log('[agregarComentarioTracking] ' . $e->getMessage());
+            return ['success' => false, 'message' => 'Error interno al registrar el comentario.', 'code' => 500];
         }
     }
 

@@ -16,6 +16,7 @@ class LogisticaNotifHelper
     const ACCION_CREADO         = 'creado';
     const ACCION_ACTUALIZADO    = 'actualizado';
     const ACCION_ESTADO_CAMBIADO = 'estado_cambiado';
+    const ACCION_COMENTARIO     = 'comentario';
 
     /**
      * Dispara notificaciones logísticas a todos los destinatarios del pedido.
@@ -74,6 +75,11 @@ class LogisticaNotifHelper
                     $iconoEstado = self::emojiEstado($estadoActual);
                     $titulo  = "{$iconoEstado} Pedido #{$numeroOrden} → {$estadoActual}";
                     $mensaje = "{$destinatarioPedido} • Estado actualizado";
+                    break;
+                case self::ACCION_COMENTARIO:
+                    $tipo    = 'pedido_comentario';
+                    $titulo  = "💬 Comentario en pedido #{$numeroOrden}";
+                    $mensaje = ($estadoNuevo !== '' ? mb_substr($estadoNuevo, 0, 140) : "Nuevo comentario en seguimiento") . " • {$destinatarioPedido}";
                     break;
                 default:
                     $tipo    = 'pedido_evento';

@@ -493,6 +493,20 @@ include "vista/includes/header.php";
             <span>/api/mensajeria/cambiar_estado · Cancelar (17), Reprogramar (4)</span>
           </div>
         </div>
+        <div class="section-card" id="card_actualizar" onclick="toggleSection('actualizar')">
+          <div class="section-check"></div>
+          <div class="section-info">
+            <h4><span class="badge-method m-post">POST</span> Actualizar Pedido</h4>
+            <span>/api/pedidos/actualizar · Edición parcial de datos del pedido</span>
+          </div>
+        </div>
+        <div class="section-card" id="card_comentario" onclick="toggleSection('comentario')">
+          <div class="section-check"></div>
+          <div class="section-info">
+            <h4><span class="badge-method m-post">POST</span> Comentario en Tracking</h4>
+            <span>/api/pedidos/comentario · Agregar nota sin cambiar estado</span>
+          </div>
+        </div>
       </div>
 
       <div class="btn-row">
@@ -814,6 +828,12 @@ function buildDocument(c) {
   // CAMBIAR ESTADO / ANULAR
   if (secs.includes('cambiar_estado')) html += buildCambiarEstado(c);
 
+  // ACTUALIZAR PEDIDO
+  if (secs.includes('actualizar')) html += buildActualizar(c);
+
+  // COMENTARIO EN TRACKING
+  if (secs.includes('comentario')) html += buildComentario(c);
+
   html += `</div>`;
   return html;
 }
@@ -1071,6 +1091,43 @@ function buildCambiarEstado(c) {
       ['<code>motivo</code>',                                'string',       'Observación o motivo del cambio (opcional para cancelar)'],
     ])}
     ${codeBlock(`POST ${base}/mensajeria/cambiar_estado\nAuthorization: Bearer <TOKEN>\nContent-Type: application/json\n\n{\n  "numero_orden": "${ord}",\n  "estado": 17,\n  "motivo": "Anulado por el cliente"\n}`)}
+  </div>`;
+}
+
+function buildActualizar(c) {
+  const base = c.urlBase;
+  const ord  = esc(c.ex.numero_orden || '697896');
+  return `
+  <div class="print-section">
+    <h2 class="print-section-title">✏️ Editar / Actualizar Pedido</h2>
+    ${endpointBox('POST', '/api/pedidos/actualizar', 'auth')}
+    <p style="font-size:12px;color:#6b7280;margin-top:8px;margin-bottom:12px">Actualiza parcialmente datos del destinatario, entrega, ubicación, coordenadas, fecha de entrega, peso, bultos o recolección (acepta <code>POST</code>, <code>PUT</code> o <code>PATCH</code>). Solo disponible para clientes habilitados y sobre pedidos en estados no terminales.</p>
+    ${table(['Campo','Tipo','Descripción'],[
+      ['<code>numero_orden</code> / <code>id_pedido</code>', 'string / int', 'Identificador del pedido (enviar al menos uno)'],
+      ['<code>destinatario</code> (o <code>nombre</code> + <code>apellido</code>)', 'string', 'Nombre del destinatario (si se envía <code>nombre</code> y <code>apellido</code> se concatenan automáticamente)'],
+      ['<code>telefono</code>, <code>correo</code>', 'string', 'Teléfono y correo del destinatario'],
+      ['<code>direccion</code>, <code>zona</code>, <code>betweenStreets</code>', 'string', 'Dirección de entrega, zona/sector y referencias'],
+      ['<code>codigo_postal</code>, <code>id_pais</code>, <code>id_departamento</code>, <code>id_municipio</code>, <code>id_barrio</code>', 'string / int', 'Ubicación geográfica y código postal'],
+      ['<code>latitud</code>, <code>longitud</code> (o <code>coordenadas</code>)', 'float / string', 'Coordenadas GPS (<code>"lat,lng"</code>)'],
+      ['<code>fecha_entrega</code>, <code>comentario</code>, <code>peso</code>, <code>unidad_peso</code>, <code>bultos</code>', 'varios', 'Fecha estimada (<code>YYYY-MM-DD</code>), notas, peso y bultos'],
+    ])}
+    ${codeBlock(`POST ${base}/pedidos/actualizar\nAuthorization: Bearer <TOKEN>\nContent-Type: application/json\n\n{\n  "numero_orden": "${ord}",\n  "nombre": "Carlos",\n  "apellido": "Mendoza",\n  "telefono": "88887777",\n  "direccion": "Nueva dirección de entrega",\n  "peso": 2.5,\n  "unidad_peso": "kg",\n  "bultos": 1\n}`)}
+  </div>`;
+}
+
+function buildComentario(c) {
+  const base = c.urlBase;
+  const ord  = esc(c.ex.numero_orden || '697896');
+  return `
+  <div class="print-section">
+    <h2 class="print-section-title">💬 Agregar Comentario en Tracking</h2>
+    ${endpointBox('POST', '/api/pedidos/comentario', 'auth')}
+    <p style="font-size:12px;color:#6b7280;margin-top:8px;margin-bottom:12px">Agrega un comentario al seguimiento/tracking del pedido <strong>sin cambiar su estado</strong>. Se refleja inmediatamente en <code>/api/pedidos/historial</code>, <code>/api/pedidos/estado_pedidos</code> y el panel de seguimiento.</p>
+    ${table(['Campo','Tipo','Req.','Descripción'],[
+      ['<code>numero_orden</code> / <code>id_pedido</code>', 'string / int', req(true), 'Identificador del pedido'],
+      ['<code>comentario</code>', 'string', req(true), 'Texto del comentario (1–1000 caracteres)'],
+    ])}
+    ${codeBlock(`POST ${base}/pedidos/comentario\nAuthorization: Bearer <TOKEN>\nContent-Type: application/json\n\n{\n  "numero_orden": "${ord}",\n  "comentario": "El destinatario confirmó disponibilidad después de las 3:00 PM"\n}`)}
   </div>`;
 }
 

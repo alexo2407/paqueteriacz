@@ -1136,18 +1136,30 @@ class PedidosController
 
             // [SECURITY] Validar permisos de edición
             require_once __DIR__ . '/../utils/session.php';
+            require_once __DIR__ . '/../utils/permissions.php';
             start_secure_session();
+
+            $sessionUserId = (int)($_SESSION['user_id'] ?? $_SESSION['idUsuario'] ?? 0);
+            $isAdminUser = isSuperAdmin();
+            $rolesNombres = $_SESSION['roles_nombres'] ?? [];
+            $sessionRol = (int)($_SESSION['rol'] ?? 0);
+            $isClientAccount = !$isAdminUser && !isVendedor() && (
+                in_array('Cliente', $rolesNombres, true) ||
+                in_array('cliente', $rolesNombres, true) ||
+                $sessionRol === 4
+            );
+
             $checkPerms = $this->apiController->validarPermisosEdicion(
                 (int)$data['id_pedido'],
-                $_SESSION['user_id'] ?? 0,
-                $_SESSION['rol'] ?? '',
-                [] // Campos a editar (vacío para usar validación de estado solamente)
+                $sessionUserId,
+                $isAdminUser ? 1 : $sessionRol,
+                [] // Para clientes se aplica whitelist estricta abajo
             );
 
             if (!$checkPerms['permitido']) {
                 $resp = ['success' => false, 'message' => $checkPerms['mensaje']];
                 if ($isAjax) {
-                    $sendJson($resp, 403);
+                    $sendJson($resp, (int)($checkPerms['code'] ?? 403));
                 }
                 $persistOldEdit($data);
                 set_flash('error', $resp['message']);
@@ -1155,22 +1167,54 @@ class PedidosController
                 exit;
             }
 
+            if ($isClientAccount) {
+                $allowedWebKeys = [
+                    'id_pedido', 'csrf_token', 'destinatario', 'telefono', 'correo',
+                    'direccion', 'comentario', 'zona', 'codigo_postal', 'postalCode',
+                    'id_codigo_postal', 'id_pais', 'id_departamento', 'id_municipio',
+                    'id_barrio', 'departmentName', 'municipalitiesName', 'Location',
+                    'betweenStreets', 'code_city', 'latitud', 'longitud', 'fecha_entrega',
+                    'peso', 'unidad_peso', 'bultos', 'observaciones_combo',
+                    'recoleccion_presente', 'habilitar_recoleccion', 'recoleccion_id_pais',
+                    'recoleccion_id_departamento', 'recoleccion_id_municipio',
+                    'recoleccion_direccion', 'recoleccion_contacto',
+                    'recoleccion_telefono', 'recoleccion_referencia',
+                ];
+                $data = array_intersect_key($data, array_flip($allowedWebKeys));
+            }
+
             // DEBUG: Log POST data specifically for persistence debugging
             if (defined('DEBUG') && DEBUG) {
                 file_put_contents(__DIR__ . '/../logs/debug_pedido.log', date('Y-m-d H:i:s') . " - ID: {$data['id_pedido']} - DATA: " . json_encode($data, JSON_INVALID_UTF8_SUBSTITUTE | JSON_UNESCAPED_UNICODE) . "\n", FILE_APPEND);
             }
 
-
-            if (!is_numeric($data['latitud']) || !is_numeric($data['longitud'])) {
-                $resp = ['success' => false, 'message' => 'Las coordenadas no tienen un formato válido.'];
-                if ($isAjax) {
-                    $sendJson($resp);
+            if ($isClientAccount) {
+                $latVal = $data['latitud'] ?? '';
+                $lngVal = $data['longitud'] ?? '';
+                if (($latVal === '' || $latVal === null) && ($lngVal === '' || $lngVal === null)) {
+                    unset($data['latitud'], $data['longitud']);
+                } elseif (!is_numeric($latVal) || !is_numeric($lngVal)) {
+                    $resp = ['success' => false, 'message' => 'Las coordenadas no tienen un formato válido.'];
+                    if ($isAjax) {
+                        $sendJson($resp, 422);
+                    }
+                    $persistOldEdit($data);
+                    set_flash('error', $resp['message']);
+                    header('Location: ' . RUTA_URL . 'pedidos/editar/' . $data['id_pedido'] . '/errorLatLong');
+                    exit;
                 }
-                $persistOldEdit($data);
-                require_once __DIR__ . '/../utils/session.php';
-                set_flash('error', $resp['message']);
-                header('Location: ' . RUTA_URL . 'pedidos/editar/' . $data['id_pedido'] . '/errorLatLong');
-                exit;
+            } else {
+                if (!is_numeric($data['latitud']) || !is_numeric($data['longitud'])) {
+                    $resp = ['success' => false, 'message' => 'Las coordenadas no tienen un formato válido.'];
+                    if ($isAjax) {
+                        $sendJson($resp);
+                    }
+                    $persistOldEdit($data);
+                    require_once __DIR__ . '/../utils/session.php';
+                    set_flash('error', $resp['message']);
+                    header('Location: ' . RUTA_URL . 'pedidos/editar/' . $data['id_pedido'] . '/errorLatLong');
+                    exit;
+                }
             }
 
             // Validación básica para cantidad y precio (si vienen)
@@ -1235,17 +1279,19 @@ class PedidosController
             }
 
             // Asegurar que es_combo se actualice correctamente (si no está en POST es 0)
-            // Esto es necesario para permitir desmarcar el checkbox
-            $data['es_combo'] = isset($data['es_combo']) ? 1 : 0;
+            // Esto es necesario para permitir desmarcar el checkbox (nunca sobreescribir en modo cliente)
+            if (!$isClientAccount) {
+                $data['es_combo'] = isset($data['es_combo']) ? 1 : 0;
+            }
 
             // Leer estado previo del pedido (para MailAmericas SV y detección diferida de code_city)
             $pedidoAntes   = null;
             $codeCityAntes = '';
             try {
                 require_once __DIR__ . '/../modelo/pedido.php';
-                $pedidoAntes   = PedidosModel::obtenerPedido((int)$data['id_pedido']);
+                $pedidoAntes   = PedidosModel::obtenerPedidoPorId((int)$data['id_pedido']);
                 $codeCityAntes = trim($pedidoAntes['code_city'] ?? '');
-            } catch (Exception $e) {
+            } catch (Throwable $e) {
                 // Silently continue — no bloquear la edición por esto
             }
 
@@ -1401,7 +1447,7 @@ class PedidosController
             set_flash('error', $msg);
             header('Location: ' . RUTA_URL . 'pedidos/editar/' . ($data['id_pedido'] ?? ''));
             exit;
-        } catch (Exception $e) {
+        } catch (Throwable $e) {
             $msg = 'Error interno: ' . $e->getMessage();
             if ($isAjax) {
                 $sendJson(['success' => false, 'message' => $msg], 500);
@@ -2175,6 +2221,106 @@ class PedidosController
             ], JSON_INVALID_UTF8_SUBSTITUTE | JSON_UNESCAPED_UNICODE);
         }
         exit;
+    }
+
+    /**
+     * Endpoint AJAX web para agregar un comentario al historial/tracking sin cambiar estado.
+     * POST /pedidos/agregarComentario
+     *
+     * @param array $data
+     * @return void
+     */
+    public function agregarComentarioAjax(array $data = []): void
+    {
+        ob_start();
+        $sendJson = function (array $payload, int $status = 200): void {
+            if (ob_get_level()) {
+                ob_clean();
+            }
+            http_response_code($status);
+            header('Content-Type: application/json; charset=utf-8');
+            echo json_encode($payload, JSON_INVALID_UTF8_SUBSTITUTE | JSON_UNESCAPED_UNICODE);
+            exit;
+        };
+
+        try {
+            if (empty($data)) {
+                $rawBody = file_get_contents('php://input');
+                $decoded = json_decode((string)$rawBody, true);
+                if (is_array($decoded)) {
+                    $data = $decoded;
+                }
+            }
+
+            require_once __DIR__ . '/../utils/session.php';
+            require_once __DIR__ . '/../utils/csrf.php';
+            require_once __DIR__ . '/../utils/permissions.php';
+            require_once __DIR__ . '/../modelo/pedido.php';
+
+            start_secure_session();
+
+            $actorUserId = (int)($_SESSION['user_id'] ?? $_SESSION['idUsuario'] ?? 0);
+            if ($actorUserId <= 0) {
+                $sendJson(['success' => false, 'message' => 'Sesión no autenticada.'], 401);
+            }
+
+            $csrfToken = $data['csrf_token'] ?? $_SERVER['HTTP_X_CSRF_TOKEN'] ?? null;
+            if (!verify_csrf_token(is_string($csrfToken) ? $csrfToken : null)) {
+                $sendJson([
+                    'success' => false,
+                    'message' => 'Token CSRF inválido o expirado. Recarga la página e intenta nuevamente.',
+                ], 403);
+            }
+
+            $isAdmin = isSuperAdmin() || isAdmin();
+            if (!$isAdmin && !canClientEditOrders($actorUserId)) {
+                $sendJson([
+                    'success' => false,
+                    'message' => 'Tu cuenta no tiene habilitado el permiso para agregar comentarios al historial.',
+                ], 403);
+            }
+
+            $idPedido = isset($data['id_pedido']) && is_numeric($data['id_pedido']) ? (int)$data['id_pedido'] : 0;
+            if ($idPedido <= 0) {
+                $sendJson(['success' => false, 'message' => 'ID de pedido inválido.'], 400);
+            }
+
+            $comentario = trim((string)($data['comentario'] ?? ''));
+            if ($comentario === '') {
+                $sendJson(['success' => false, 'message' => 'Escribe un comentario antes de enviar.'], 400);
+            }
+
+            if (mb_strlen($comentario, 'UTF-8') > 1000) {
+                $sendJson(['success' => false, 'message' => 'El comentario no debe exceder 1000 caracteres.'], 422);
+            }
+
+            $actorRole = $isAdmin ? (defined('ROL_ADMIN') ? ROL_ADMIN : 1) : (int)($_SESSION['rol'] ?? 0);
+
+            $res = PedidosModel::agregarComentarioTracking(
+                $idPedido,
+                null,
+                $actorUserId,
+                $actorRole,
+                $comentario,
+                $_SERVER['REMOTE_ADDR'] ?? null
+            );
+
+            if (empty($res['success'])) {
+                $sendJson([
+                    'success' => false,
+                    'message' => $res['detail'] ?? $res['message'] ?? 'No fue posible agregar el comentario.',
+                ], (int)($res['code'] ?? 400));
+            }
+
+            $sendJson([
+                'success' => true,
+                'message' => 'Comentario agregado al historial.',
+                'data'    => $res['data'],
+            ], 200);
+        } catch (Throwable $e) {
+            error_log('[agregarComentarioAjax] ' . $e->getMessage());
+            $sendJson(['success' => false, 'message' => 'Error interno al guardar el comentario.'], 500);
+        }
     }
 
     /**

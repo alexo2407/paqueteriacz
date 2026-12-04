@@ -41,6 +41,7 @@ $_bcMap = [
     'database_doc'         => 'Doc. Base de Datos',
     'logistics_worker_doc' => 'Doc. Worker',
     'doc'                  => 'API Docs',
+    'api_doc'              => 'Documentación API',
     'crmdoc'               => 'Doc. CRM',
 ];
 

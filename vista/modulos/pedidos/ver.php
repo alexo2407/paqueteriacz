@@ -186,6 +186,191 @@ if (!empty($fechaEntregaRaw)) {
     font-size: 0.95rem;
     margin-bottom: 1rem;
 }
+/* Tracking & Comment History */
+.tracking-composer {
+    background: #f8fafc;
+    border: 1px solid #e2e8f0;
+    border-radius: 12px;
+    padding: 0.75rem;
+}
+.tracking-composer .tracking-textarea {
+    border-radius: 8px !important;
+    border: 1px solid #cbd5e1;
+    background: #ffffff;
+    font-size: 0.875rem;
+    line-height: 1.45;
+    min-height: 68px;
+    resize: vertical;
+    padding: 0.5rem 0.75rem;
+}
+.tracking-composer .tracking-textarea:focus {
+    border-color: #0B4EA2;
+    box-shadow: 0 0 0 3px rgba(11, 78, 162, 0.12);
+}
+.tracking-btn-send {
+    background: linear-gradient(135deg, #0B4EA2 0%, #061C4C 100%);
+    border: none;
+    border-radius: 8px;
+    padding: 0.35rem 0.9rem;
+    font-size: 0.82rem;
+    font-weight: 600;
+    color: #ffffff;
+    transition: opacity 0.15s ease, transform 0.15s ease;
+}
+.tracking-btn-send:hover:not(:disabled) {
+    color: #ffffff;
+    opacity: 0.94;
+    transform: translateY(-1px);
+}
+.tracking-filter-bar {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 4px;
+    background: #e2e8f0;
+    padding: 4px;
+    border-radius: 10px;
+}
+.tracking-filter-btn {
+    border: none;
+    background: transparent;
+    color: #475569;
+    font-size: 0.8rem;
+    font-weight: 600;
+    border-radius: 7px;
+    padding: 0.42rem 0.7rem;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    transition: all 0.15s ease;
+    cursor: pointer;
+    white-space: nowrap;
+}
+.tracking-filter-btn:hover:not(.active) {
+    color: #0B4EA2;
+    background: rgba(255, 255, 255, 0.55);
+}
+.tracking-filter-btn.active {
+    background: #ffffff;
+    color: #0B4EA2;
+    box-shadow: 0 1px 3px rgba(15, 23, 42, 0.12);
+}
+.tracking-filter-count {
+    font-size: 0.72rem;
+    font-weight: 700;
+    padding: 0.1rem 0.48rem;
+    border-radius: 999px;
+    background: #cbd5e1;
+    color: #334155;
+    line-height: 1.25;
+}
+.tracking-filter-btn.active .tracking-filter-count {
+    background: #e0edff;
+    color: #0B4EA2;
+}
+.tracking-timeline {
+    position: relative;
+    list-style: none;
+    margin: 0;
+    padding: 0.25rem 0 0.25rem 1.85rem;
+}
+.tracking-timeline::before {
+    content: '';
+    position: absolute;
+    left: 11px;
+    top: 12px;
+    bottom: 12px;
+    width: 2px;
+    background: #e2e8f0;
+    border-radius: 2px;
+}
+.tracking-timeline-item {
+    position: relative;
+    padding-bottom: 1rem;
+}
+.tracking-timeline-item:last-child {
+    padding-bottom: 0.15rem;
+}
+.tracking-node {
+    position: absolute;
+    left: -1.85rem;
+    top: 2px;
+    width: 24px;
+    height: 24px;
+    border-radius: 50%;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border: 2px solid #ffffff;
+    box-shadow: 0 0 0 1px #e2e8f0;
+}
+.tracking-node i {
+    font-size: 0.74rem !important;
+    line-height: 1;
+    color: inherit !important;
+}
+.tracking-node-comment {
+    background: #e0f2fe;
+    color: #0284c7;
+}
+.tracking-node-status {
+    background: #e0edff;
+    color: #0B4EA2;
+}
+.tracking-item-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+    flex-wrap: wrap;
+}
+.tracking-item-author {
+    font-weight: 600;
+    font-size: 0.85rem;
+    color: #0f172a;
+}
+.tracking-item-meta {
+    font-size: 0.74rem;
+    color: #64748b;
+    margin-top: 2px;
+}
+.tracking-state-pill {
+    font-size: 0.69rem;
+    font-weight: 600;
+    padding: 0.18rem 0.52rem;
+    border-radius: 999px;
+    letter-spacing: 0.01em;
+}
+.tracking-comment-box {
+    margin-top: 0.45rem;
+    background: #f8fafc;
+    border: 1px solid #e2e8f0;
+    border-left: 3px solid #0284c7;
+    border-radius: 8px;
+    padding: 0.5rem 0.75rem;
+    font-size: 0.855rem;
+    color: #1e293b;
+    line-height: 1.45;
+    word-break: break-word;
+}
+.tracking-comment-box.is-status {
+    border-left-color: #0B4EA2;
+}
+.tracking-empty {
+    text-align: center;
+    padding: 1.75rem 1rem;
+    color: #64748b;
+    background: #f8fafc;
+    border: 1px dashed #cbd5e1;
+    border-radius: 10px;
+    font-size: 0.85rem;
+}
+.tracking-empty i {
+    display: block;
+    font-size: 1.5rem !important;
+    color: #94a3b8 !important;
+    margin-bottom: 0.4rem;
+}
 </style>
 
 <div class="container-fluid py-4">
@@ -543,25 +728,84 @@ if (!empty($fechaEntregaRaw)) {
                     </div>
                 </div>
                 
+                <!-- Histórico de Seguimiento y Comentarios -->
+                <?php
+                require_once __DIR__ . '/../../../utils/permissions.php';
+                $currentUidVer = (int)($_SESSION['user_id'] ?? $_SESSION['idUsuario'] ?? 0);
+                $sessionRolVer = (int)($_SESSION['rol'] ?? 0);
+                $rolesVer = $_SESSION['roles_nombres'] ?? [];
+                $isAdminVer = isSuperAdmin() || isAdmin() || in_array(ROL_NOMBRE_ADMIN, $rolesVer, true) || in_array('Administrador', $rolesVer, true);
+                $esDuenoVer = ((int)($pedido['id_cliente'] ?? 0) === $currentUidVer) || ((int)($pedido['id_proveedor'] ?? 0) === $currentUidVer);
+                $puedeAgregarComentarioVer = $isAdminVer || ($esDuenoVer && canClientEditOrders($currentUidVer));
+                $csrfCommentVer = '';
+                if ($puedeAgregarComentarioVer) {
+                    require_once __DIR__ . '/../../../utils/csrf.php';
+                    $csrfCommentVer = csrf_token();
+                }
+                ?>
+                <div class="info-section mt-3">
+                    <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
+                        <div class="info-section-title mb-0">
+                            <i class="bi bi-clock-history"></i>
+                            Histórico de Seguimiento y Comentarios
+                        </div>
+                        <div class="d-flex flex-wrap align-items-center gap-2">
+                            <div class="tracking-filter-bar" role="group" id="filtroHistorialGroup">
+                                <button type="button" class="tracking-filter-btn active" data-filter="all">
+                                    <span>Todos</span>
+                                    <span id="badgeCountTodos" class="tracking-filter-count">0</span>
+                                </button>
+                                <button type="button" class="tracking-filter-btn" data-filter="comentarios">
+                                    <span>Solo comentarios</span>
+                                    <span id="badgeCountComentarios" class="tracking-filter-count">0</span>
+                                </button>
+                            </div>
+                            <button type="button" id="btnRefreshHistorial" class="btn btn-sm btn-outline-secondary" title="Actualizar seguimiento">
+                                <i class="bi bi-arrow-clockwise"></i>
+                            </button>
+                        </div>
+                    </div>
+
+                    <?php if ($puedeAgregarComentarioVer): ?>
+                    <div id="composerComentarioTracking" class="tracking-composer mb-3" data-csrf="<?= htmlspecialchars($csrfCommentVer, ENT_QUOTES, 'UTF-8') ?>">
+                        <label for="nuevoComentarioTracking" class="form-label small fw-bold text-dark mb-1">Agregar comentario al historial</label>
+                        <textarea id="nuevoComentarioTracking" class="form-control tracking-textarea" rows="2" maxlength="1000" placeholder="Escribe un comentario (se guarda sin cambiar el estado)..."></textarea>
+                        <div class="d-flex justify-content-between align-items-center mt-2">
+                            <small id="contadorComentarioTracking" class="text-muted" style="font-size: 0.75rem;">0 / 1000</small>
+                            <button type="button" id="btnAgregarComentarioTracking" class="btn tracking-btn-send" title="Enviar (Ctrl + Enter)">
+                                <i class="bi bi-send me-1"></i>Agregar comentario
+                            </button>
+                        </div>
+                    </div>
+                    <?php endif; ?>
+
+                    <div id="historial-container" class="bg-white border rounded p-3" style="max-height: 440px; overflow-y: auto;">
+                        <div class="tracking-empty">
+                            <div class="spinner-border spinner-border-sm text-primary me-2" role="status"></div>
+                            Cargando historial...
+                        </div>
+                    </div>
+                </div>
+
                 <!-- Botones -->
                 <div class="d-flex justify-content-between mt-4">
                     <a href="<?= RUTA_URL ?>pedidos/listar" class="btn btn-outline-secondary px-4">
                         <i class="bi bi-arrow-left me-1"></i>Volver al listado
                     </a>
                     <?php 
-                    // Check permissions for edit button
-                    // Admin, Repartidor, Proveedor (owner) can edit. Client cannot.
                     $canEdit = false;
-                    if (!empty($_SESSION['roles_nombres'])) {
-                        $roles = $_SESSION['roles_nombres'];
-                        if (in_array(ROL_NOMBRE_ADMIN, $roles, true) || in_array('Administrador', $roles, true) ||
-                            in_array(ROL_NOMBRE_REPARTIDOR, $roles, true) || in_array('Repartidor', $roles, true)) {
+                    $isTerminalVer = in_array((int)($pedido['id_estado'] ?? 0), getTerminalOrderStatesForClientEdit(), true);
+                    $isBloqueadoVer = !empty($pedido['bloqueado_edicion']) && (int)$pedido['bloqueado_edicion'] === 1;
+
+                    if ($isAdminVer || in_array(ROL_NOMBRE_REPARTIDOR, $rolesVer, true) || in_array('Repartidor', $rolesVer, true)) {
+                        $canEdit = true;
+                    } elseif (in_array('Cliente', $rolesVer, true) || in_array('cliente', $rolesVer, true) || $sessionRolVer === 4) {
+                        if ($esDuenoVer && canClientEditOrders($currentUidVer) && !$isTerminalVer && !$isBloqueadoVer) {
                             $canEdit = true;
-                        } elseif (in_array(ROL_NOMBRE_PROVEEDOR, $roles, true) || in_array('Proveedor', $roles, true)) {
-                             // Proveedor can edit if it's their order
-                             if (isset($pedido['id_proveedor']) && $pedido['id_proveedor'] == $_SESSION['user_id']) {
-                                $canEdit = true;
-                             }
+                        }
+                    } elseif (in_array(ROL_NOMBRE_PROVEEDOR, $rolesVer, true) || in_array('Proveedor', $rolesVer, true)) {
+                        if (isset($pedido['id_proveedor']) && (int)$pedido['id_proveedor'] === $currentUidVer && canClientEditOrders($currentUidVer) && !$isTerminalVer && !$isBloqueadoVer) {
+                            $canEdit = true;
                         }
                     }
                     ?>
@@ -585,5 +829,272 @@ if (!empty($fechaEntregaRaw)) {
         <?php endif; ?>
     </div>
 </div>
+
+<?php if ($pedido): ?>
+<script>
+(function() {
+    const ordenId = <?= json_encode((int)$pedido['id']) ?>;
+    let historialItemsCache = [];
+    let historialFilter = 'all';
+
+    function escapeHtmlText(str) {
+        if (str === null || str === undefined) return '';
+        return String(str)
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;')
+            .replace(/'/g, '&#039;');
+    }
+
+    function isCommentItem(item) {
+        return item && item.id_estado_anterior !== null && item.id_estado_anterior !== undefined
+            && parseInt(item.id_estado_anterior, 10) === parseInt(item.id_estado_nuevo, 10);
+    }
+
+    function getBadgeColor(estado) {
+        if (!estado) return 'secondary';
+        const s = String(estado).toUpperCase();
+        if (s.includes('ENTREGADO') || s.includes('VENDIDO')) return 'success';
+        if (s.includes('CANCELADO') || s.includes('RECHAZADO') || s.includes('DEVUELTO')) return 'danger';
+        if (s.includes('RUTA') || s.includes('TRANSITO')) return 'info text-dark';
+        if (s.includes('BODEGA')) return 'primary';
+        if (s.includes('AGENCIA') || s.includes('RETIRAR')) return 'warning text-dark';
+        if (s.includes('DEVOLUCION') || s.includes('PENDIENTE') || s.includes('DOMICILIO')) return 'warning text-dark';
+        if (s.includes('LIQUIDADO')) return 'dark';
+        return 'secondary';
+    }
+
+    function getFriendlyDate(dateStr) {
+        if (!dateStr) return '';
+        let dtStr = String(dateStr);
+        if (!dtStr.includes('Z')) {
+            dtStr = dtStr.replace(' ', 'T') + 'Z';
+        }
+        const d = new Date(dtStr);
+        if (isNaN(d.getTime())) return String(dateStr);
+        const now = new Date();
+        const diffSec = Math.floor((now - d) / 1000);
+
+        const tz = 'America/Managua';
+        const mesStr = d.toLocaleDateString('es-ES', { timeZone: tz, month: 'short' }).replace('.', '');
+        const dDia = d.toLocaleDateString('es-ES', { timeZone: tz, day: 'numeric' });
+        const dYear = d.toLocaleDateString('es-ES', { timeZone: tz, year: 'numeric' });
+        const nowYear = now.toLocaleDateString('es-ES', { timeZone: tz, year: 'numeric' });
+
+        const yearAppend = dYear !== nowYear ? ' ' + dYear : '';
+        const dateFormatted = `${dDia} de ${mesStr}${yearAppend}, ` + d.toLocaleTimeString('en-US', { timeZone: tz, hour: 'numeric', minute: '2-digit', hour12: true }).toLowerCase();
+
+        if (diffSec < 0) return dateFormatted;
+        if (diffSec < 60) return `hace unos segundos (${dateFormatted})`;
+
+        const diffMin = Math.floor(diffSec / 60);
+        if (diffMin < 60) return `hace ${diffMin} minuto${diffMin === 1 ? '' : 's'} (${dateFormatted})`;
+
+        const diffHour = Math.floor(diffMin / 60);
+        if (diffHour < 24) return `hace ${diffHour} hora${diffHour === 1 ? '' : 's'} (${dateFormatted})`;
+
+        const diffDay = Math.floor(diffHour / 24);
+        if (diffDay === 1) return `ayer (${dateFormatted})`;
+        if (diffDay < 7) return `hace ${diffDay} días (${dateFormatted})`;
+
+        return dateFormatted;
+    }
+
+    function renderHistorialPedido() {
+        const container = document.getElementById('historial-container');
+        if (!container) return;
+
+        const items = historialFilter === 'comentarios'
+            ? historialItemsCache.filter(isCommentItem)
+            : historialItemsCache;
+
+        if (!items || items.length === 0) {
+            const emptyMsg = historialFilter === 'comentarios'
+                ? 'No hay comentarios registrados en el historial todavía.'
+                : 'No hay cambios de estado registrados en el historial detallado.';
+            const emptyIcon = historialFilter === 'comentarios' ? 'bi-chat-left-text' : 'bi-clock-history';
+            container.innerHTML = `<div class="tracking-empty"><i class="bi ${emptyIcon}"></i>${escapeHtmlText(emptyMsg)}</div>`;
+            return;
+        }
+
+        let html = '<ul class="tracking-timeline">';
+        items.forEach(item => {
+            const fecha = escapeHtmlText(getFriendlyDate(item.created_at));
+            const usuario = escapeHtmlText(item.usuario_nombre || 'Sistema');
+            const nombreAntRaw = item.estado_anterior_nombre || '';
+            const nombreNuevoRaw = item.estado_nombre || '';
+            const colorAnt = getBadgeColor(nombreAntRaw);
+            const colorNuevo = getBadgeColor(nombreNuevoRaw);
+            const esSoloComentario = isCommentItem(item);
+
+            const nodeClass = esSoloComentario ? 'tracking-node-comment' : 'tracking-node-status';
+            const nodeIcon = esSoloComentario ? 'bi-chat-left-text-fill' : 'bi-arrow-repeat';
+            const estadoNuevo = `<span class="badge tracking-state-pill bg-${colorNuevo}">${escapeHtmlText(nombreNuevoRaw)}</span>`;
+            const obsSafe = item.observaciones ? escapeHtmlText(item.observaciones).replace(/\r?\n/g, '<br>') : '';
+
+            let headerHtml = '';
+            let metaLine = '';
+            let obsHtml = '';
+
+            if (esSoloComentario) {
+                headerHtml = `<div class="tracking-item-header"><span class="tracking-item-author">${usuario}</span>${estadoNuevo}</div>`;
+                metaLine = fecha;
+                obsHtml = obsSafe ? `<div class="tracking-comment-box">${obsSafe}</div>` : '';
+            } else {
+                const estadoAnt = nombreAntRaw
+                    ? `<span class="badge tracking-state-pill bg-${colorAnt}">${escapeHtmlText(nombreAntRaw)}</span> <i class="bi bi-arrow-right text-muted mx-1"></i> `
+                    : '';
+                headerHtml = `<div class="tracking-item-header"><div class="d-flex align-items-center flex-wrap gap-1">${estadoAnt}${estadoNuevo}</div></div>`;
+                metaLine = `${usuario} &middot; ${fecha}`;
+                obsHtml = obsSafe ? `<div class="tracking-comment-box is-status">${obsSafe}</div>` : '';
+            }
+
+            html += `
+                <li class="tracking-timeline-item">
+                    <span class="tracking-node ${nodeClass}"><i class="bi ${nodeIcon}"></i></span>
+                    ${headerHtml}
+                    <div class="tracking-item-meta">${metaLine}</div>
+                    ${obsHtml}
+                </li>
+            `;
+        });
+        html += '</ul>';
+        container.innerHTML = html;
+    }
+
+    function cargarHistorialPedido() {
+        const container = document.getElementById('historial-container');
+        if (!container) return;
+
+        fetch('<?= RUTA_URL ?>pedidos/historial/' + ordenId, { credentials: 'same-origin' })
+            .then(response => response.json())
+            .then(res => {
+                historialItemsCache = (res && res.success && Array.isArray(res.data)) ? res.data : [];
+                const badgeTodos = document.getElementById('badgeCountTodos');
+                const badgeCom = document.getElementById('badgeCountComentarios');
+                if (badgeTodos) badgeTodos.textContent = String(historialItemsCache.length);
+                if (badgeCom) badgeCom.textContent = String(historialItemsCache.filter(isCommentItem).length);
+                renderHistorialPedido();
+            })
+            .catch(err => {
+                console.error(err);
+                container.innerHTML = '<div class="tracking-empty text-danger"><i class="bi bi-exclamation-triangle"></i>No se pudo cargar el historial.</div>';
+            });
+    }
+
+    document.addEventListener('DOMContentLoaded', function() {
+        cargarHistorialPedido();
+
+        const btnRefresh = document.getElementById('btnRefreshHistorial');
+        if (btnRefresh) {
+            btnRefresh.addEventListener('click', cargarHistorialPedido);
+        }
+
+        const filterGroup = document.getElementById('filtroHistorialGroup');
+        if (filterGroup) {
+            filterGroup.querySelectorAll('button[data-filter]').forEach(btn => {
+                btn.addEventListener('click', function() {
+                    historialFilter = this.getAttribute('data-filter') || 'all';
+                    filterGroup.querySelectorAll('button[data-filter]').forEach(b => b.classList.remove('active'));
+                    this.classList.add('active');
+                    renderHistorialPedido();
+                });
+            });
+        }
+
+        const composer = document.getElementById('composerComentarioTracking');
+        const textarea = document.getElementById('nuevoComentarioTracking');
+        const counter = document.getElementById('contadorComentarioTracking');
+        const btnAgregar = document.getElementById('btnAgregarComentarioTracking');
+
+        if (textarea && counter) {
+            textarea.addEventListener('input', function() {
+                counter.textContent = textarea.value.length + ' / 1000';
+            });
+            textarea.addEventListener('keydown', function(e) {
+                if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && btnAgregar) {
+                    e.preventDefault();
+                    btnAgregar.click();
+                }
+            });
+        }
+
+        if (btnAgregar && textarea) {
+            btnAgregar.addEventListener('click', function() {
+                const texto = textarea.value.trim();
+                if (!texto) {
+                    if (window.Swal && typeof window.Swal.fire === 'function') {
+                        window.Swal.fire({ icon: 'warning', title: 'Comentario vacío', text: 'Escribe un comentario antes de enviar.' });
+                    } else {
+                        alert('Escribe un comentario antes de enviar.');
+                    }
+                    textarea.focus();
+                    return;
+                }
+
+                const csrfToken = composer ? (composer.getAttribute('data-csrf') || '') : '';
+                const fd = new FormData();
+                fd.append('id_pedido', String(ordenId));
+                fd.append('comentario', texto);
+                if (csrfToken) fd.append('csrf_token', csrfToken);
+
+                const origHtml = btnAgregar.innerHTML;
+                btnAgregar.disabled = true;
+                btnAgregar.innerHTML = '<span class="spinner-border spinner-border-sm me-1"></span>Enviando...';
+
+                fetch('<?= RUTA_URL ?>pedidos/agregarComentario', {
+                    method: 'POST',
+                    body: fd,
+                    headers: {
+                        'X-Requested-With': 'XMLHttpRequest',
+                        'Accept': 'application/json'
+                    },
+                    credentials: 'same-origin'
+                })
+                .then(resp => resp.json().catch(() => ({ success: false, message: 'Respuesta inválida del servidor.' })))
+                .then(data => {
+                    btnAgregar.disabled = false;
+                    btnAgregar.innerHTML = origHtml;
+
+                    if (data && data.success) {
+                        textarea.value = '';
+                        if (counter) counter.textContent = '0 / 1000';
+                        if (window.Swal && typeof window.Swal.fire === 'function') {
+                            window.Swal.fire({
+                                icon: 'success',
+                                title: 'Comentario agregado al historial',
+                                toast: true,
+                                position: 'top-end',
+                                showConfirmButton: false,
+                                timer: 2000
+                            });
+                        }
+                        cargarHistorialPedido();
+                    } else {
+                        const errMsg = (data && data.message) ? data.message : 'No fue posible agregar el comentario.';
+                        if (window.Swal && typeof window.Swal.fire === 'function') {
+                            window.Swal.fire({ icon: 'error', title: 'Error', text: errMsg });
+                        } else {
+                            alert(errMsg);
+                        }
+                    }
+                })
+                .catch(err => {
+                    btnAgregar.disabled = false;
+                    btnAgregar.innerHTML = origHtml;
+                    console.error('Error agregando comentario:', err);
+                    if (window.Swal && typeof window.Swal.fire === 'function') {
+                        window.Swal.fire({ icon: 'error', title: 'Error de red', text: 'No se pudo conectar con el servidor.' });
+                    } else {
+                        alert('Error de conexión al guardar el comentario.');
+                    }
+                });
+            });
+        }
+    });
+})();
+</script>
+<?php endif; ?>
 
 <?php include("vista/includes/footer.php"); ?>

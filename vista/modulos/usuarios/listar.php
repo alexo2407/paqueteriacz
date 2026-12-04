@@ -273,6 +273,11 @@ $roleColors = [
                                 <?php else: ?>
                                     <span class="badge bg-secondary badge-role">Sin rol</span>
                                 <?php endif; ?>
+                                <?php if (!empty($usuario['puede_editar_pedidos'])): ?>
+                                    <span class="badge bg-info text-dark badge-role me-1" title="Puede editar pedidos y agregar comentarios de seguimiento">
+                                        <i class="bi bi-pencil-square me-1"></i>Edita pedidos
+                                    </span>
+                                <?php endif; ?>
                             </td>
                             <td>
                                 <?php if ($activo): ?>

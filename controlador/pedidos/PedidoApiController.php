@@ -7,6 +7,7 @@
  */
 
 require_once __DIR__ . '/../../modelo/usuario.php';
+require_once __DIR__ . '/../../modelo/pais.php';
 require_once __DIR__ . '/../../modelo/departamento.php';
 require_once __DIR__ . '/../../modelo/municipio.php';
 require_once __DIR__ . '/../../modelo/moneda.php';
@@ -15,6 +16,16 @@ require_once __DIR__ . '/../../utils/LogisticaNotifHelper.php';
 
 class PedidoApiController
 {
+    public const ESTADOS_TERMINALES_CLIENTE_EDICION = [3, 7, 14, 15, 17];
+
+    public const CAMPOS_EDITABLES_CLIENTE = [
+        'destinatario', 'telefono', 'correo', 'direccion', 'zona',
+        'codigo_postal', 'postalCode', 'id_codigo_postal',
+        'id_pais', 'id_departamento', 'id_municipio', 'id_barrio',
+        'departmentName', 'municipalitiesName', 'Location', 'betweenStreets',
+        'code_city', 'latitud', 'longitud', 'comentario', 'fecha_entrega',
+        'peso', 'unidad_peso', 'bultos', 'observaciones_combo', 'recoleccion',
+    ];
     public function crear(array $jsonData, bool $autoEnqueue = false, int $authUserId = 0, $authUserRole = ''): array
     {
         // Guardar copia del request original del cliente (antes de auto-asignaciones)
@@ -1476,75 +1487,386 @@ class PedidoApiController
     }
 
     /**
+     * Normaliza alias de entrada en edición parcial de pedidos antes de validar permisos y campos.
+     *
+     * @param array $rawInput
+     * @return array
+     */
+    public function normalizarAliasesEdicion(array $rawInput): array
+    {
+        $data = $rawInput;
+
+        // Alias nombre + apellido -> destinatario (solo si no se envió destinatario explícito)
+        if (array_key_exists('nombre', $data) || array_key_exists('apellido', $data)) {
+            $destActual = trim((string)($data['destinatario'] ?? ''));
+            if ($destActual === '') {
+                $nom = trim((string)($data['nombre'] ?? ''));
+                $ape = trim((string)($data['apellido'] ?? ''));
+                $data['destinatario'] = trim($nom . ' ' . $ape);
+            }
+            unset($data['nombre'], $data['apellido']);
+        }
+
+        if (array_key_exists('email', $data)) {
+            if (!array_key_exists('correo', $data)) {
+                $data['correo'] = $data['email'];
+            }
+            unset($data['email']);
+        }
+
+        if (array_key_exists('entre_calles', $data)) {
+            if (!array_key_exists('betweenStreets', $data)) {
+                $data['betweenStreets'] = $data['entre_calles'];
+            }
+            unset($data['entre_calles']);
+        }
+
+        if (array_key_exists('municipalityName', $data)) {
+            if (!array_key_exists('municipalitiesName', $data)) {
+                $data['municipalitiesName'] = $data['municipalityName'];
+            }
+            unset($data['municipalityName']);
+        }
+
+        if (array_key_exists('location', $data)) {
+            if (!array_key_exists('Location', $data)) {
+                $data['Location'] = $data['location'];
+            }
+            unset($data['location']);
+        }
+
+        if (array_key_exists('coordenadas', $data)) {
+            $rawCoord = $data['coordenadas'];
+            unset($data['coordenadas']);
+            if ($rawCoord !== null && trim((string)$rawCoord) !== '') {
+                $parts = array_map('trim', explode(',', (string)$rawCoord));
+                if (count($parts) === 2 && is_numeric($parts[0]) && is_numeric($parts[1])) {
+                    if (!array_key_exists('latitud', $data)) {
+                        $data['latitud'] = (float)$parts[0];
+                    }
+                    if (!array_key_exists('longitud', $data)) {
+                        $data['longitud'] = (float)$parts[1];
+                    }
+                } else {
+                    $data['latitud'] = $rawCoord;
+                    $data['longitud'] = '__INVALID_COORD__';
+                }
+            }
+        }
+
+        return $data;
+    }
+
+    /**
+     * Normaliza y valida los campos de una actualización parcial de pedido.
+     *
+     * @param array $rawInput
+     * @param array $pedidoActual
+     * @param bool  $isAdmin
+     * @return array ['success' => bool, 'data' => array, 'fields' => array]
+     */
+    public function normalizarYValidarEdicion(array $rawInput, array $pedidoActual, bool $isAdmin = false): array
+    {
+        $data = $this->normalizarAliasesEdicion($rawInput);
+        $errores = [];
+
+        if (array_key_exists('destinatario', $data)) {
+            $dest = trim((string)($data['destinatario'] ?? ''));
+            $len = mb_strlen($dest, 'UTF-8');
+            if ($len < 2 || $len > 255) {
+                $errores['destinatario'] = 'El destinatario debe tener entre 2 y 255 caracteres.';
+            } else {
+                $data['destinatario'] = $dest;
+            }
+        }
+
+        if (array_key_exists('telefono', $data)) {
+            $tel = trim((string)($data['telefono'] ?? ''));
+            $len = strlen($tel);
+            if ($len < 7 || $len > 20) {
+                $errores['telefono'] = 'El teléfono debe tener entre 7 y 20 caracteres.';
+            } else {
+                $data['telefono'] = $tel;
+            }
+        }
+
+        if (array_key_exists('correo', $data)) {
+            $correo = $data['correo'] !== null ? trim((string)$data['correo']) : '';
+            if ($correo !== '') {
+                if (!filter_var($correo, FILTER_VALIDATE_EMAIL) || strlen($correo) > 150) {
+                    $errores['correo'] = 'El correo electrónico no es válido o excede 150 caracteres.';
+                } else {
+                    $data['correo'] = $correo;
+                }
+            } else {
+                $data['correo'] = null;
+            }
+        }
+
+        if (array_key_exists('direccion', $data)) {
+            $dir = trim((string)($data['direccion'] ?? ''));
+            if (mb_strlen($dir, 'UTF-8') < 3) {
+                $errores['direccion'] = 'La dirección debe tener al menos 3 caracteres.';
+            } else {
+                $data['direccion'] = $dir;
+            }
+        }
+
+        if (array_key_exists('zona', $data)) {
+            $zona = $data['zona'] !== null ? trim((string)$data['zona']) : '';
+            if ($zona !== '' && mb_strlen($zona, 'UTF-8') > 100) {
+                $errores['zona'] = 'La zona no debe exceder 100 caracteres.';
+            } else {
+                $data['zona'] = $zona !== '' ? $zona : null;
+            }
+        }
+
+        if (array_key_exists('fecha_entrega', $data)) {
+            $fe = $data['fecha_entrega'] !== null ? trim((string)$data['fecha_entrega']) : '';
+            if ($fe !== '') {
+                $d = DateTime::createFromFormat('Y-m-d', $fe);
+                if (!$d || $d->format('Y-m-d') !== $fe) {
+                    $errores['fecha_entrega'] = 'La fecha_entrega debe estar en formato YYYY-MM-DD.';
+                } else {
+                    $data['fecha_entrega'] = $fe;
+                }
+            } else {
+                $data['fecha_entrega'] = null;
+            }
+        }
+
+        if (array_key_exists('peso', $data)) {
+            if ($data['peso'] !== null && $data['peso'] !== '') {
+                if (!is_numeric($data['peso']) || (float)$data['peso'] < 0) {
+                    $errores['peso'] = 'El peso debe ser un número mayor o igual a 0.';
+                } else {
+                    $data['peso'] = (float)$data['peso'];
+                }
+            } else {
+                $data['peso'] = null;
+            }
+        }
+
+        if (array_key_exists('unidad_peso', $data)) {
+            $up = $data['unidad_peso'] !== null ? trim((string)$data['unidad_peso']) : '';
+            if ($up !== '' && mb_strlen($up, 'UTF-8') > 10) {
+                $errores['unidad_peso'] = 'La unidad_peso no debe exceder 10 caracteres.';
+            } else {
+                $data['unidad_peso'] = $up !== '' ? $up : null;
+            }
+        }
+
+        if (array_key_exists('bultos', $data)) {
+            if ($data['bultos'] !== null && $data['bultos'] !== '') {
+                if (!is_numeric($data['bultos']) || (int)$data['bultos'] < 1 || (float)$data['bultos'] != (int)$data['bultos']) {
+                    $errores['bultos'] = 'El campo bultos debe ser un entero mayor o igual a 1.';
+                } else {
+                    $data['bultos'] = (int)$data['bultos'];
+                }
+            } else {
+                $data['bultos'] = null;
+            }
+        }
+
+        if (array_key_exists('latitud', $data) || array_key_exists('longitud', $data)) {
+            $lat = $data['latitud'] ?? null;
+            $lng = $data['longitud'] ?? null;
+            if ($lng === '__INVALID_COORD__') {
+                $errores['coordenadas'] = 'Formato de coordenadas inválido. Use "latitud,longitud" numéricos, ej: "12.1328,-86.2504".';
+            } elseif (($lat !== null && $lat !== '') || ($lng !== null && $lng !== '')) {
+                if (!is_numeric($lat) || !is_numeric($lng)) {
+                    $errores['latitud'] = 'Tanto latitud como longitud deben ser numéricas.';
+                } elseif ((float)$lat < -90 || (float)$lat > 90) {
+                    $errores['latitud'] = 'La latitud debe estar entre -90 y 90.';
+                } elseif ((float)$lng < -180 || (float)$lng > 180) {
+                    $errores['longitud'] = 'La longitud debe estar entre -180 y 180.';
+                } else {
+                    $data['latitud'] = (float)$lat;
+                    $data['longitud'] = (float)$lng;
+                }
+            } else {
+                unset($data['latitud'], $data['longitud']);
+            }
+        }
+
+        // Validación geográfica opcional
+        $idPaisEff = array_key_exists('id_pais', $data)
+            ? ($data['id_pais'] !== '' && $data['id_pais'] !== null ? (int)$data['id_pais'] : null)
+            : (!empty($pedidoActual['id_pais']) ? (int)$pedidoActual['id_pais'] : null);
+
+        if (array_key_exists('id_pais', $data) && $data['id_pais'] !== '' && $data['id_pais'] !== null) {
+            if (!is_numeric($data['id_pais']) || (int)$data['id_pais'] <= 0) {
+                $errores['id_pais'] = 'El id_pais debe ser un entero positivo.';
+            } elseif (!PaisModel::obtenerPorId((int)$data['id_pais'])) {
+                $errores['id_pais'] = "El país con id_pais={$data['id_pais']} no existe.";
+            } else {
+                $data['id_pais'] = (int)$data['id_pais'];
+            }
+        }
+
+        if (array_key_exists('id_departamento', $data) && $data['id_departamento'] !== '' && $data['id_departamento'] !== null) {
+            if (!is_numeric($data['id_departamento']) || (int)$data['id_departamento'] <= 0) {
+                $errores['id_departamento'] = 'El id_departamento debe ser un entero positivo.';
+            } else {
+                $depto = DepartamentoModel::obtenerPorId((int)$data['id_departamento']);
+                if (!$depto) {
+                    $errores['id_departamento'] = "El departamento con id_departamento={$data['id_departamento']} no existe.";
+                } elseif ($idPaisEff && (int)$depto['id_pais'] !== $idPaisEff) {
+                    $errores['id_departamento'] = "El departamento id={$data['id_departamento']} no pertenece al país id={$idPaisEff}.";
+                } else {
+                    $data['id_departamento'] = (int)$data['id_departamento'];
+                }
+            }
+        }
+
+        $idDeptoEff = array_key_exists('id_departamento', $data)
+            ? ($data['id_departamento'] !== '' && $data['id_departamento'] !== null ? (int)$data['id_departamento'] : null)
+            : (!empty($pedidoActual['id_departamento']) ? (int)$pedidoActual['id_departamento'] : null);
+
+        if (array_key_exists('id_municipio', $data) && $data['id_municipio'] !== '' && $data['id_municipio'] !== null) {
+            if (!is_numeric($data['id_municipio']) || (int)$data['id_municipio'] <= 0) {
+                $errores['id_municipio'] = 'El id_municipio debe ser un entero positivo.';
+            } else {
+                $muni = MunicipioModel::obtenerPorId((int)$data['id_municipio']);
+                if (!$muni) {
+                    $errores['id_municipio'] = "El municipio con id_municipio={$data['id_municipio']} no existe.";
+                } elseif ($idDeptoEff && (int)$muni['id_departamento'] !== $idDeptoEff) {
+                    $errores['id_municipio'] = "El municipio id={$data['id_municipio']} no pertenece al departamento id={$idDeptoEff}.";
+                } else {
+                    $data['id_municipio'] = (int)$data['id_municipio'];
+                }
+            }
+        }
+
+        $idMuniEff = array_key_exists('id_municipio', $data)
+            ? ($data['id_municipio'] !== '' && $data['id_municipio'] !== null ? (int)$data['id_municipio'] : null)
+            : (!empty($pedidoActual['id_municipio']) ? (int)$pedidoActual['id_municipio'] : null);
+
+        if (array_key_exists('id_barrio', $data) && $data['id_barrio'] !== '' && $data['id_barrio'] !== null) {
+            if (!is_numeric($data['id_barrio']) || (int)$data['id_barrio'] <= 0) {
+                $errores['id_barrio'] = 'El id_barrio debe ser un entero positivo.';
+            } else {
+                $barrio = BarrioModel::obtenerPorId((int)$data['id_barrio']);
+                if (!$barrio) {
+                    $errores['id_barrio'] = "El barrio con id_barrio={$data['id_barrio']} no existe.";
+                } elseif ($idMuniEff && !empty($barrio['id_municipio']) && (int)$barrio['id_municipio'] !== $idMuniEff) {
+                    $errores['id_barrio'] = "El barrio id={$data['id_barrio']} no pertenece al municipio id={$idMuniEff}.";
+                } else {
+                    $data['id_barrio'] = (int)$data['id_barrio'];
+                }
+            }
+        }
+
+        if (array_key_exists('codigo_postal', $data) && $data['codigo_postal'] !== null && $data['codigo_postal'] !== '') {
+            require_once __DIR__ . '/../../services/AddressService.php';
+            $data['codigo_postal'] = AddressService::normalizarCP((string)$data['codigo_postal'], $idPaisEff);
+        }
+
+        if (array_key_exists('recoleccion', $data) && $data['recoleccion'] !== null) {
+            if (!is_array($data['recoleccion']) || empty($data['recoleccion'])) {
+                $errores['recoleccion'] = "El campo 'recoleccion' debe ser un objeto no vacío o null.";
+            } else {
+                require_once __DIR__ . '/../../services/PedidoRecoleccionService.php';
+                $dbRec = (new Conexion())->conectar();
+                $existente = PedidoRecoleccionService::obtenerPorPedidoId((int)$pedidoActual['id'], $dbRec);
+                $valRec = PedidoRecoleccionService::validarYNormalizar($data['recoleccion'], $dbRec, true, $existente);
+                if (empty($valRec['success'])) {
+                    foreach (($valRec['errors'] ?? []) as $k => $msg) {
+                        $errores[$k] = $msg;
+                    }
+                }
+            }
+        }
+
+        if (!empty($errores)) {
+            return ['success' => false, 'fields' => $errores];
+        }
+
+        return ['success' => true, 'data' => $data];
+    }
+
+    /**
      * Validar permisos de edición de pedido
      * 
      * @param int $pedidoId ID del pedido a editar
      * @param int $userId ID del usuario que intenta editar
-     * @param mixed $userRole Rol del usuario (1 o 'Admin' para admin, 4 o 'Proveedor' para proveedor)
+     * @param mixed $userRole Rol del usuario (1 o 'Admin'/'Administrador' para admin)
      * @param array $camposAEditar Lista de campos que se intentan editar
-     * @return array ['permitido' => bool, 'mensaje' => string (si no permitido)]
+     * @return array ['permitido' => bool, 'code' => int, 'mensaje' => string (si no permitido)]
      */
     public function validarPermisosEdicion(int $pedidoId, int $userId, $userRole, array $camposAEditar): array
     {
+        require_once __DIR__ . '/../../utils/permissions.php';
+
         // Admin puede editar todo siempre
-        $isAdmin = (is_numeric($userRole) && (int)$userRole === 1) || 
-                   (is_string($userRole) && strcasecmp(trim($userRole), 'Admin') === 0);
-        
+        $isAdmin = (is_numeric($userRole) && (int)$userRole === 1) ||
+                   (is_string($userRole) && (strcasecmp(trim($userRole), 'Admin') === 0 || strcasecmp(trim($userRole), 'Administrador') === 0)) ||
+                   ($userId > 0 && $userId === (int)getCurrentUserId() && isSuperAdmin());
+
         if ($isAdmin) {
             return ['permitido' => true];
         }
-        
+
+        // Permiso escalable por usuario controlado desde Admin (0 = bloqueado por defecto)
+        if (!canClientEditOrders($userId)) {
+            return [
+                'permitido' => false,
+                'code'      => 403,
+                'mensaje'   => 'Tu cuenta no tiene habilitada la edición de pedidos. Contacta al administrador.'
+            ];
+        }
+
         // Obtener datos del pedido
         $pedido = PedidosModel::obtenerPedidoPorId($pedidoId);
-        
+
         if (!$pedido) {
             return [
                 'permitido' => false,
-                'mensaje' => 'Pedido no encontrado'
+                'code'      => 404,
+                'mensaje'   => 'Pedido no encontrado.'
             ];
         }
-        
-        // Verificar que sea el proveedor o cliente del pedido
-        $isOwner = ((int)($pedido['id_proveedor'] ?? 0) === $userId) || ((int)($pedido['id_cliente'] ?? 0) === $userId);
+
+        // Verificar que sea el cliente o proveedor propietario del pedido
+        $isOwner = ((int)($pedido['id_cliente'] ?? 0) === $userId) || ((int)($pedido['id_proveedor'] ?? 0) === $userId);
         if (!$isOwner) {
             return [
                 'permitido' => false,
-                'mensaje' => 'Solo puedes editar tus propios pedidos'
+                'code'      => 403,
+                'mensaje'   => 'Solo puedes editar tus propios pedidos.'
             ];
         }
-        
-        // Verificar si está bloqueado
-        if (isset($pedido['bloqueado_edicion']) && $pedido['bloqueado_edicion'] == 1) {
+
+        // Verificar bloqueo manual
+        if (!empty($pedido['bloqueado_edicion']) && (int)$pedido['bloqueado_edicion'] === 1) {
             return [
                 'permitido' => false,
-                'mensaje' => 'Este pedido está bloqueado para edición. Contacta al administrador.'
+                'code'      => 403,
+                'mensaje'   => 'Este pedido está bloqueado para edición. Contacta al administrador.'
             ];
         }
-        
-        // Verificar estado (solo En bodega = 1)
-        if ($pedido['id_estado'] != 1) {
+
+        // Verificar que no esté en estado terminal (Entregado, Devuelto, Liquidado, Devuelto a bodega, Cancelado)
+        if (in_array((int)($pedido['id_estado'] ?? 0), self::ESTADOS_TERMINALES_CLIENTE_EDICION, true)) {
             return [
                 'permitido' => false,
-                'mensaje' => 'Solo puedes editar pedidos en estado En bodega'
+                'code'      => 403,
+                'mensaje'   => 'No puedes editar un pedido en estado terminal (Entregado, Liquidado, Devuelto o Cancelado).'
             ];
         }
-        
-        // Validar campos prohibidos para proveedores
-        $camposProhibidos = [
-            'producto_id', 'productos', 'cantidad', 'precio_total_local',
-            'precio_total_usd', 'tasa_conversion_usd', 'id_moneda',
-            'es_combo', 'numero_orden', 'id_estado', 'id_vendedor', 
-            'id_proveedor', 'estado', 'vendedor', 'proveedor', 'moneda'
-        ];
-        
-        $camposInvalidos = array_intersect($camposAEditar, $camposProhibidos);
-        if (!empty($camposInvalidos)) {
-            return [
-                'permitido' => false,
-                'mensaje' => 'No puedes editar estos campos: ' . implode(', ', $camposInvalidos)
-            ];
+
+        // Lista blanca estricta de campos permitidos para clientes
+        if (!empty($camposAEditar)) {
+            $camposInvalidos = array_diff($camposAEditar, self::CAMPOS_EDITABLES_CLIENTE);
+            if (!empty($camposInvalidos)) {
+                return [
+                    'permitido' => false,
+                    'code'      => 403,
+                    'mensaje'   => 'No tienes permiso para editar estos campos: ' . implode(', ', $camposInvalidos)
+                ];
+            }
         }
-        
+
         return ['permitido' => true];
     }
 }

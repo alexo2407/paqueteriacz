@@ -338,6 +338,20 @@ $roleIcons = [
                                     </div>
                                 </div>
                             </div>
+
+                            <hr class="my-3 text-muted opacity-25">
+
+                            <div class="form-check form-switch p-0 d-flex align-items-start gap-3">
+                                <input class="form-check-input ms-0 mt-1" type="checkbox" role="switch" id="puede_editar_pedidos" name="puede_editar_pedidos" value="1" style="width:2.5rem;height:1.35rem;cursor:pointer;">
+                                <div>
+                                    <label class="form-check-label fw-bold text-dark mb-0" for="puede_editar_pedidos" style="cursor:pointer;">
+                                        <i class="bi bi-pencil-square text-primary me-1"></i>Permitir editar pedidos (API y Web) y agregar comentarios en Tracking
+                                    </label>
+                                    <div class="text-muted small mt-1">
+                                        Si está <strong>desactivado</strong> (por defecto), este cliente no podrá modificar pedidos ya creados ni usar el endpoint de comentarios de seguimiento. Si lo <strong>activas</strong>, podrá editar datos de entrega/contacto/ubicación/peso/fecha (en estados no terminales) y agregar comentarios en el tracking vía API.
+                                    </div>
+                                </div>
+                            </div>
                         </div>
                         <?php endif; ?>
 
