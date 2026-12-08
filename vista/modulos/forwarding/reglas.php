@@ -126,6 +126,15 @@ usort($clientes, function($a, $b) { return strcasecmp($a['nombre'], $b['nombre']
                                         <?php if (!empty($cfgOverride['carrier_name'])): ?>
                                             <span class="badge bg-light text-dark border">Carrier: <?= htmlspecialchars($cfgOverride['carrier_name']) ?></span>
                                         <?php endif; ?>
+                                        <?php if (!empty($cfgOverride['payer'])): ?>
+                                            <span class="badge bg-light text-dark border">Payer: <?= htmlspecialchars($cfgOverride['payer']) ?></span>
+                                        <?php endif; ?>
+                                        <?php if (array_key_exists('enable_cod', $cfgOverride)): ?>
+                                            <span class="badge bg-light text-dark border">COD: <?= !empty($cfgOverride['enable_cod']) ? 'Sí' : 'No' ?></span>
+                                        <?php endif; ?>
+                                        <?php if (array_key_exists('use_pricing_matrix', $cfgOverride)): ?>
+                                            <span class="badge bg-light text-dark border">Tarifa: <?= !empty($cfgOverride['use_pricing_matrix']) ? 'Matriz' : 'Legacy' ?></span>
+                                        <?php endif; ?>
                                     </div>
                                 <?php else: ?>
                                     <small class="text-muted">Por defecto del proveedor</small>

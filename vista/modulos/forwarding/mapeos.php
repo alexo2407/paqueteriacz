@@ -10,6 +10,7 @@ $nombreActual = strtolower(trim($provActual['nombre'] ?? ''));
 $esHLExpress = ($slugActual === 'hlexpress' || str_contains($slugActual, 'hlexpress') || str_starts_with($slugActual, 'hl') || str_contains($nombreActual, 'hl express') || str_contains($nombreActual, 'hlexpress'));
 $esShipEdge  = ($slugActual === 'shipedge' || str_contains($slugActual, 'shipedge'));
 $esMailAmericasSV = ($slugActual === 'mailamericas_sv' || str_contains($slugActual, 'mailamericas'));
+$esDovExpress = ($slugActual === 'dovexpress' || str_contains($slugActual, 'dovexpress'));
 $esC807      = ($slugActual === 'c807' || str_contains($slugActual, 'c807'));
 $esLogisPro  = ($slugActual === 'logispro' || str_contains($slugActual, 'logispro'));
 $esCAEX      = ($slugActual === 'caex' || str_contains($slugActual, 'caex'));
@@ -28,6 +29,11 @@ if ($provActual) {
         $estadosCheck = ForwardingModel::obtenerMapeosEstados($provActual['slug'] ?: 'mailamericas_sv');
         if (empty($estadosCheck)) {
             ForwardingModel::sembrarEstadosMailAmericasSV($provActual['slug'] ?: 'mailamericas_sv');
+        }
+    } elseif ($esDovExpress) {
+        $estadosCheck = ForwardingModel::obtenerMapeosEstados($provActual['slug'] ?: 'dovexpress');
+        if (empty($estadosCheck)) {
+            ForwardingModel::sembrarEstadosDovExpress($provActual['slug'] ?: 'dovexpress');
         }
     } elseif ($esHLExpress) {
         $estadosCheck = ForwardingModel::obtenerMapeosEstados($provActual['slug'] ?: 'hlexpress');
@@ -153,6 +159,10 @@ $estadosInternos = ForwardingModel::obtenerEstadosInternos();
                             <?php elseif ($provActual && $esMailAmericasSV): ?>
                                 <button class="btn btn-sm btn-outline-primary" style="border-radius:8px;" onclick="cargarPlantillaMailAmericasSV()">
                                     <i class="bi bi-arrow-counterclockwise me-1"></i> Plantilla MailAmericas SV
+                                </button>
+                            <?php elseif ($provActual && $esDovExpress): ?>
+                                <button class="btn btn-sm btn-outline-primary" style="border-radius:8px;" onclick="cargarPlantillaDovExpress()">
+                                    <i class="bi bi-arrow-counterclockwise me-1"></i> Plantilla DovExpress
                                 </button>
                             <?php elseif ($provActual && $esHLExpress): ?>
                                 <button class="btn btn-sm btn-outline-success" style="border-radius:8px;" onclick="cargarPlantillaHLExpress()">
@@ -883,6 +893,33 @@ function cargarPlantillaMailAmericasSV() {
         if (!res.isConfirmed) return;
         const body = new FormData();
         body.append('accion', 'cargar_plantilla_mailamericas_sv');
+        body.append('id_provider', ID_PROVIDER);
+        body.append('sobrescribir', '1');
+        fetch(BASE + 'ajax/forwarding_mapeos.php', { method: 'POST', body, credentials: 'same-origin' })
+            .then(r => r.json())
+            .then(data => {
+                if (data.success) {
+                    Swal.fire({ icon: 'success', title: 'Plantilla aplicada', text: data.message, timer: 1400, showConfirmButton: false })
+                        .then(() => location.reload());
+                } else {
+                    Swal.fire({ icon: 'error', title: 'Error', text: data.message });
+                }
+            });
+    });
+}
+
+function cargarPlantillaDovExpress() {
+    Swal.fire({
+        title: '¿Aplicar plantilla de DovExpress Costa Rica?',
+        text: 'Se cargarán los campos estándar de POST /api/orders/create (reference_id, contactDetails, addressDetails, packageDetails, cod) y los 45 estados DOV.',
+        icon: 'question',
+        showCancelButton: true,
+        confirmButtonText: 'Sí, aplicar plantilla',
+        cancelButtonText: 'Cancelar'
+    }).then(res => {
+        if (!res.isConfirmed) return;
+        const body = new FormData();
+        body.append('accion', 'cargar_plantilla_dovexpress');
         body.append('id_provider', ID_PROVIDER);
         body.append('sobrescribir', '1');
         fetch(BASE + 'ajax/forwarding_mapeos.php', { method: 'POST', body, credentials: 'same-origin' })

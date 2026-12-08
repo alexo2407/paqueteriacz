@@ -144,6 +144,9 @@ class ForwardingModel
                 } elseif ($slugCreado === 'mailamericas_sv' || str_contains($slugCreado, 'mailamericas')) {
                     self::sembrarPlantillaMailAmericasSV($nuevoId, false);
                     self::sembrarEstadosMailAmericasSV($slugCreado ?: 'mailamericas_sv');
+                } elseif ($slugCreado === 'dovexpress' || str_contains($slugCreado, 'dovexpress')) {
+                    self::sembrarPlantillaDovExpress($nuevoId, false);
+                    self::sembrarEstadosDovExpress($slugCreado ?: 'dovexpress');
                 } elseif ($slugCreado === 'hlexpress' || str_contains($slugCreado, 'hlexpress') || str_contains($slugCreado, 'hl')) {
                     self::sembrarPlantillaHLExpress($nuevoId, false);
                     self::sembrarEstadosHLExpress($slugCreado ?: 'hlexpress');
@@ -1557,6 +1560,150 @@ class ForwardingModel
     }
 
     /**
+     * Retorna la definición de la plantilla inicial de campos y mapeos para DovExpress Costa Rica (POST /api/orders/create).
+     * Modalidad por defecto: Legacy (menos restrictiva).
+     * @return array
+     */
+    public static function getPlantillaInicialDovExpress()
+    {
+        return [
+            ['field_path' => 'reference_id',                      'label' => 'Referencia única del pedido (reference_id)',              'field_type' => 'string', 'is_required' => 0, 'default_value' => null, 'sort_order' => 10,  'internal_key' => 'numero_orden',                                   'transform_rule' => 'preserve_string'],
+            ['field_path' => 'contactDetails.contactName',        'label' => 'Destinatario → Nombre (contactName)',                   'field_type' => 'string', 'is_required' => 1, 'default_value' => null, 'sort_order' => 20,  'internal_key' => 'destinatario',                                   'transform_rule' => null],
+            ['field_path' => 'contactDetails.contactPhone',       'label' => 'Destinatario → Teléfono (contactPhone)',                'field_type' => 'string', 'is_required' => 0, 'default_value' => null, 'sort_order' => 30,  'internal_key' => 'telefono',                                       'transform_rule' => 'Opcional si existe'],
+            ['field_path' => 'addressDetails.address',            'label' => 'Dirección de entrega (addressDetails.address)',         'field_type' => 'string', 'is_required' => 1, 'default_value' => null, 'sort_order' => 40,  'internal_key' => 'direccion',                                      'transform_rule' => 'limit:2000'],
+            ['field_path' => 'addressDetails.postalCode',         'label' => 'Código Postal Costa Rica (addressDetails.postalCode)',  'field_type' => 'string', 'is_required' => 1, 'default_value' => null, 'sort_order' => 50,  'internal_key' => 'codigo_postal|postalCode',                       'transform_rule' => 'preserve_leading_zeros'],
+            ['field_path' => 'addressDetails.state',              'label' => 'Provincia CR (addressDetails.state)',                   'field_type' => 'string', 'is_required' => 0, 'default_value' => null, 'sort_order' => 60,  'internal_key' => 'departamento|departmentName',                    'transform_rule' => 'Prioridad: departamento -> departmentName'],
+            ['field_path' => 'addressDetails.region',             'label' => 'Cantón CR (addressDetails.region)',                     'field_type' => 'string', 'is_required' => 0, 'default_value' => null, 'sort_order' => 70,  'internal_key' => 'municipio_nombre|municipalitiesName',            'transform_rule' => 'Prioridad: municipio_nombre -> municipalitiesName'],
+            ['field_path' => 'addressDetails.city',               'label' => 'Distrito / Barrio (addressDetails.city)',               'field_type' => 'string', 'is_required' => 0, 'default_value' => null, 'sort_order' => 80,  'internal_key' => 'barrio_nombre|Location',                         'transform_rule' => 'Opcional si existe'],
+            ['field_path' => 'addressDetails.country',            'label' => 'País destino ISO-2 (addressDetails.country)',           'field_type' => 'string', 'is_required' => 0, 'default_value' => 'CR', 'sort_order' => 90,  'internal_key' => 'pais_codigo_iso|pais_nombre|_config_default_country', 'transform_rule' => 'Prioridad: ISO país -> Nombre país -> País config'],
+            ['field_path' => 'addressDetails.lat',                'label' => 'Latitud GPS (addressDetails.lat)',                      'field_type' => 'float',  'is_required' => 0, 'default_value' => null, 'sort_order' => 100, 'internal_key' => 'lat',                                            'transform_rule' => 'Opcional si existe'],
+            ['field_path' => 'addressDetails.lng',                'label' => 'Longitud GPS (addressDetails.lng)',                     'field_type' => 'float',  'is_required' => 0, 'default_value' => null, 'sort_order' => 110, 'internal_key' => 'lng',                                            'transform_rule' => 'Opcional si existe'],
+            ['field_path' => 'addressDetails.notes',              'label' => 'Notas de entrega (addressDetails.notes)',               'field_type' => 'string', 'is_required' => 0, 'default_value' => null, 'sort_order' => 120, 'internal_key' => 'comentario',                                     'transform_rule' => 'Opcional si existe'],
+            ['field_path' => 'packageDetails.products[].product', 'label' => 'Productos → Nombre/SKU (products[].product)',           'field_type' => 'string', 'is_required' => 0, 'default_value' => null, 'sort_order' => 130, 'internal_key' => 'productos[].producto_nombre',                    'transform_rule' => null],
+            ['field_path' => 'packageDetails.products[].name',    'label' => 'Productos → Nombre alt. (products[].name)',             'field_type' => 'string', 'is_required' => 0, 'default_value' => null, 'sort_order' => 140, 'internal_key' => 'productos[].producto_nombre',                    'transform_rule' => null],
+            ['field_path' => 'packageDetails.products[].quantity','label' => 'Productos → Cantidad neta (products[].quantity)',       'field_type' => 'int',    'is_required' => 0, 'default_value' => null, 'sort_order' => 150, 'internal_key' => 'productos[].cantidad_neta',                      'transform_rule' => 'to_int'],
+            ['field_path' => 'cod',                               'label' => 'Monto contra entrega COD (cod)',                        'field_type' => 'float',  'is_required' => 0, 'default_value' => null, 'sort_order' => 160, 'internal_key' => 'precio_total_local',                             'transform_rule' => 'to_float'],
+            ['field_path' => 'notes',                             'label' => 'Notas de orden (notes)',                                'field_type' => 'string', 'is_required' => 0, 'default_value' => null, 'sort_order' => 170, 'internal_key' => '_referencia_extendida',                          'transform_rule' => 'Location + betweenStreets + zona'],
+        ];
+    }
+
+    /**
+     * Sembrar la plantilla inicial de campos y mapeos de DovExpress Costa Rica.
+     * @param int $idProvider
+     * @param bool $sobrescribir
+     * @return bool
+     */
+    public static function sembrarPlantillaDovExpress($idProvider, $sobrescribir = false)
+    {
+        return self::sembrarCamposDesdePlantilla($idProvider, self::getPlantillaInicialDovExpress(), $sobrescribir);
+    }
+
+    /**
+     * Sembrar el catálogo oficial de 45 estados DOV de DovExpress (5001..5047, excl. 5034 y 5039)
+     * en `forwarding_status_mapping`.
+     * @param string $providerSlug
+     * @return bool
+     */
+    public static function sembrarEstadosDovExpress($providerSlug = 'dovexpress')
+    {
+        try {
+            $db   = (new Conexion())->conectar();
+            $slug = strtolower(trim($providerSlug)) ?: 'dovexpress';
+
+            // Catálogo oficial de 45 códigos DOV activos (mapeados siempre por code numérico)
+            $estados = [
+                ['5001', null, '2nd Attempt Consignee Not Available — 2do Intento Destinatario No Disponible', 6,  1, 1],
+                ['5002', null, '2nd attempt Incorrect Adress — 2do Intento Dirección Incorrecta',              8,  1, 1],
+                ['5003', null, '2nd Attempt Refused by Consignee — 2do Intento Rehusado por Destinatario',     9,  1, 1],
+                ['5004', null, '2nd Attempt Unknown Consignee — 2do Intento Destinatario Desconocido',         8,  1, 1],
+                ['5005', null, 'Absent — Ausente',                                                             6,  1, 1],
+                ['5006', null, 'Accepted — Aceptado',                                                          2,  1, 1],
+                ['5007', null, 'Already Received the Package — Ya Recibió el Paquete',                         16, 1, 1],
+                ['5008', null, 'Assigned to Distributor — Asignado a Distribuidor',                            13, 1, 1],
+                ['5009', null, 'Assigned to Driver — Asignado a Conductor',                                    2,  1, 1],
+                ['5010', null, 'Bought Other Product — Compró Otro Producto',                                  9,  1, 1],
+                ['5011', null, 'Call Center Time — Tiempo Call Center',                                        16, 1, 1],
+                ['5012', null, 'Cannot Locate — No se Localiza',                                               8,  1, 1],
+                ['5013', null, 'Cargo Received — Carga Recibida',                                              12, 1, 1],
+                ['5014', null, 'Created — Creado',                                                             11, 1, 1],
+                ['5015', null, 'Delivered — Entregado (Final + Foto POD)',                                     3,  1, 1],
+                ['5016', null, 'Did Not Request Anything — No Ha Solicitado Nada',                             9,  1, 1],
+                ['5017', null, 'Does Not Want It — No lo Quiere',                                              9,  1, 1],
+                ['5018', null, 'Duplicate Package — Paquete Repetido (Foto POD)',                              16, 1, 1],
+                ['5019', null, 'First Attempt — Primer Intento',                                               4,  1, 1],
+                ['5020', null, 'First attempt Consignee Moved — 1er Intento Cambió Domicilio',                 8,  1, 1],
+                ['5021', null, 'First attempt Consignee Not Available — 1er Intento Destinatario No Disponible', 6, 1, 1],
+                ['5022', null, 'First attempt Inaccessible Delivery Zone — 1er Intento Fuera de Cobertura',    16, 1, 1],
+                ['5023', null, 'First attempt Incorrect Adress — 1er Intento Dirección Errónea',               8,  1, 1],
+                ['5024', null, 'First attempt Refused by Consignee — 1er Intento Rehusado por Destinatario',   9,  1, 1],
+                ['5025', null, 'First attempt Unknown Consignee — 1er Intento Destinatario Desconocido',       8,  1, 1],
+                ['5026', null, 'Hospitalized — Hospitalizado',                                                 16, 1, 1],
+                ['5027', null, 'Incorrect Phone — Teléfono Incorrecto',                                        16, 1, 1],
+                ['5028', null, 'In Transit — En Tránsito',                                                     2,  1, 1],
+                ['5029', null, 'No Money — Sin Dinero',                                                        10, 1, 1],
+                ['5030', null, 'Other Promotion — Otra Promoción',                                             9,  1, 1],
+                ['5031', null, 'Out of Coverage — Fuera de Cobertura',                                         16, 1, 1],
+                ['5032', null, 'Out of the country — Fuera del País',                                          6,  1, 1],
+                ['5033', null, 'Package in Warehouse — Paquete en Bodega',                                     1,  1, 1],
+                ['5035', null, 'Received by Distributor — Recibido por Distribuidor',                          13, 1, 1],
+                ['5036', null, 'Rejected — Rechazado',                                                         9,  1, 1],
+                ['5037', null, 'Rescheduled — Reprogramado (Foto POD)',                                        4,  1, 1],
+                ['5038', null, 'Returned to Sender — Devuelto a Remitente (Final)',                            7,  1, 1],
+                ['5040', null, 'Returned to Warehouse (DOV) — Devuelto a Bodega (DOV)',                        1,  1, 1],
+                ['5041', null, 'Second Attempt — Segundo Intento',                                             4,  1, 1],
+                ['5042', null, 'To Rescue — Para Rescatar',                                                    16, 1, 1],
+                ['5043', null, 'Will Buy Later — Comprará Más Adelante',                                       9,  1, 1],
+                ['5044', null, 'Wrong Address — Dirección Errónea',                                            8,  1, 1],
+                ['5045', null, 'Wrong Price — Precio Incorrecto',                                              16, 1, 1],
+                ['5046', null, 'Wrong Product — Producto Incorrecto',                                          16, 1, 1],
+                ['5047', null, 'At Pickup Point — En Punto de Recogida',                                       13, 1, 1],
+            ];
+
+            $stmtCheck = $db->prepare("
+                SELECT id FROM forwarding_status_mapping
+                WHERE provider_slug = :slug AND codigo_externo = :codigo_externo
+                LIMIT 1
+            ");
+            $stmtInsert = $db->prepare("
+                INSERT INTO forwarding_status_mapping
+                    (provider_slug, codigo_externo, razon_codigo, descripcion_externa, id_estado_interno, es_confirmado, activo)
+                VALUES
+                    (:slug, :codigo_externo, :razon_codigo, :descripcion_externa, :id_estado_interno, :es_confirmado, :activo)
+            ");
+            $stmtUpdate = $db->prepare("
+                UPDATE forwarding_status_mapping
+                SET descripcion_externa = :descripcion_externa
+                WHERE id = :id
+            ");
+
+            foreach ($estados as $est) {
+                $stmtCheck->execute([':slug' => $slug, ':codigo_externo' => $est[0]]);
+                $existId = $stmtCheck->fetchColumn();
+                if ($existId) {
+                    $stmtUpdate->execute([
+                        ':descripcion_externa' => $est[2],
+                        ':id'                  => (int)$existId,
+                    ]);
+                } else {
+                    $stmtInsert->execute([
+                        ':slug'                => $slug,
+                        ':codigo_externo'      => $est[0],
+                        ':razon_codigo'        => $est[1],
+                        ':descripcion_externa' => $est[2],
+                        ':id_estado_interno'   => $est[3],
+                        ':es_confirmado'       => $est[4],
+                        ':activo'              => $est[5],
+                    ]);
+                }
+            }
+            return true;
+        } catch (Exception $e) {
+            error_log("ForwardingModel::sembrarEstadosDovExpress error: " . $e->getMessage());
+            return false;
+        }
+    }
+
+    /**
      * Retorna la definición de la plantilla inicial de campos y mapeos para HL Express (Panamá, Costa Rica, etc.).
      * Incluye tanto el contrato oficial de shipments como la capacidad de clonación desde una instancia existente.
      * @return array
@@ -2552,6 +2699,12 @@ class ForwardingModel
         if ($slug === 'mailamericas_sv' || str_contains($slug, 'mailamericas')) {
             $ok = self::sembrarPlantillaMailAmericasSV($idProvider, $sobrescribir);
             self::sembrarEstadosMailAmericasSV($slug ?: 'mailamericas_sv');
+            return $ok;
+        }
+
+        if ($slug === 'dovexpress' || str_contains($slug, 'dovexpress')) {
+            $ok = self::sembrarPlantillaDovExpress($idProvider, $sobrescribir);
+            self::sembrarEstadosDovExpress($slug ?: 'dovexpress');
             return $ok;
         }
 

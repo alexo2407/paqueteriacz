@@ -98,6 +98,25 @@ switch ($accion) {
         break;
 
     // -------------------------------------------------------------------------
+    case 'cargar_plantilla_dovexpress':
+        $idProvider   = (int)($_POST['id_provider'] ?? 0);
+        $sobrescribir = !empty($_POST['sobrescribir']);
+        if (!$idProvider) {
+            $respuesta = ['success' => false, 'message' => 'id_provider requerido'];
+            break;
+        }
+        $provInfo = ForwardingModel::obtenerProveedorPorId($idProvider);
+        $ok1 = ForwardingModel::sembrarPlantillaDovExpress($idProvider, $sobrescribir);
+        $ok2 = ForwardingModel::sembrarEstadosDovExpress($provInfo['slug'] ?? 'dovexpress');
+        $respuesta = [
+            'success' => $ok1,
+            'message' => $ok1
+                ? 'Plantilla inicial de campos y homologación de 45 estados DOV de DovExpress aplicada correctamente.'
+                : 'No se pudo aplicar la plantilla de DovExpress.',
+        ];
+        break;
+
+    // -------------------------------------------------------------------------
     case 'cargar_plantilla_hlexpress':
         $idProvider   = (int)($_POST['id_provider'] ?? 0);
         $sobrescribir = !empty($_POST['sobrescribir']);
@@ -169,6 +188,13 @@ switch ($accion) {
             if (empty($actuales)) {
                 ForwardingModel::sembrarEstadosMailAmericasSV($slugMla);
                 $actuales = ForwardingModel::obtenerMapeosEstados($slugMla);
+            }
+        } elseif ($slug === 'dovexpress' || str_contains($slug, 'dovexpress')) {
+            $slugDov = $slug ?: 'dovexpress';
+            $actuales = ForwardingModel::obtenerMapeosEstados($slugDov);
+            if (empty($actuales)) {
+                ForwardingModel::sembrarEstadosDovExpress($slugDov);
+                $actuales = ForwardingModel::obtenerMapeosEstados($slugDov);
             }
         } else {
             $actuales = ForwardingModel::obtenerMapeosEstados($slug ?: null);
@@ -349,8 +375,9 @@ switch ($accion) {
             $slug     = $provData['slug'] ?? '';
             $warnings = [];
 
-            $isMlaSvSlug = ($slug === 'mailamericas_sv' || str_contains(strtolower((string)$slug), 'mailamericas'));
-            if (empty($mapeos) && !in_array($slug, ['c807', 'shipedge'], true) && !$isMlaSvSlug) {
+            $isMlaSvSlug      = ($slug === 'mailamericas_sv' || str_contains(strtolower((string)$slug), 'mailamericas'));
+            $isDovExpressSlug = ($slug === 'dovexpress' || str_contains(strtolower((string)$slug), 'dovexpress'));
+            if (empty($mapeos) && !in_array($slug, ['c807', 'shipedge'], true) && !$isMlaSvSlug && !$isDovExpressSlug) {
                 $respuesta = ['success' => false, 'message' => 'No hay mapeos configurados para este proveedor'];
                 break;
             }
@@ -396,6 +423,30 @@ switch ($accion) {
                 $provider = new MailAmericasSVProvider($provData['base_url'] ?? MailAmericasSVProvider::DEFAULT_QA_BASE_URL, $creds, $cfg);
                 $payload = $provider->mapearCampos($pedido, $pedido['productos'] ?? [], []);
                 $payload = MailAmericasSVProvider::sanitizeSensitiveData($payload);
+            } elseif ($isDovExpressSlug) {
+                require_once __DIR__ . '/../services/providers/DovExpressProvider.php';
+                $cfg = json_decode($provData['default_config'] ?? '{}', true) ?: [];
+                $creds = json_decode($provData['credentials'] ?? '{}', true) ?: [];
+                if ($idPedido === 0) {
+                    $pedido['departamento']       = 'San José';
+                    $pedido['departmentName']     = 'San José';
+                    $pedido['municipio_nombre']   = 'Escazú';
+                    $pedido['municipalitiesName'] = 'Escazú';
+                    $pedido['barrio_nombre']      = 'San Rafael';
+                    $pedido['Location']           = 'San Rafael';
+                    $pedido['pais_codigo_iso']    = 'CR';
+                    $pedido['pais_nombre']        = 'Costa Rica';
+                    $pedido['codigo_postal']      = '10203';
+                    $pedido['postalCode']         = '10203';
+                    $pedido['precio_total_local'] = 25000;
+                    $pedido['lat']                = 9.9281;
+                    $pedido['lng']                = -84.0907;
+                    $pedido['peso']               = 1.2;
+                }
+                $cfg['id_provider'] = $idProvider;
+                $provider = new DovExpressProvider($provData['base_url'] ?? DovExpressProvider::DEFAULT_BASE_URL, $creds, $cfg);
+                $payload = $provider->mapearCampos($pedido, $pedido['productos'] ?? [], []);
+                $payload = DovExpressProvider::sanitizeSensitiveData($payload);
             } else {
                 $payload = PayloadBuilderService::build($pedido, $mapeos);
             }

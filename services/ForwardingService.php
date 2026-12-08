@@ -29,6 +29,7 @@ class ForwardingService
         'c807'            => 'C807Provider',
         'shipedge'        => 'ShipEdgeProvider',
         'mailamericas_sv' => 'MailAmericasSVProvider',
+        'dovexpress'      => 'DovExpressProvider',
         'dynamic'         => 'DynamicProvider',  // Motor dinámico configurable por UI
     ];
 
@@ -597,6 +598,37 @@ class ForwardingService
                 } catch (Exception $exUpd) {
                     error_log("ForwardingService::ejecutarForwarding error al actualizar pedido MailAmericas SV: " . $exUpd->getMessage());
                 }
+            } elseif (str_contains(strtolower((string)$slug), 'dovexpress')) {
+                $dovTracking = (string)($resultado['tracking_number'] ?? $resultado['numero_guia'] ?? $resultado['external_order_id'] ?? '');
+                $dovCourier  = (string)($regla['provider_nombre'] ?? 'DovExpress');
+                try {
+                    $dbPed = (new Conexion())->conectar();
+                    if ($dovTracking !== '') {
+                        $stUpd = $dbPed->prepare("
+                            UPDATE pedidos 
+                            SET numero_traking = :traking,
+                                courier_service = COALESCE(NULLIF(courier_service, ''), :courier)
+                            WHERE id = :id AND (numero_traking IS NULL OR numero_traking = '')
+                        ");
+                        $stUpd->execute([
+                            ':traking' => $dovTracking,
+                            ':courier' => $dovCourier,
+                            ':id'      => (int)$pedido['id'],
+                        ]);
+                    } elseif ($dovCourier !== '') {
+                        $stUpd = $dbPed->prepare("
+                            UPDATE pedidos 
+                            SET courier_service = COALESCE(NULLIF(courier_service, ''), :courier)
+                            WHERE id = :id
+                        ");
+                        $stUpd->execute([
+                            ':courier' => $dovCourier,
+                            ':id'      => (int)$pedido['id'],
+                        ]);
+                    }
+                } catch (Exception $exUpd) {
+                    error_log("ForwardingService::ejecutarForwarding error al actualizar pedido DovExpress: " . $exUpd->getMessage());
+                }
             } else {
                 $extId = (string)($resultado['external_order_id'] ?? $resultado['numero_guia'] ?? '');
                 if ($extId !== '') {
@@ -692,9 +724,14 @@ class ForwardingService
             }
 
             // Fallback a cola si está habilitado y no venimos ya de la cola
+            // Para DovExpress, no reencolar errores de payload/auth/tarifa (400, 401, 404, 422)
             $retryQueued = false;
             if (!$fromQueue) {
-                $retryQueued = self::encolarReintento($pedido['id'], $regla, $e->getMessage());
+                $esDov = str_contains(strtolower((string)$slug), 'dovexpress');
+                $debeReencolar = !$esDov || ($httpStatus === 0 || $httpStatus === 429 || $httpStatus >= 500);
+                if ($debeReencolar) {
+                    $retryQueued = self::encolarReintento($pedido['id'], $regla, $e->getMessage());
+                }
             }
 
             return [
@@ -732,6 +769,9 @@ class ForwardingService
         } elseif (str_contains($slugNorm, 'mailamericas')) {
             $className = 'MailAmericasSVProvider';
             require_once __DIR__ . '/providers/MailAmericasSVProvider.php';
+        } elseif (str_contains($slugNorm, 'dovexpress')) {
+            $className = 'DovExpressProvider';
+            require_once __DIR__ . '/providers/DovExpressProvider.php';
         } else {
             // Fallback a DynamicProvider para cualquier slug creado desde la UI
             $className = 'DynamicProvider';
@@ -803,6 +843,9 @@ class ForwardingService
             } elseif (str_contains($slug, 'mailamericas')) {
                 $className = 'MailAmericasSVProvider';
                 require_once __DIR__ . '/providers/MailAmericasSVProvider.php';
+            } elseif (str_contains($slug, 'dovexpress')) {
+                $className = 'DovExpressProvider';
+                require_once __DIR__ . '/providers/DovExpressProvider.php';
             } else {
                 $className = 'DynamicProvider';
                 require_once __DIR__ . '/providers/DynamicProvider.php';
@@ -829,6 +872,9 @@ class ForwardingService
             }
 
             if (($slug === 'mailamericas_sv' || str_contains($slug, 'mailamericas')) && method_exists($provider, 'testConnection')) {
+                return $provider->testConnection();
+            }
+            if (($slug === 'dovexpress' || str_contains($slug, 'dovexpress')) && method_exists($provider, 'testConnection')) {
                 return $provider->testConnection();
             }
 

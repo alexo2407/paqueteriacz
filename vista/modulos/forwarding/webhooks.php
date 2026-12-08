@@ -12,8 +12,8 @@ $filtroDesde  = trim($_GET['desde']  ?? '');
 $filtroHasta  = trim($_GET['hasta']  ?? '');
 
 // Construir WHERE
-// Capturar webhooks y sincronizaciones de cualquier proveedor externo (LogisPro, RutaEx, ShipEdge, MailAmericasSV, C807, etc.)
-$where  = ["(h.observaciones LIKE 'LogisPro [%]%' OR h.observaciones LIKE 'RutaEx [%]%' OR h.observaciones LIKE 'ShipEdge [%]%' OR h.observaciones LIKE 'MailAmericasSV [%]%' OR h.observaciones LIKE 'C807%')"];
+// Capturar webhooks y sincronizaciones de cualquier proveedor externo (DovExpress, LogisPro, RutaEx, ShipEdge, MailAmericasSV, C807, etc.)
+$where  = ["(h.observaciones LIKE 'LogisPro [%]%' OR h.observaciones LIKE 'RutaEx [%]%' OR h.observaciones LIKE 'ShipEdge [%]%' OR h.observaciones LIKE 'MailAmericasSV [%]%' OR h.observaciones LIKE 'DovExpress [%]%' OR h.observaciones LIKE 'C807%')"];
 $params = [];
 
 if ($filtroOrden) {
@@ -67,7 +67,7 @@ try {
     $estados = $db->query("SELECT id, nombre_estado AS nombre FROM estados_pedidos ORDER BY nombre_estado")->fetchAll(PDO::FETCH_ASSOC);
 
     // KPIs rápidos
-    $whereKpi  = "(observaciones LIKE 'LogisPro [%]%' OR observaciones LIKE 'RutaEx [%]%' OR observaciones LIKE 'ShipEdge [%]%' OR observaciones LIKE 'MailAmericasSV [%]%' OR observaciones LIKE 'C807%')";
+    $whereKpi  = "(observaciones LIKE 'LogisPro [%]%' OR observaciones LIKE 'RutaEx [%]%' OR observaciones LIKE 'ShipEdge [%]%' OR observaciones LIKE 'MailAmericasSV [%]%' OR observaciones LIKE 'DovExpress [%]%' OR observaciones LIKE 'C807%')";
     $totalHoy  = $db->query("SELECT COUNT(*) FROM pedidos_historial_estados WHERE $whereKpi AND DATE(created_at) = CURDATE()")->fetchColumn();
     $totalSem  = $db->query("SELECT COUNT(*) FROM pedidos_historial_estados WHERE $whereKpi AND created_at >= DATE_SUB(NOW(), INTERVAL 7 DAY)")->fetchColumn();
     $totalAll  = $db->query("SELECT COUNT(*) FROM pedidos_historial_estados WHERE $whereKpi")->fetchColumn();
@@ -102,7 +102,7 @@ try {
                         </div>
                         <div>
                             <h3>Webhooks Recibidos</h3>
-                            <p class="mb-0 opacity-75">Actualizaciones de estado recibidas vía webhook o sincronización (MailAmericas SV · ShipEdge · C807 · LogisPro · RutaEx)</p>
+                            <p class="mb-0 opacity-75">Actualizaciones de estado recibidas vía webhook o sincronización (DovExpress · MailAmericas SV · ShipEdge · C807 · LogisPro · RutaEx)</p>
                         </div>
                     </div>
                 </div>
@@ -117,11 +117,18 @@ try {
         </div>
     </div>
 
-    <div class="alert alert-light border d-flex flex-wrap justify-content-between align-items-center mb-4">
+    <div class="alert alert-light border d-flex flex-wrap justify-content-between align-items-center gap-2 mb-4">
         <div>
-            <strong><i class="bi bi-broadcast me-1 text-primary"></i>Endpoint Webhook ShipEdge:</strong>
-            <code><?= RUTA_URL ?>api/forwarding/webhook_shipedge.php</code>
-            <small class="text-muted ms-2">(Autenticación por encabezado <code>X-ShipEdge-Secret</code> o <code>X-Webhook-Secret</code>)</small>
+            <div>
+                <strong><i class="bi bi-broadcast me-1 text-primary"></i>Endpoint Webhook ShipEdge:</strong>
+                <code><?= RUTA_URL ?>api/forwarding/webhook_shipedge.php</code>
+                <small class="text-muted ms-2">(Autenticación por encabezado <code>X-ShipEdge-Secret</code> o <code>X-Webhook-Secret</code>)</small>
+            </div>
+            <div class="mt-1">
+                <strong><i class="bi bi-broadcast me-1 text-success"></i>Endpoint Webhook DovExpress:</strong>
+                <code><?= RUTA_URL ?>api/forwarding/webhook_dovexpress.php</code>
+                <small class="text-muted ms-2">(Autenticación por encabezado <code>api-key</code>)</small>
+            </div>
         </div>
         <a href="<?= RUTA_URL ?>forwarding/mapeos" class="btn btn-sm btn-outline-primary">
             <i class="bi bi-diagram-3 me-1"></i>Configurar Homologación de Estados
@@ -229,11 +236,11 @@ try {
                     <tbody>
                     <?php foreach ($registros as $r):
                         // Extraer proveedor y auditUser de la observación
-                        // Soporta: "MailAmericasSV [sync] → ...", "ShipEdge [webhook] → ...", "LogisPro [user] → ...", "RutaEx [user] → ...", "C807 ..."
-                        preg_match('/^(MailAmericasSV|ShipEdge|LogisPro|RutaEx|C807)\s*(?:\[([^\]]+)\])?/', $r['observaciones'] ?? '', $mAudit);
+                        // Soporta: "DovExpress [webhook] → ...", "MailAmericasSV [sync] → ...", "ShipEdge [webhook] → ...", "LogisPro [user] → ...", "RutaEx [user] → ...", "C807 ..."
+                        preg_match('/^(DovExpress|MailAmericasSV|ShipEdge|LogisPro|RutaEx|C807)\s*(?:\[([^\]]+)\])?/', $r['observaciones'] ?? '', $mAudit);
                         $proveedor = $mAudit[1] ?? 'Desconocido';
                         $auditUser = $mAudit[2] ?? '-';
-                        $badgeColor = ($proveedor === 'RutaEx') ? '#0ea5e9' : (($proveedor === 'ShipEdge') ? '#2563eb' : (($proveedor === 'MailAmericasSV') ? '#7c3aed' : '#e65100'));
+                        $badgeColor = ($proveedor === 'RutaEx') ? '#0ea5e9' : (($proveedor === 'ShipEdge') ? '#2563eb' : (($proveedor === 'MailAmericasSV') ? '#7c3aed' : (($proveedor === 'DovExpress') ? '#059669' : '#e65100')));
                     ?>
                         <tr>
                             <td>

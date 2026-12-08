@@ -80,8 +80,10 @@ if ($method === 'POST') {
 
         case 'crear':
             $slugNorm = strtolower(preg_replace('/[^a-z0-9_-]/', '', $input['slug'] ?? ''));
-            $shipedgeCfg = is_array($input['shipedge_config'] ?? null) ? $input['shipedge_config'] : [];
-            $mlaSvCfg    = is_array($input['mailamericas_sv_config'] ?? null) ? $input['mailamericas_sv_config'] : [];
+            $shipedgeCfg   = is_array($input['shipedge_config'] ?? null) ? $input['shipedge_config'] : [];
+            $mlaSvCfg      = is_array($input['mailamericas_sv_config'] ?? null) ? $input['mailamericas_sv_config'] : [];
+            $dovExpressCfg = is_array($input['dovexpress_config'] ?? null) ? $input['dovexpress_config'] : [];
+            $isDovExpress  = ($slugNorm === 'dovexpress' || str_contains($slugNorm, 'dovexpress'));
 
             if ($slugNorm === 'shipedge') {
                 require_once __DIR__ . '/../services/providers/ShipEdgeProvider.php';
@@ -112,6 +114,18 @@ if ($method === 'POST') {
                 }
                 $input['userName']    = '';
                 $input['password']    = $accessToken;
+                $input['auth_method'] = 'api_key';
+            } elseif ($isDovExpress) {
+                require_once __DIR__ . '/../services/providers/DovExpressProvider.php';
+                $rawBaseUrl = trim((string)($input['base_url'] ?? ''));
+                $apiKey = trim((string)($dovExpressCfg['api_key'] ?? $input['api_key'] ?? $input['password'] ?? ''));
+                $input['base_url'] = DovExpressProvider::normalizeBaseUrl($rawBaseUrl);
+                if (empty($input['nombre']) || $apiKey === '') {
+                    echo json_encode(['success' => false, 'message' => 'Para DovExpress se requiere Nombre y api-key.']);
+                    exit;
+                }
+                $input['userName']    = '';
+                $input['password']    = $apiKey;
                 $input['auth_method'] = 'api_key';
             } else {
                 $required = ['nombre', 'slug', 'base_url', 'auth_method', 'password'];
@@ -148,6 +162,8 @@ if ($method === 'POST') {
                 $credsToSave['enable_sold_price'] = !empty($shipedgeCfg['enable_sold_price']);
             } elseif ($slugNorm === 'mailamericas_sv' || str_contains($slugNorm, 'mailamericas')) {
                 $credsToSave['access_token'] = $input['password'];
+            } elseif ($isDovExpress) {
+                $credsToSave['api_key'] = $input['password'];
             }
 
             $defaultAuthEp = '/api/AccountApi';
@@ -158,6 +174,9 @@ if ($method === 'POST') {
             } elseif ($slugNorm === 'mailamericas_sv' || str_contains($slugNorm, 'mailamericas')) {
                 $defaultAuthEp = 'https://tracking.mlasalvador.com/api/v2/events';
                 $defaultOrderEp = '/api/v1/admission';
+            } elseif ($isDovExpress) {
+                $defaultAuthEp = '/api/statuses';
+                $defaultOrderEp = '/api/orders/create';
             }
 
             $id = ForwardingModel::crearProveedor([
@@ -204,6 +223,9 @@ if ($method === 'POST') {
                     $input['password'] = $tokFromUrl;
                 }
                 $input['base_url'] = MailAmericasSVProvider::normalizeBaseUrl($input['base_url']);
+            } elseif (($slugEffective === 'dovexpress' || str_contains($slugEffective, 'dovexpress')) && !empty($input['base_url'])) {
+                require_once __DIR__ . '/../services/providers/DovExpressProvider.php';
+                $input['base_url'] = DovExpressProvider::normalizeBaseUrl($input['base_url']);
             }
 
             $data = [];
@@ -232,6 +254,8 @@ if ($method === 'POST') {
                     $creds['api_key'] = $input['password'];
                 } elseif ($slugEffective === 'mailamericas_sv' || str_contains($slugEffective, 'mailamericas')) {
                     $creds['access_token'] = trim((string)$input['password']);
+                } elseif ($slugEffective === 'dovexpress' || str_contains($slugEffective, 'dovexpress')) {
+                    $creds['api_key'] = trim((string)$input['password']);
                 }
                 $updateCreds = true;
             }
@@ -303,9 +327,10 @@ if ($method === 'POST') {
                 }
             }
 
-            $isMlaSvTest = ($slug === 'mailamericas_sv' || str_contains(strtolower((string)$slug), 'mailamericas'));
+            $isMlaSvTest  = ($slug === 'mailamericas_sv' || str_contains(strtolower((string)$slug), 'mailamericas'));
+            $isDovExpTest = ($slug === 'dovexpress' || str_contains(strtolower((string)$slug), 'dovexpress'));
             if (empty($authMethod)) {
-                $authMethod = (in_array($slug, ['hlexpress', 'shipedge'], true) || $isMlaSvTest) ? 'api_key' : 'bearer_jwt';
+                $authMethod = (in_array($slug, ['hlexpress', 'shipedge'], true) || $isMlaSvTest || $isDovExpTest) ? 'api_key' : 'bearer_jwt';
             }
 
             if ($slug === 'shipedge') {
@@ -329,6 +354,13 @@ if ($method === 'POST') {
                 $input['base_url'] = MailAmericasSVProvider::normalizeBaseUrl($rawUrl);
                 if (empty($testPass)) {
                     echo json_encode(['success' => false, 'message' => 'access_token es obligatorio para probar la conexión con MailAmericas El Salvador.']);
+                    exit;
+                }
+            } elseif ($isDovExpTest) {
+                require_once __DIR__ . '/../services/providers/DovExpressProvider.php';
+                $input['base_url'] = DovExpressProvider::normalizeBaseUrl((string)($input['base_url'] ?? ''));
+                if (empty($testPass)) {
+                    echo json_encode(['success' => false, 'message' => 'api-key es obligatorio para probar la conexión con DovExpress.']);
                     exit;
                 }
             } else {
@@ -356,20 +388,27 @@ if ($method === 'POST') {
             }
 
             $defaultOrderEpTest = '/api/Orders/OrderAndOrderDetail';
+            $defaultAuthEpTest  = '';
             if ($slug === 'shipedge') {
                 $defaultOrderEpTest = '/orders';
             } elseif ($isMlaSvTest) {
                 $defaultOrderEpTest = '/api/v1/admission';
+            } elseif ($isDovExpTest) {
+                $defaultOrderEpTest = '/api/orders/create';
+                $defaultAuthEpTest  = '/api/statuses';
             }
             $orderEpTest = !empty($input['order_endpoint'])
                 ? $input['order_endpoint']
                 : (!empty($existingProv['order_endpoint']) ? $existingProv['order_endpoint'] : $defaultOrderEpTest);
+            $authEpTest = !empty($input['auth_endpoint'])
+                ? $input['auth_endpoint']
+                : (!empty($existingProv['auth_endpoint']) ? $existingProv['auth_endpoint'] : $defaultAuthEpTest);
 
             $result = ForwardingService::testConexion([
                 'id'             => $providerId,
                 'slug'           => $slug ?: ($input['slug'] ?? 'logispro'),
                 'base_url'       => $input['base_url'],
-                'auth_endpoint'  => $input['auth_endpoint'] ?? '',
+                'auth_endpoint'  => $authEpTest,
                 'order_endpoint' => $orderEpTest,
                 'auth_method'    => $authMethod,
                 'payload_format' => $payloadFormat,
@@ -451,6 +490,123 @@ if ($method === 'POST') {
                 $mla = new MailAmericasSVProvider($baseUrl, $creds, $cfg);
                 $res = $mla->getEvents($tracking);
                 echo json_encode($res, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+            } catch (Exception $e) {
+                echo json_encode(['success' => false, 'message' => $e->getMessage()]);
+            }
+            break;
+
+        case 'sync_dovexpress_statuses':
+            try {
+                require_once __DIR__ . '/../services/DovExpressWebhookAndSyncService.php';
+                $db = (new Conexion())->conectar();
+                $provRow = resolveDovExpressProviderRow($input);
+                $res = DovExpressWebhookAndSyncService::sincronizarCatalogoEstadosDesdeApi($db, $provRow);
+                echo json_encode([
+                    'success'      => true,
+                    'message'      => sprintf('Catálogo DovExpress sincronizado: %d estados en API (%d nuevos, %d actualizados).', $res['total_api'], $res['nuevos'], $res['actualizados']),
+                    'total_api'    => $res['total_api'],
+                    'nuevos'       => $res['nuevos'],
+                    'actualizados' => $res['actualizados'],
+                ], JSON_UNESCAPED_UNICODE);
+            } catch (Exception $e) {
+                echo json_encode(['success' => false, 'message' => $e->getMessage()]);
+            }
+            break;
+
+        case 'get_dovexpress_webhook':
+            try {
+                require_once __DIR__ . '/../services/providers/DovExpressProvider.php';
+                $provRow = resolveDovExpressProviderRow($input);
+                $dov = new DovExpressProvider($provRow);
+                $wh = $dov->getWebhook();
+                echo json_encode([
+                    'success' => true,
+                    'webhook' => $wh,
+                    'message' => $wh ? 'Webhook activo en DovExpress.' : 'Sin webhook registrado en DovExpress.',
+                ], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+            } catch (Exception $e) {
+                echo json_encode(['success' => false, 'message' => $e->getMessage()]);
+            }
+            break;
+
+        case 'set_dovexpress_webhook':
+            try {
+                require_once __DIR__ . '/../services/providers/DovExpressProvider.php';
+                $whUrl = trim((string)($input['webhook_url'] ?? $input['url'] ?? ''));
+                if ($whUrl === '') {
+                    echo json_encode(['success' => false, 'message' => 'Ingresa la URL absoluta del webhook.']);
+                    exit;
+                }
+                $provRow = resolveDovExpressProviderRow($input);
+                $dov = new DovExpressProvider($provRow);
+                $res = $dov->setWebhook($whUrl);
+                echo json_encode([
+                    'success' => true,
+                    'data'    => $res['data'] ?? ['url' => $whUrl],
+                    'message' => 'Webhook registrado/actualizado correctamente en DovExpress.',
+                ], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+            } catch (Exception $e) {
+                echo json_encode(['success' => false, 'message' => $e->getMessage()]);
+            }
+            break;
+
+        case 'delete_dovexpress_webhook':
+            try {
+                require_once __DIR__ . '/../services/providers/DovExpressProvider.php';
+                $provRow = resolveDovExpressProviderRow($input);
+                $dov = new DovExpressProvider($provRow);
+                $dov->deleteWebhook();
+                echo json_encode([
+                    'success' => true,
+                    'message' => 'Webhook eliminado en DovExpress.',
+                ], JSON_UNESCAPED_UNICODE);
+            } catch (Exception $e) {
+                echo json_encode(['success' => false, 'message' => $e->getMessage()]);
+            }
+            break;
+
+        case 'reconcile_dovexpress':
+            try {
+                require_once __DIR__ . '/../services/DovExpressWebhookAndSyncService.php';
+                $db = (new Conexion())->conectar();
+                $idProv = !empty($input['id']) ? (int)$input['id'] : null;
+                $summary = DovExpressWebhookAndSyncService::sincronizarOrdenesPendientes($db, $idProv, 100);
+                echo json_encode([
+                    'success' => empty($summary['errors']),
+                    'message' => sprintf(
+                        'Conciliación DovExpress completada: %d órdenes consultadas, %d eventos nuevos, %d estados actualizados, %d notificaciones.',
+                        $summary['orders_checked'],
+                        $summary['events_processed'],
+                        $summary['orders_updated'],
+                        $summary['notifications_sent']
+                    ),
+                    'summary' => $summary,
+                ], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+            } catch (Exception $e) {
+                echo json_encode(['success' => false, 'message' => $e->getMessage()]);
+            }
+            break;
+
+        case 'probe_dovexpress_order':
+            try {
+                require_once __DIR__ . '/../services/providers/DovExpressProvider.php';
+                $ref = trim((string)($input['reference'] ?? ''));
+                if ($ref === '') {
+                    echo json_encode(['success' => false, 'message' => 'Ingresa un reference_id o código DOV_... para consultar.']);
+                    exit;
+                }
+                $provRow = resolveDovExpressProviderRow($input);
+                $dov = new DovExpressProvider($provRow);
+                $order = $dov->getOrderByReference($ref);
+                if ($order === null) {
+                    echo json_encode(['success' => false, 'message' => "Orden '{$ref}' no encontrada en DovExpress (401 Orden no encontrada)."]);
+                    exit;
+                }
+                echo json_encode([
+                    'success' => true,
+                    'order'   => $order,
+                    'message' => 'Orden encontrada en DovExpress.',
+                ], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
             } catch (Exception $e) {
                 echo json_encode(['success' => false, 'message' => $e->getMessage()]);
             }
@@ -613,6 +769,36 @@ function buildDefaultConfig(array $input, ?string $existingJson = null): ?string
         }
     }
 
+    // Mergear dovexpress_config si viene en el request
+    if (!empty($input['dovexpress_config']) && is_array($input['dovexpress_config'])) {
+        $dc = $input['dovexpress_config'];
+        foreach (['enable_cod', 'use_pricing_matrix', 'send_expected_pickup_date', 'replicate_pod_locally'] as $boolKey) {
+            if (array_key_exists($boolKey, $dc)) {
+                $config[$boolKey] = !empty($dc[$boolKey]) ? 1 : 0;
+            }
+        }
+        foreach (['payer', 'default_country', 'default_postal_code', 'district_id'] as $strKey) {
+            if (array_key_exists($strKey, $dc)) {
+                $v = trim((string)$dc[$strKey]);
+                if ($v !== '') {
+                    $config[$strKey] = ($strKey === 'payer' || $strKey === 'default_country') ? strtoupper($v) : $v;
+                } else {
+                    unset($config[$strKey]);
+                }
+            }
+        }
+        foreach (['default_weight_kg', 'default_length_cm', 'default_width_cm', 'default_height_cm'] as $fltKey) {
+            if (array_key_exists($fltKey, $dc)) {
+                $v = $dc[$fltKey];
+                if ($v !== '' && $v !== null && is_numeric($v)) {
+                    $config[$fltKey] = (float)$v;
+                } else {
+                    unset($config[$fltKey]);
+                }
+            }
+        }
+    }
+
     // Si el request trae un default_config JSON raw (legacy), también mergearlo
     if (!empty($input['default_config']) && is_string($input['default_config'])) {
         $rawConfig = json_decode($input['default_config'], true);
@@ -622,4 +808,35 @@ function buildDefaultConfig(array $input, ?string $existingJson = null): ?string
     }
 
     return !empty($config) ? json_encode($config, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) : null;
+}
+
+/**
+ * Resolver fila de proveedor DovExpress combinando registro guardado en BD + valores temporales del modal.
+ */
+function resolveDovExpressProviderRow(array $input): array
+{
+    $provRow = !empty($input['id'])
+        ? ForwardingModel::obtenerProveedorPorId((int)$input['id'])
+        : ForwardingModel::obtenerProveedorPorSlug('dovexpress');
+
+    $creds = $provRow ? (json_decode($provRow['credentials'] ?? '{}', true) ?: []) : [];
+    $cfg   = $provRow ? (json_decode($provRow['default_config'] ?? '{}', true) ?: []) : [];
+
+    if (!empty($input['password'])) {
+        $creds['api_key']  = trim((string)$input['password']);
+        $creds['password'] = $creds['api_key'];
+    }
+    if (!empty($input['api_key'])) {
+        $creds['api_key']  = trim((string)$input['api_key']);
+        $creds['password'] = $creds['api_key'];
+    }
+
+    return [
+        'id'             => (int)($provRow['id'] ?? ($input['id'] ?? 0)),
+        'nombre'         => $provRow['nombre'] ?? ($input['nombre'] ?? 'DovExpress Costa Rica'),
+        'slug'           => $provRow['slug'] ?? ($input['slug'] ?? 'dovexpress'),
+        'base_url'       => !empty($input['base_url']) ? $input['base_url'] : ($provRow['base_url'] ?? 'https://api.dovexpresscr.com'),
+        'credentials'    => $creds,
+        'default_config' => $cfg,
+    ];
 }

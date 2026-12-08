@@ -66,9 +66,10 @@ $proveedores = ForwardingModel::obtenerProveedores();
                     <?php foreach ($proveedores as $p):
                         $pCreds = json_decode($p['credentials'] ?? '{}', true) ?: [];
                         $pDefCfg = json_decode($p['default_config'] ?? '{}', true) ?: [];
-                        $pSlugLower = strtolower((string)($p['slug'] ?? ''));
-                        $isShipEdge = ($pSlugLower === 'shipedge');
-                        $isMlaSv    = ($pSlugLower === 'mailamericas_sv' || str_contains($pSlugLower, 'mailamericas'));
+                        $pSlugLower   = strtolower((string)($p['slug'] ?? ''));
+                        $isShipEdge   = ($pSlugLower === 'shipedge');
+                        $isMlaSv      = ($pSlugLower === 'mailamericas_sv' || str_contains($pSlugLower, 'mailamericas'));
+                        $isDovExpress = ($pSlugLower === 'dovexpress' || str_contains($pSlugLower, 'dovexpress'));
                         $safeShipEdgeConfig = [
                             'shipping_method'   => $pCreds['shipping_method'] ?? $pDefCfg['shipping_method'] ?? '',
                             'carrier_name'      => $pCreds['carrier_name'] ?? $pDefCfg['carrier_name'] ?? '',
@@ -84,7 +85,7 @@ $proveedores = ForwardingModel::obtenerProveedores();
                             <td class="fw-bold"><?= htmlspecialchars($p['nombre']) ?></td>
                             <td><code><?= htmlspecialchars($p['slug']) ?></code></td>
                             <td><small class="text-muted"><?= htmlspecialchars($p['base_url']) ?></small></td>
-                            <td><span class="badge bg-info text-dark"><?= htmlspecialchars($isShipEdge ? 'AccountID + Key (v41)' : ($isMlaSv ? 'access_token (Query)' : ($p['auth_method'] ?? ''))) ?></span></td>
+                            <td><span class="badge bg-info text-dark"><?= htmlspecialchars($isShipEdge ? 'AccountID + Key (v41)' : ($isMlaSv ? 'access_token (Query)' : ($isDovExpress ? 'api-key (Header)' : ($p['auth_method'] ?? '')))) ?></span></td>
                             <td>
                                 <span class="provider-status <?= $p['activo'] ? 'active' : 'inactive' ?>">
                                     <?= $p['activo'] ? '● Activo' : '● Inactivo' ?>
@@ -154,6 +155,7 @@ $proveedores = ForwardingModel::obtenerProveedores();
                         <label class="form-label fw-semibold">Slug / Driver <small class="text-muted">(tipo de integración)</small></label>
                         <input type="text" class="form-control" id="provSlug" placeholder="logispro" list="slugSuggestions" oninput="onSlugChange()" onchange="onSlugChange()">
                         <datalist id="slugSuggestions">
+                            <option value="dovexpress">DovExpress Costa Rica (API REST /api/orders/create)</option>
                             <option value="mailamericas_sv">MailAmericas El Salvador (API v1 /admission)</option>
                             <option value="shipedge">ShipEdge OMS v41 (MailAmericas Costa Rica)</option>
                             <option value="c807">C807 Xpress</option>
@@ -388,6 +390,118 @@ $proveedores = ForwardingModel::obtenerProveedores();
                         </div>
                     </div>
 
+                    <!-- ── Sección DovExpress Costa Rica (solo visible cuando slug = dovexpress) ── -->
+                    <div class="col-12" id="dovexpressSection" style="display:none;">
+                        <div class="p-3 rounded-3" style="background:#ecfdf5;border:1px dashed #059669;">
+                            <div class="d-flex align-items-center justify-content-between flex-wrap gap-2 mb-3">
+                                <div class="d-flex align-items-center gap-2">
+                                    <i class="bi bi-box2-heart" style="color:#059669;font-size:1.2rem;"></i>
+                                    <strong style="color:#065f46;">Parámetros DovExpress Costa Rica (API REST Pública)</strong>
+                                </div>
+                                <div class="btn-group btn-group-sm">
+                                    <button type="button" class="btn btn-outline-success" id="btnSyncDovStatuses" onclick="syncDovExpressStatuses()">
+                                        <i class="bi bi-arrow-repeat me-1"></i>Sincronizar Estados
+                                    </button>
+                                    <button type="button" class="btn btn-outline-dark" id="btnReconcileDov" onclick="reconcileDovExpressOrders()">
+                                        <i class="bi bi-cloud-check me-1"></i>Conciliar Órdenes
+                                    </button>
+                                </div>
+                            </div>
+                            <div id="dovExpActionResult" class="small mb-2"></div>
+                            <div class="alert alert-light border small py-2 mb-3">
+                                <i class="bi bi-key me-1 text-success"></i>
+                                Autenticación mediante header <code>api-key</code> (ingrésala en el campo <strong>API Key</strong> arriba; Usuario puede quedar vacío).
+                                Modalidad por defecto: <strong>Legacy (menos restrictiva)</strong> — solo exige <code>contactName</code>, <code>address</code> y <code>postalCode</code>.
+                                <br>
+                                <i class="bi bi-broadcast me-1 text-success"></i>
+                                Endpoint Webhook local: <code><?= RUTA_URL ?>api/forwarding/webhook_dovexpress.php</code>
+                            </div>
+
+                            <div class="row g-2 mb-3">
+                                <div class="col-md-3">
+                                    <label class="form-label fw-semibold small">País por defecto (ISO-2)</label>
+                                    <input type="text" class="form-control form-control-sm" id="dovExpDefaultCountry" value="CR" maxlength="2">
+                                </div>
+                                <div class="col-md-3">
+                                    <label class="form-label fw-semibold small">CP respaldo <small class="text-muted">(opcional)</small></label>
+                                    <input type="text" class="form-control form-control-sm" id="dovExpDefaultPostal" placeholder="Ej: 10203">
+                                </div>
+                                <div class="col-md-6 d-flex flex-column justify-content-end gap-1">
+                                    <div class="form-check form-switch mb-0">
+                                        <input class="form-check-input" type="checkbox" id="dovExpEnableCod" value="1" checked>
+                                        <label class="form-check-label fw-semibold small" for="dovExpEnableCod">
+                                            Enviar monto contra entrega (<code>cod = precio_total_local</code> si &gt; 0)
+                                        </label>
+                                    </div>
+                                    <div class="form-check form-switch mb-0">
+                                        <input class="form-check-input" type="checkbox" id="dovExpReplicatePod" value="1" checked>
+                                        <label class="form-check-label fw-semibold small" for="dovExpReplicatePod">
+                                            Replicar localmente fotos POD desde S3 (<code>cache/pods/dovexpress/</code>)
+                                        </label>
+                                    </div>
+                                </div>
+                                <div class="col-12 mt-2">
+                                    <div class="form-check form-switch">
+                                        <input class="form-check-input" type="checkbox" id="dovExpUseMatrix" value="1" onchange="toggleDovExpMatrixFields()">
+                                        <label class="form-check-label fw-semibold small" for="dovExpUseMatrix">
+                                            Cuenta con <strong>Tarifa por Matriz</strong> (desactivado = Legacy menos restrictiva)
+                                        </label>
+                                    </div>
+                                </div>
+                            </div>
+
+                            <div class="row g-2 mb-3 p-2 rounded bg-white border" id="dovExpMatrixFields" style="display:none;">
+                                <div class="col-md-4">
+                                    <label class="form-label fw-semibold small">Pagador del flete (<code>payer</code>)</label>
+                                    <select class="form-select form-select-sm" id="dovExpPayer">
+                                        <option value="SENDER" selected>SENDER (Remitente)</option>
+                                        <option value="RECIPIENT">RECIPIENT (Destinatario)</option>
+                                    </select>
+                                </div>
+                                <div class="col-md-2">
+                                    <label class="form-label fw-semibold small">Peso (kg)</label>
+                                    <input type="number" step="0.01" min="0.01" class="form-control form-control-sm" id="dovExpWeightKg" value="0.5">
+                                </div>
+                                <div class="col-md-2">
+                                    <label class="form-label fw-semibold small">Largo (cm)</label>
+                                    <input type="number" step="0.1" min="1" class="form-control form-control-sm" id="dovExpLengthCm" value="20">
+                                </div>
+                                <div class="col-md-2">
+                                    <label class="form-label fw-semibold small">Ancho (cm)</label>
+                                    <input type="number" step="0.1" min="1" class="form-control form-control-sm" id="dovExpWidthCm" value="15">
+                                </div>
+                                <div class="col-md-2">
+                                    <label class="form-label fw-semibold small">Alto (cm)</label>
+                                    <input type="number" step="0.1" min="1" class="form-control form-control-sm" id="dovExpHeightCm" value="10">
+                                </div>
+                            </div>
+
+                            <!-- Webhook Self-Service DovExpress -->
+                            <div class="border-top pt-2 mt-2">
+                                <label class="form-label fw-semibold small mb-1"><i class="bi bi-broadcast me-1"></i>Webhook Self-Service (<code>/api/webhook</code>)</label>
+                                <div class="input-group input-group-sm">
+                                    <input type="url" class="form-control" id="dovExpWebhookUrl" value="<?= RUTA_URL ?>api/forwarding/webhook_dovexpress.php" placeholder="https://tu-dominio.com/api/forwarding/webhook_dovexpress.php">
+                                    <button type="button" class="btn btn-outline-secondary" onclick="getDovExpressWebhook()">Consultar</button>
+                                    <button type="button" class="btn btn-outline-success" onclick="setDovExpressWebhook()">Registrar (PUT)</button>
+                                    <button type="button" class="btn btn-outline-danger" onclick="deleteDovExpressWebhook()">Eliminar</button>
+                                </div>
+                                <div id="dovExpWebhookResult" class="mt-1 small"></div>
+                            </div>
+
+                            <!-- Consulta rápida de guía por reference_id o DOV_... -->
+                            <div class="border-top pt-2 mt-2">
+                                <label class="form-label fw-semibold small mb-1"><i class="bi bi-search me-1"></i>Probar Consulta por Referencia o Código DOV</label>
+                                <div class="input-group input-group-sm">
+                                    <input type="text" class="form-control" id="dovExpProbeRef" placeholder="Ej: numero_orden o DOV_123456">
+                                    <button type="button" class="btn btn-outline-primary" id="btnProbeDovOrder" onclick="probeDovExpressOrder()">
+                                        <i class="bi bi-search me-1"></i>Consultar Guía
+                                    </button>
+                                </div>
+                                <div id="dovExpOrderResult" class="mt-2 small"></div>
+                            </div>
+                        </div>
+                    </div>
+
                     <!-- ── Sección ShipEdge OMS v41 (solo visible cuando slug = shipedge) ── -->
                     <div class="col-12" id="shipedgeSection" style="display:none;">
                         <div class="p-3 rounded-3" style="background:#f0fdf4;border:1px dashed #16a34a;">
@@ -604,6 +718,9 @@ function resolveEffectiveSlug() {
     if (!rawSlug && baseUrl.includes('mlasalvador.com')) {
         rawSlug = 'mailamericas_sv';
         document.getElementById('provSlug').value = 'mailamericas_sv';
+    } else if (!rawSlug && baseUrl.includes('dovexpresscr.com')) {
+        rawSlug = 'dovexpress';
+        document.getElementById('provSlug').value = 'dovexpress';
     } else if (!rawSlug && (authMethod === 'api_key' || baseUrl.includes('shipedge.com'))) {
         rawSlug = 'shipedge';
         document.getElementById('provSlug').value = 'shipedge';
@@ -717,6 +834,14 @@ function onSlugChange() {
         if (!baseU.value) baseU.value = 'https://qa.shipping.mlasalvador.com';
         if (lblUser) lblUser.textContent = 'Usuario API (no requerido)';
         if (lblPass) lblPass.textContent = 'Access Token (?access_token=...)';
+    } else if (slug === 'dovexpress' || slug.includes('dovexpress')) {
+        if (!authEp.value || authEp.value === '/api/AccountApi' || authEp.value === '/ping') authEp.value = '/api/statuses';
+        if (!orderEp.value || orderEp.value === '/api/Orders/OrderAndOrderDetail' || orderEp.value === '/orders') orderEp.value = '/api/orders/create';
+        authM.value = 'api_key';
+        fmt.value = 'json';
+        if (!baseU.value) baseU.value = 'https://api.dovexpresscr.com';
+        if (lblUser) lblUser.textContent = 'Usuario API (no requerido)';
+        if (lblPass) lblPass.textContent = 'API Key (Header api-key)';
     } else if (slug === 'hlexpress' || slug.includes('hlexpress') || slug.startsWith('hl')) {
         if (!authEp.value || authEp.value === '/api/AccountApi') authEp.value = '/shipments/return-reasons';
         if (!orderEp.value || orderEp.value === '/api/Orders/OrderAndOrderDetail') orderEp.value = '/shipments';
@@ -732,6 +857,7 @@ function onSlugChange() {
     toggleC807Section();
     toggleShipEdgeSection();
     toggleMailAmericasSvSection();
+    toggleDovExpressSection();
 }
 
 function toggleSoapSection() {
@@ -755,6 +881,136 @@ function toggleMailAmericasSvSection() {
     const slug = document.getElementById('provSlug').value.toLowerCase().trim();
     const el = document.getElementById('mailamericasSvSection');
     if (el) el.style.display = (slug === 'mailamericas_sv' || slug.includes('mailamericas')) ? 'block' : 'none';
+}
+
+function toggleDovExpressSection() {
+    const slug = document.getElementById('provSlug').value.toLowerCase().trim();
+    const el = document.getElementById('dovexpressSection');
+    if (el) el.style.display = (slug === 'dovexpress' || slug.includes('dovexpress')) ? 'block' : 'none';
+}
+
+function toggleDovExpMatrixFields() {
+    const chk = document.getElementById('dovExpUseMatrix');
+    const box = document.getElementById('dovExpMatrixFields');
+    if (box) box.style.display = (chk && chk.checked) ? 'flex' : 'none';
+}
+
+function dovExpressActionRequest(action, extraPayload = {}) {
+    return fetch(BASE + 'ajax/forwarding_providers.php', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        credentials: 'same-origin',
+        body: JSON.stringify({
+            action,
+            id: document.getElementById('providerId').value || undefined,
+            base_url: document.getElementById('provBaseUrl').value,
+            password: document.getElementById('provPassword').value,
+            ...extraPayload,
+        })
+    }).then(r => r.json());
+}
+
+function syncDovExpressStatuses() {
+    const btn = document.getElementById('btnSyncDovStatuses');
+    const res = document.getElementById('dovExpActionResult');
+    if (!btn || !res) return;
+    btn.disabled = true;
+    btn.innerHTML = '<i class="bi bi-arrow-repeat spin-icon me-1"></i>Sincronizando...';
+    res.innerHTML = '<span class="text-primary">Consultando catálogo GET /api/statuses...</span>';
+
+    dovExpressActionRequest('sync_dovexpress_statuses')
+        .then(data => {
+            res.innerHTML = data.success
+                ? `<span class="text-success"><i class="bi bi-check-circle-fill me-1"></i>${data.message}</span>`
+                : `<span class="text-danger"><i class="bi bi-exclamation-triangle-fill me-1"></i>${data.message}</span>`;
+        })
+        .catch(err => { res.innerHTML = `<span class="text-danger">Error de red: ${err.message}</span>`; })
+        .finally(() => { btn.disabled = false; btn.innerHTML = '<i class="bi bi-arrow-repeat me-1"></i>Sincronizar Estados'; });
+}
+
+function reconcileDovExpressOrders() {
+    const btn = document.getElementById('btnReconcileDov');
+    const res = document.getElementById('dovExpActionResult');
+    if (!btn || !res) return;
+    btn.disabled = true;
+    btn.innerHTML = '<i class="bi bi-arrow-repeat spin-icon me-1"></i>Conciliando...';
+    res.innerHTML = '<span class="text-primary">Consultando órdenes activas en DovExpress...</span>';
+
+    dovExpressActionRequest('reconcile_dovexpress')
+        .then(data => {
+            res.innerHTML = data.success
+                ? `<span class="text-success"><i class="bi bi-check-circle-fill me-1"></i>${data.message}</span>`
+                : `<span class="text-danger"><i class="bi bi-exclamation-triangle-fill me-1"></i>${data.message}</span>`;
+        })
+        .catch(err => { res.innerHTML = `<span class="text-danger">Error de red: ${err.message}</span>`; })
+        .finally(() => { btn.disabled = false; btn.innerHTML = '<i class="bi bi-cloud-check me-1"></i>Conciliar Órdenes'; });
+}
+
+function getDovExpressWebhook() {
+    const res = document.getElementById('dovExpWebhookResult');
+    res.innerHTML = '<span class="text-primary">Consultando webhook...</span>';
+    dovExpressActionRequest('get_dovexpress_webhook')
+        .then(data => {
+            if (!data.success) {
+                res.innerHTML = `<span class="text-danger">${data.message}</span>`;
+                return;
+            }
+            if (data.webhook && data.webhook.url) {
+                document.getElementById('dovExpWebhookUrl').value = data.webhook.url;
+                res.innerHTML = `<span class="text-success"><i class="bi bi-check-circle me-1"></i>Registrado: <code>${data.webhook.url}</code></span>`;
+            } else {
+                res.innerHTML = `<span class="text-muted">${data.message}</span>`;
+            }
+        })
+        .catch(err => { res.innerHTML = `<span class="text-danger">Error de red: ${err.message}</span>`; });
+}
+
+function setDovExpressWebhook() {
+    const res = document.getElementById('dovExpWebhookResult');
+    const url = document.getElementById('dovExpWebhookUrl').value.trim();
+    if (!url) { res.innerHTML = '<span class="text-warning">Ingresa una URL válida.</span>'; return; }
+    res.innerHTML = '<span class="text-primary">Registrando webhook...</span>';
+    dovExpressActionRequest('set_dovexpress_webhook', { webhook_url: url })
+        .then(data => {
+            res.innerHTML = data.success
+                ? `<span class="text-success"><i class="bi bi-check-circle me-1"></i>${data.message}</span>`
+                : `<span class="text-danger">${data.message}</span>`;
+        })
+        .catch(err => { res.innerHTML = `<span class="text-danger">Error de red: ${err.message}</span>`; });
+}
+
+function deleteDovExpressWebhook() {
+    const res = document.getElementById('dovExpWebhookResult');
+    res.innerHTML = '<span class="text-primary">Eliminando webhook...</span>';
+    dovExpressActionRequest('delete_dovexpress_webhook')
+        .then(data => {
+            res.innerHTML = data.success
+                ? `<span class="text-success"><i class="bi bi-check-circle me-1"></i>${data.message}</span>`
+                : `<span class="text-danger">${data.message}</span>`;
+        })
+        .catch(err => { res.innerHTML = `<span class="text-danger">Error de red: ${err.message}</span>`; });
+}
+
+function probeDovExpressOrder() {
+    const ref = document.getElementById('dovExpProbeRef').value.trim();
+    const resDiv = document.getElementById('dovExpOrderResult');
+    const btn = document.getElementById('btnProbeDovOrder');
+    if (!ref) { resDiv.innerHTML = '<span class="text-warning">Ingresa un reference_id o código DOV.</span>'; return; }
+    btn.disabled = true;
+    resDiv.innerHTML = '<span class="text-primary">Consultando guía en DovExpress...</span>';
+    dovExpressActionRequest('probe_dovexpress_order', { reference: ref })
+        .then(data => {
+            if (!data.success) {
+                resDiv.innerHTML = `<span class="text-danger"><i class="bi bi-x-circle me-1"></i>${data.message}</span>`;
+                return;
+            }
+            const o = data.order || {};
+            const st = o.currentStatus ? `${o.currentStatus.code} — ${o.currentStatus.statusNameEs || o.currentStatus.statusName}` : 'Sin estado';
+            const pod = (o.pod && o.pod.length) ? o.pod.map(p => `<a href="${p.url}" target="_blank" rel="noopener">${p.type}</a>`).join(', ') : 'Sin POD';
+            resDiv.innerHTML = `<div class="border rounded bg-white p-2"><strong>${o.code || '-'}</strong> (Ref: ${o.reference_id || '-'}) · Estado: <span class="badge bg-success">${st}</span> · POD: ${pod}</div>`;
+        })
+        .catch(err => { resDiv.innerHTML = `<span class="text-danger">Error de red: ${err.message}</span>`; })
+        .finally(() => { btn.disabled = false; });
 }
 
 function setMlaSvEnv(env) {
@@ -1013,6 +1269,24 @@ function saveProvider() {
         };
     }
 
+    // Construir dovexpress_config si aplica
+    let dovExpressConfig = null;
+    if (slug === 'dovexpress' || slug.includes('dovexpress')) {
+        dovExpressConfig = {
+            api_key:               document.getElementById('provPassword').value,
+            enable_cod:            document.getElementById('dovExpEnableCod')?.checked ? 1 : 0,
+            use_pricing_matrix:    document.getElementById('dovExpUseMatrix')?.checked ? 1 : 0,
+            replicate_pod_locally: document.getElementById('dovExpReplicatePod')?.checked ? 1 : 0,
+            default_country:       document.getElementById('dovExpDefaultCountry')?.value || 'CR',
+            default_postal_code:   document.getElementById('dovExpDefaultPostal')?.value || '',
+            payer:                 document.getElementById('dovExpPayer')?.value || 'SENDER',
+            default_weight_kg:     document.getElementById('dovExpWeightKg')?.value || '0.5',
+            default_length_cm:     document.getElementById('dovExpLengthCm')?.value || '20',
+            default_width_cm:      document.getElementById('dovExpWidthCm')?.value || '15',
+            default_height_cm:     document.getElementById('dovExpHeightCm')?.value || '10',
+        };
+    }
+
     const body = {
         action,
         id: id || undefined,
@@ -1031,6 +1305,7 @@ function saveProvider() {
         c807_config:     c807Config,
         shipedge_config: shipedgeConfig,
         mailamericas_sv_config: mlaSvConfig,
+        dovexpress_config: dovExpressConfig,
     };
 
     fetch(BASE + 'ajax/forwarding_providers.php', {
@@ -1140,6 +1415,25 @@ document.querySelectorAll('.btn-edit-provider').forEach(btn => {
                 document.getElementById('mlaSvProbeTracking').value  = '';
                 document.getElementById('mlaSvEventsResult').innerHTML = '';
             }
+
+            // DovExpress Costa Rica
+            if (document.getElementById('dovExpDefaultCountry')) {
+                document.getElementById('dovExpDefaultCountry').value  = cfg.default_country || 'CR';
+                document.getElementById('dovExpDefaultPostal').value   = cfg.default_postal_code || '';
+                document.getElementById('dovExpEnableCod').checked     = (cfg.enable_cod === undefined) ? true : !!cfg.enable_cod;
+                document.getElementById('dovExpReplicatePod').checked  = (cfg.replicate_pod_locally === undefined) ? true : !!cfg.replicate_pod_locally;
+                document.getElementById('dovExpUseMatrix').checked     = !!cfg.use_pricing_matrix;
+                document.getElementById('dovExpPayer').value           = cfg.payer || 'SENDER';
+                document.getElementById('dovExpWeightKg').value        = cfg.default_weight_kg ?? 0.5;
+                document.getElementById('dovExpLengthCm').value        = cfg.default_length_cm ?? 20;
+                document.getElementById('dovExpWidthCm').value         = cfg.default_width_cm ?? 15;
+                document.getElementById('dovExpHeightCm').value        = cfg.default_height_cm ?? 10;
+                document.getElementById('dovExpActionResult').innerHTML = '';
+                document.getElementById('dovExpWebhookResult').innerHTML = '';
+                document.getElementById('dovExpOrderResult').innerHTML = '';
+                document.getElementById('dovExpProbeRef').value        = '';
+                toggleDovExpMatrixFields();
+            }
         } catch(e) { /* sin config */ }
 
         onSlugChange();
@@ -1186,14 +1480,15 @@ document.querySelectorAll('.btn-test-provider').forEach(btn => {
         const baseUrl = this.dataset.baseurl;
         const authEp  = this.dataset.authep;
         const orderEp = this.dataset.orderep;
-        const isShipEdge = (slug === 'shipedge');
+        const isShipEdge   = (slug === 'shipedge');
+        const isDovExpress = (slug === 'dovexpress' || slug.includes('dovexpress'));
 
         Swal.fire({
-            title: isShipEdge ? 'Probar Conexión ShipEdge (POST /ping)' : 'Credenciales para test',
+            title: isShipEdge ? 'Probar Conexión ShipEdge (POST /ping)' : (isDovExpress ? 'Probar Conexión DovExpress (GET /api/statuses)' : 'Credenciales para test'),
             html:
-                `<p class="small text-muted mb-2">${isShipEdge ? 'Deje en blanco para usar las credenciales guardadas de la cuenta, o ingrese AccountID y Key para probar:' : 'Deje en blanco si ya están guardadas o ingréselas:'}</p>` +
-                `<input id="swal-user" class="swal2-input" placeholder="${isShipEdge ? 'AccountID (opcional si ya está guardado)' : 'Usuario API'}">` +
-                `<input id="swal-pass" type="password" class="swal2-input" placeholder="${isShipEdge ? 'Key / API Key (opcional si ya está guardado)' : 'Contraseña API'}">`,
+                `<p class="small text-muted mb-2">${isShipEdge ? 'Deje en blanco para usar las credenciales guardadas de la cuenta, o ingrese AccountID y Key para probar:' : (isDovExpress ? 'Deje en blanco para usar la api-key guardada, o ingrésela aquí:' : 'Deje en blanco si ya están guardadas o ingréselas:')}</p>` +
+                `<input id="swal-user" class="swal2-input" placeholder="${isShipEdge ? 'AccountID (opcional si ya está guardado)' : (isDovExpress ? 'No requerido para DovExpress' : 'Usuario API')}" ${isDovExpress ? 'style="display:none;"' : ''}>` +
+                `<input id="swal-pass" type="password" class="swal2-input" placeholder="${isShipEdge ? 'Key / API Key (opcional si ya está guardado)' : (isDovExpress ? 'API Key (opcional si ya está guardada)' : 'Contraseña API')}">`,
             icon: 'info',
             showCancelButton: true,
             confirmButtonText: 'Probar Conexión',
@@ -1292,6 +1587,23 @@ document.getElementById('modalProvider').addEventListener('show.bs.modal', funct
             document.getElementById('mlaSvBuyerEmail').value = 'notificaciones@rutaex.com';
             document.getElementById('mlaSvDefaultPostal').value = '1101';
             document.getElementById('mlaSvEventsResult').innerHTML = '';
+        }
+        if (document.getElementById('dovExpDefaultCountry')) {
+            document.getElementById('dovExpDefaultCountry').value   = 'CR';
+            document.getElementById('dovExpDefaultPostal').value    = '';
+            document.getElementById('dovExpEnableCod').checked      = true;
+            document.getElementById('dovExpReplicatePod').checked   = true;
+            document.getElementById('dovExpUseMatrix').checked      = false;
+            document.getElementById('dovExpPayer').value            = 'SENDER';
+            document.getElementById('dovExpWeightKg').value         = '0.5';
+            document.getElementById('dovExpLengthCm').value         = '20';
+            document.getElementById('dovExpWidthCm').value          = '15';
+            document.getElementById('dovExpHeightCm').value         = '10';
+            document.getElementById('dovExpActionResult').innerHTML = '';
+            document.getElementById('dovExpWebhookResult').innerHTML = '';
+            document.getElementById('dovExpOrderResult').innerHTML  = '';
+            document.getElementById('dovExpProbeRef').value         = '';
+            toggleDovExpMatrixFields();
         }
         document.getElementById('soapAuthInBody').checked = false;
         if (document.getElementById('shipedgeEnableSoldPrice')) {
