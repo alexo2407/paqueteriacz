@@ -396,6 +396,9 @@ if ($method === 'POST') {
             } elseif ($isDovExpTest) {
                 $defaultOrderEpTest = '/api/orders/create';
                 $defaultAuthEpTest  = '/api/statuses';
+            } elseif ($slug === 'hlexpress') {
+                $defaultOrderEpTest = '/shipments';
+                $defaultAuthEpTest  = '/shipments/return-reasons';
             }
             $orderEpTest = !empty($input['order_endpoint'])
                 ? $input['order_endpoint']

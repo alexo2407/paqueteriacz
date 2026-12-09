@@ -871,10 +871,7 @@ class ForwardingService
                 $className::clearAuthCache();
             }
 
-            if (($slug === 'mailamericas_sv' || str_contains($slug, 'mailamericas')) && method_exists($provider, 'testConnection')) {
-                return $provider->testConnection();
-            }
-            if (($slug === 'dovexpress' || str_contains($slug, 'dovexpress')) && method_exists($provider, 'testConnection')) {
+            if (($slug === 'hlexpress' || $slug === 'mailamericas_sv' || str_contains($slug, 'mailamericas') || $slug === 'dovexpress' || str_contains($slug, 'dovexpress')) && method_exists($provider, 'testConnection')) {
                 return $provider->testConnection();
             }
 

@@ -25,6 +25,65 @@ class HLExpressProvider extends BaseProvider
     }
 
     /**
+     * Prueba de conexión real contra el endpoint de ping/auth (por defecto GET /shipments/return-reasons).
+     * Valida conectividad y que la X-API-KEY sea aceptada por el servidor.
+     */
+    public function testConnection(): array
+    {
+        $authData = $this->authenticate();
+
+        $authEp = trim((string)($this->config['auth_endpoint'] ?? ''));
+        if ($authEp === '' || $authEp === '/api/AccountApi') {
+            $authEp = '/shipments/return-reasons';
+        }
+        if (!preg_match('#^https?://#i', $authEp) && $authEp[0] !== '/') {
+            $authEp = '/' . $authEp;
+        }
+        $url = preg_match('#^https?://#i', $authEp)
+            ? $authEp
+            : rtrim((string)$this->baseUrl, '/') . $authEp;
+
+        $response = $this->httpRequest('GET', $url, [
+            'Accept: application/json',
+            'X-API-KEY: ' . $authData['token'],
+        ], null, 15);
+
+        if (!empty($response['error'])) {
+            throw new Exception("HL Express: Error de conexión con {$this->baseUrl}: " . $response['error']);
+        }
+
+        $httpStatus = (int)($response['http_status'] ?? 0);
+        $data = is_array($response['decoded'] ?? null) ? $response['decoded'] : [];
+        $detail = $data['message'] ?? $data['error'] ?? '';
+        if (is_array($detail)) {
+            $detail = implode('; ', $detail);
+        }
+        $detail = trim((string)$detail);
+
+        if ($httpStatus === 401 || $httpStatus === 403) {
+            throw new Exception(
+                "HL Express (HTTP {$httpStatus}): API Key inválida o sin autorización" . ($detail !== '' ? " ({$detail})" : '.'),
+                $httpStatus
+            );
+        }
+
+        if ($httpStatus >= 200 && $httpStatus < 300) {
+            return [
+                'success'       => true,
+                'message'       => "Conexión con HL Express verificada correctamente (GET {$authEp}, HTTP {$httpStatus}).",
+                'http_status'   => $httpStatus,
+                'endpoint'      => $url,
+                'token_preview' => substr($authData['token'], 0, 6) . '...',
+            ];
+        }
+
+        throw new Exception(
+            "HL Express: Respuesta inesperada HTTP {$httpStatus} al validar conexión" . ($detail !== '' ? ": {$detail}" : '.'),
+            $httpStatus ?: 500
+        );
+    }
+
+    /**
      * Crear orden de envío en HL Express.
      */
     public function createOrder(array $pedido, array $productos, array $authData)
