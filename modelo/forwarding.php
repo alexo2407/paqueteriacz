@@ -2962,5 +2962,289 @@ class ForwardingModel
             return [];
         }
     }
+
+    /**
+     * Extrae candidatos crudos desde un nodo POD en cualquiera de sus formatos soportados.
+     *
+     * @param mixed       $node
+     * @param string|null $hintType
+     * @return array
+     */
+    private static function extraerCrudosDesdePodNode($node, ?string $hintType = null): array
+    {
+        $items = [];
+        if (is_string($node)) {
+            $url = trim($node);
+            if ($url !== '' && preg_match('#^https?://#i', $url)) {
+                $items[] = [
+                    'type'         => $hintType ?: 'pod',
+                    'url'          => $url,
+                    'local_path'   => null,
+                    'content_type' => null,
+                ];
+            }
+            return $items;
+        }
+
+        if (!is_array($node) || empty($node)) {
+            return $items;
+        }
+
+        // Objeto individual con url o link
+        if (array_key_exists('url', $node) || array_key_exists('link', $node)) {
+            $url = trim((string)($node['url'] ?? $node['link'] ?? ''));
+            if ($url !== '' && preg_match('#^https?://#i', $url)) {
+                $rawType = isset($node['type']) ? (string)$node['type']
+                    : ($hintType ?: (array_key_exists('link', $node) ? 'link' : 'pod'));
+                $items[] = [
+                    'type'         => $rawType,
+                    'url'          => $url,
+                    'local_path'   => isset($node['local_path']) ? (string)$node['local_path'] : null,
+                    'content_type' => isset($node['content_type']) ? (string)$node['content_type'] : null,
+                ];
+            }
+            return $items;
+        }
+
+        // Lista numérica o mapa asociativo ({photo: ..., signature: ...})
+        foreach ($node as $key => $val) {
+            $childHint = is_string($key) ? $key : $hintType;
+            foreach (self::extraerCrudosDesdePodNode($val, $childHint) as $sub) {
+                $items[] = $sub;
+            }
+        }
+
+        return $items;
+    }
+
+    /**
+     * Normaliza entradas POD (foto/firma/link) desde `pod_info` y/o `payload_raw`.
+     * Prioriza la réplica local en `cache/pods/...` si existe en disco y usa la URL remota como fallback.
+     *
+     * @param mixed       $podInfo
+     * @param string|null $payloadRaw
+     * @param string|null $rutaUrl
+     * @return array
+     */
+    public static function normalizarEntradasPod($podInfo, ?string $payloadRaw = null, ?string $rutaUrl = null): array
+    {
+        $rawCandidates = [];
+
+        if (is_string($podInfo)) {
+            $trimPod = trim($podInfo);
+            if ($trimPod !== '') {
+                if (preg_match('#^https?://#i', $trimPod)) {
+                    $rawCandidates = self::extraerCrudosDesdePodNode($trimPod);
+                } else {
+                    $decoded = json_decode($trimPod, true);
+                    if (is_array($decoded)) {
+                        $rawCandidates = self::extraerCrudosDesdePodNode($decoded);
+                    }
+                }
+            }
+        } elseif (is_array($podInfo)) {
+            $rawCandidates = self::extraerCrudosDesdePodNode($podInfo);
+        }
+
+        // Fallback desde payload_raw si pod_info venía vacío o con forma no estándar
+        if (empty($rawCandidates) && is_string($payloadRaw) && trim($payloadRaw) !== '') {
+            $raw = json_decode($payloadRaw, true);
+            if (is_array($raw)) {
+                $podNodes = [
+                    $raw['data']['currentStatus']['pod'] ?? null,
+                    $raw['data']['pod'] ?? null,
+                    $raw['currentStatus']['pod'] ?? null,
+                    $raw['pod'] ?? null,
+                ];
+
+                $hist = $raw['data']['trackingHistory'] ?? $raw['trackingHistory'] ?? null;
+                if (is_array($hist) && !empty($hist)) {
+                    foreach (array_reverse($hist) as $histEv) {
+                        if (is_array($histEv) && !empty($histEv['pod'])) {
+                            $podNodes[] = $histEv['pod'];
+                            break;
+                        }
+                    }
+                }
+
+                foreach ($podNodes as $candidateNode) {
+                    if ($candidateNode === null || $candidateNode === [] || $candidateNode === '') {
+                        continue;
+                    }
+                    $extracted = self::extraerCrudosDesdePodNode($candidateNode);
+                    if (!empty($extracted)) {
+                        $rawCandidates = $extracted;
+                        break;
+                    }
+                }
+            }
+        }
+
+        if (empty($rawCandidates)) {
+            return [];
+        }
+
+        $rootDir = realpath(__DIR__ . '/..') ?: dirname(__DIR__);
+        $base = $rutaUrl !== null
+            ? rtrim($rutaUrl, '/') . '/'
+            : (defined('RUTA_URL') ? rtrim((string)RUTA_URL, '/') . '/' : '');
+
+        $normalized = [];
+        $seenKeys   = [];
+
+        foreach ($rawCandidates as $cand) {
+            $url = trim((string)($cand['url'] ?? ''));
+            if ($url === '' || !preg_match('#^https?://#i', $url)) {
+                continue;
+            }
+
+            $localPath = trim((string)($cand['local_path'] ?? ''));
+            if (
+                $localPath !== ''
+                && strpos($localPath, '..') === false
+                && preg_match('#^cache/pods/[A-Za-z0-9/_.-]+$#', $localPath)
+            ) {
+                $absLocal = $rootDir . DIRECTORY_SEPARATOR . str_replace('/', DIRECTORY_SEPARATOR, $localPath);
+                if (!is_file($absLocal)) {
+                    $localPath = null;
+                }
+            } else {
+                $localPath = null;
+            }
+
+            $rawType = strtolower(trim((string)($cand['type'] ?? 'pod')));
+            if (strpos($rawType, 'sign') !== false || strpos($rawType, 'firma') !== false) {
+                $type  = 'signature';
+                $label = 'Firma de Recepción';
+            } elseif (
+                strpos($rawType, 'photo') !== false
+                || strpos($rawType, 'foto') !== false
+                || strpos($rawType, 'img') !== false
+                || strpos($rawType, 'image') !== false
+                || strpos($rawType, 'pic') !== false
+            ) {
+                $type  = 'photo';
+                $label = 'Foto de Entrega';
+            } elseif ($rawType === 'link') {
+                $type  = 'link';
+                $label = 'Comprobante de Entrega';
+            } else {
+                $type  = 'pod';
+                $label = 'Comprobante POD';
+            }
+
+            $hasLocal = ($localPath !== null);
+            $src      = $hasLocal ? ($base . ltrim($localPath, '/')) : $url;
+            $isImage  = in_array($type, ['photo', 'signature', 'pod'], true)
+                || $hasLocal
+                || (bool)preg_match('/\.(jpe?g|png|webp|gif)(\?.*)?$/i', $url);
+
+            $dedupKey = $url !== '' ? $url : (string)$localPath;
+            if (isset($seenKeys[$dedupKey])) {
+                continue;
+            }
+            $seenKeys[$dedupKey] = true;
+
+            $normalized[] = [
+                'type'         => $type,
+                'label'        => $label,
+                'url'          => $url,
+                'local_path'   => $localPath,
+                'src'          => $src,
+                'fallback_url' => $url,
+                'has_local'    => $hasLocal,
+                'is_image'     => $isImage,
+                'content_type' => $cand['content_type'] ?? null,
+            ];
+        }
+
+        return $normalized;
+    }
+
+    /**
+     * Obtiene las evidencias POD registradas en `forwarding_webhook_events` para un pedido.
+     *
+     * @param int         $idPedido
+     * @param string|null $numeroGuia
+     * @return array
+     */
+    public static function obtenerPodsPorPedido(int $idPedido, ?string $numeroGuia = null): array
+    {
+        $guia = trim((string)($numeroGuia ?? ''));
+        if ($idPedido <= 0 && $guia === '') {
+            return [];
+        }
+
+        try {
+            $db = (new Conexion())->conectar();
+
+            $whereParts = [];
+            $params     = [];
+            if ($idPedido > 0) {
+                $whereParts[]      = 'fwe.id_pedido = :pid';
+                $params[':pid']    = $idPedido;
+            }
+            if ($guia !== '') {
+                $whereParts[]      = 'fwe.numero_guia = :guia';
+                $params[':guia']   = $guia;
+            }
+
+            $sql = "
+                SELECT fwe.id AS event_id,
+                       fwe.id_provider,
+                       fwe.id_pedido,
+                       fwe.numero_guia,
+                       fwe.codigo_evento,
+                       fwe.nombre_estatus,
+                       fwe.fecha_evento,
+                       fwe.tiene_pod,
+                       fwe.pod_info,
+                       fwe.payload_raw,
+                       fp.nombre AS provider_name,
+                       fp.slug AS provider_slug
+                FROM forwarding_webhook_events fwe
+                LEFT JOIN forwarding_providers fp ON fp.id = fwe.id_provider
+                WHERE (" . implode(' OR ', $whereParts) . ")
+                  AND (fwe.tiene_pod = 1 OR fwe.pod_info IS NOT NULL OR fwe.payload_raw LIKE '%\"pod\"%')
+                ORDER BY fwe.fecha_evento DESC, fwe.id DESC
+                LIMIT 25
+            ";
+
+            $stmt = $db->prepare($sql);
+            $stmt->execute($params);
+            $rows = $stmt->fetchAll(PDO::FETCH_ASSOC) ?: [];
+
+            $results  = [];
+            $seenKeys = [];
+
+            foreach ($rows as $row) {
+                $entries = self::normalizarEntradasPod($row['pod_info'] ?? null, $row['payload_raw'] ?? null);
+                foreach ($entries as $item) {
+                    $dedupKey = ($item['url'] ?? '') !== '' ? $item['url'] : (string)($item['local_path'] ?? '');
+                    if ($dedupKey !== '' && isset($seenKeys[$dedupKey])) {
+                        continue;
+                    }
+                    if ($dedupKey !== '') {
+                        $seenKeys[$dedupKey] = true;
+                    }
+
+                    $results[] = array_merge($item, [
+                        'event_id'       => (int)($row['event_id'] ?? 0),
+                        'provider_name'  => $row['provider_name'] ?? 'Courier Externo',
+                        'provider_slug'  => $row['provider_slug'] ?? '',
+                        'numero_guia'    => $row['numero_guia'] ?? '',
+                        'codigo_evento'  => $row['codigo_evento'] ?? '',
+                        'nombre_estatus' => $row['nombre_estatus'] ?? '',
+                        'fecha_evento'   => $row['fecha_evento'] ?? null,
+                    ]);
+                }
+            }
+
+            return $results;
+        } catch (Throwable $e) {
+            error_log("ForwardingModel::obtenerPodsPorPedido error: " . $e->getMessage());
+            return [];
+        }
+    }
 }
 

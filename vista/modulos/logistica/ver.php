@@ -23,6 +23,7 @@ $estadosDisponibles = $datos['estados'] ?? [];
 require_once "modelo/forwarding.php";
 $forwardingHL = ForwardingModel::obtenerLogForwardingExitoso($pedido['id'], 'hlexpress');
 $esHLExpress = ($forwardingHL !== null);
+$podsPedido = ForwardingModel::obtenerPodsPorPedido((int)$pedido['id'], $pedido['numero_traking'] ?? null);
 
 // Detectar si el último intento de forwarding a HL Express falló (para mostrar botón de reintento)
 $hlUltimoLogFallido = null;
@@ -185,6 +186,12 @@ include("vista/includes/header.php");
                <button type="button" class="btn btn-success align-self-center" data-bs-toggle="modal" data-bs-target="#mapaModal">
                    <i class="bi bi-geo-alt-fill me-1"></i> Ver Ubicación
                </button>
+           <?php endif; ?>
+
+           <?php if (!empty($podsPedido)): ?>
+               <a href="#cardPodDetalle" class="btn btn-outline-success align-self-center">
+                   <i class="bi bi-camera-fill me-1"></i> Ver POD (<?= count($podsPedido) ?>)
+               </a>
            <?php endif; ?>
 
            <?php if (!in_array(strtoupper($pedido['nombre_estado']), ['ENTREGADO', 'CANCELADO', 'DEVOLUCION COMPLETA', 'LIQUIDADO'])): ?>
@@ -732,6 +739,12 @@ include("vista/includes/header.php");
                     <?php endif; ?>
                 </div>
             </div>
+
+            <?php if (!empty($podsPedido)):
+                $podGridColClass = count($podsPedido) === 1 ? 'col-12' : 'col-6';
+                $podNumeroOrden  = (string)($pedido['numero_orden'] ?? '');
+                include __DIR__ . '/../pedidos/tarjeta_pod_detalle.php';
+            endif; ?>
 
             <?php if ($esHLExpress): ?>
             <!-- TARJETA DEDICADA: NOVEDADES HL EXPRESS -->

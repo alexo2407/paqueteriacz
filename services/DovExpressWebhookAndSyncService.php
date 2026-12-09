@@ -188,7 +188,8 @@ class DovExpressWebhookAndSyncService
                         $origen,
                         $dovCode,
                         false,
-                        $httpClient
+                        $httpClient,
+                        $orderData
                     );
                 }
             }
@@ -231,7 +232,11 @@ class DovExpressWebhookAndSyncService
         }
 
         $eventsRecorded = 0;
-        foreach ($events as $ev) {
+        $totalEvents    = count($events);
+        $currSigForPod  = $currentStatus !== null
+            ? (($currentStatus['code'] ?? '') . '|' . ($currentStatus['createdAt'] ?? ''))
+            : null;
+        foreach ($events as $evIdx => $ev) {
             if (!is_array($ev)) {
                 continue;
             }
@@ -239,8 +244,11 @@ class DovExpressWebhookAndSyncService
             if ($code === '') {
                 continue;
             }
+            $isCurrentEv = $currSigForPod !== null
+                ? ((($ev['code'] ?? '') . '|' . ($ev['createdAt'] ?? '')) === $currSigForPod)
+                : ($evIdx === $totalEvents - 1);
             $mappedId = isset($statusMap[$code]) ? (int)$statusMap[$code]['id_estado_interno'] : null;
-            if (self::registrarEventoSiNuevo($db, $idProvider, $idPedido, $guiaKey, $ev, $mappedId, $rawPayload, $origen, $dovCode, $replicatePod, $httpClient)) {
+            if (self::registrarEventoSiNuevo($db, $idProvider, $idPedido, $guiaKey, $ev, $mappedId, $rawPayload, $origen, $dovCode, $replicatePod, $httpClient, $isCurrentEv ? $orderData : null)) {
                 $eventsRecorded++;
             }
         }
@@ -283,7 +291,7 @@ class DovExpressWebhookAndSyncService
             return $result;
         }
 
-        $obsText = self::formatearObservacionEvento($latestEv, $origen, $dovCode);
+        $obsText = self::formatearObservacionEvento($latestEv, $origen, $dovCode, $orderData);
         $estadoAnteriorId = null;
         $changed = false;
 
@@ -599,9 +607,65 @@ class DovExpressWebhookAndSyncService
     }
 
     /**
+     * Extrae entradas POD normalizadas (`type`, `url`) desde un evento de estado
+     * o desde el objeto Order padre (`orderData.pod`) como respaldo.
+     */
+    public static function extraerPodEntries(array $ev, ?array $orderData = null): array
+    {
+        $rawSource = null;
+        if (array_key_exists('pod', $ev) && $ev['pod'] !== null && $ev['pod'] !== [] && $ev['pod'] !== '') {
+            $rawSource = $ev['pod'];
+        } elseif ($orderData !== null && array_key_exists('pod', $orderData) && $orderData['pod'] !== null && $orderData['pod'] !== [] && $orderData['pod'] !== '') {
+            $rawSource = $orderData['pod'];
+        }
+
+        if ($rawSource === null) {
+            return [];
+        }
+
+        $entries  = [];
+        $seenUrls = [];
+
+        $collect = function ($node, ?string $hintType = null) use (&$collect, &$entries, &$seenUrls): void {
+            if (is_string($node)) {
+                $url = trim($node);
+                if ($url !== '' && preg_match('#^https?://#i', $url) && !isset($seenUrls[$url])) {
+                    $seenUrls[$url] = true;
+                    $entries[] = [
+                        'type' => $hintType ?: 'photo',
+                        'url'  => $url,
+                    ];
+                }
+                return;
+            }
+            if (!is_array($node) || empty($node)) {
+                return;
+            }
+            if (array_key_exists('url', $node) || array_key_exists('link', $node)) {
+                $url = trim((string)($node['url'] ?? $node['link'] ?? ''));
+                if ($url !== '' && preg_match('#^https?://#i', $url) && !isset($seenUrls[$url])) {
+                    $seenUrls[$url] = true;
+                    $entries[] = [
+                        'type' => (string)($node['type'] ?? $hintType ?? 'photo'),
+                        'url'  => $url,
+                    ];
+                }
+                return;
+            }
+            foreach ($node as $k => $v) {
+                $childHint = is_string($k) ? $k : $hintType;
+                $collect($v, $childHint);
+            }
+        };
+
+        $collect($rawSource);
+        return $entries;
+    }
+
+    /**
      * Construye observación legible para `pedidos_historial_estados`.
      */
-    public static function formatearObservacionEvento(array $ev, string $origen = 'webhook', string $dovCode = ''): string
+    public static function formatearObservacionEvento(array $ev, string $origen = 'webhook', string $dovCode = '', ?array $orderData = null): string
     {
         $code   = isset($ev['code']) && $ev['code'] !== null ? (string)(int)$ev['code'] : 'EVENTO';
         $nameEs = trim((string)($ev['statusNameEs'] ?? $ev['statusName'] ?? ''));
@@ -615,10 +679,10 @@ class DovExpressWebhookAndSyncService
         if ($dovCode !== '') {
             $meta[] = $dovCode;
         }
-        $podList = is_array($ev['pod'] ?? null) ? $ev['pod'] : [];
+        $podList = self::extraerPodEntries($ev, $orderData);
         $podUrls = [];
         foreach ($podList as $p) {
-            if (is_array($p) && !empty($p['url'])) {
+            if (!empty($p['url'])) {
                 $podUrls[] = (string)$p['url'];
             }
         }
@@ -807,14 +871,15 @@ class DovExpressWebhookAndSyncService
         string $origen,
         string $dovCode,
         bool $replicatePod,
-        ?callable $httpClient = null
+        ?callable $httpClient = null,
+        ?array $orderData = null
     ): bool {
         try {
             $code       = isset($ev['code']) && $ev['code'] !== null ? (string)(int)$ev['code'] : '';
             $fechaMysql = self::convertirFechaCostaRica($ev['createdAt'] ?? null);
 
             $stDup = $db->prepare("
-                SELECT id FROM forwarding_webhook_events
+                SELECT id, tiene_pod, pod_info FROM forwarding_webhook_events
                 WHERE id_provider = :id_prov
                   AND numero_guia = :guia
                   AND codigo_evento = :code
@@ -827,22 +892,33 @@ class DovExpressWebhookAndSyncService
                 ':code'    => $code,
                 ':fecha'   => $fechaMysql,
             ]);
-            if ($stDup->fetchColumn()) {
-                return false;
-            }
+            $existing = $stDup->fetch(PDO::FETCH_ASSOC);
 
-            // Procesar múltiples archivos POD si vienen adjuntos en el evento (nunca asumir 1 solo)
-            $podEntries = [];
-            if (!empty($ev['pod']) && is_array($ev['pod'])) {
-                foreach ($ev['pod'] as $pItem) {
-                    if (!is_array($pItem) || empty($pItem['url'])) {
-                        continue;
+            // Procesar múltiples archivos POD si vienen adjuntos en el evento o en el nivel raíz del Order
+            $podEntries = self::extraerPodEntries($ev, $orderData);
+
+            if ($existing) {
+                $sinPodPrevio = ((int)($existing['tiene_pod'] ?? 0) === 0 || trim((string)($existing['pod_info'] ?? '')) === '');
+                if ($sinPodPrevio && !empty($podEntries)) {
+                    if ($replicatePod) {
+                        $podEntries = self::replicarPodLocalmente($podEntries, $dovCode ?: $guia, $code, $httpClient);
                     }
-                    $podEntries[] = [
-                        'type' => (string)($pItem['type'] ?? 'photo'),
-                        'url'  => (string)$pItem['url'],
-                    ];
+                    $podInfoUpd = json_encode($podEntries, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+                    $stUpdPod   = $db->prepare("
+                        UPDATE forwarding_webhook_events
+                        SET tiene_pod = 1,
+                            pod_info = :pod_info,
+                            observaciones = :obs
+                        WHERE id = :id
+                    ");
+                    $stUpdPod->execute([
+                        ':pod_info' => $podInfoUpd,
+                        ':obs'      => self::formatearObservacionEvento($ev, $origen, $dovCode, $orderData),
+                        ':id'       => (int)$existing['id'],
+                    ]);
+                    return true;
                 }
+                return false;
             }
 
             if ($replicatePod && !empty($podEntries)) {
@@ -876,7 +952,7 @@ class DovExpressWebhookAndSyncService
                 ':code'      => mb_substr($code, 0, 50, 'UTF-8'),
                 ':nombre'    => $nombreEstatus,
                 ':fecha'     => $fechaMysql,
-                ':obs'       => self::formatearObservacionEvento($ev, $origen, $dovCode),
+                ':obs'       => self::formatearObservacionEvento($ev, $origen, $dovCode, $orderData),
                 ':tiene_pod' => $tienePod,
                 ':pod_info'  => $podInfo,
                 ':raw'       => is_string($sanitizedRaw) ? $sanitizedRaw : json_encode($sanitizedRaw, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES),
@@ -938,7 +1014,7 @@ class DovExpressWebhookAndSyncService
                     $ct = (string)(curl_getinfo($ch, CURLINFO_CONTENT_TYPE) ?: '');
                     curl_close($ch);
 
-                    if ($httpCode === 200 && is_string($resp) && strlen($resp) >= 512) {
+                    if ($httpCode === 200 && is_string($resp) && strlen($resp) >= 64) {
                         $body = $resp;
                         if ($ct !== '') {
                             $contentType = $ct;
@@ -951,6 +1027,16 @@ class DovExpressWebhookAndSyncService
                     if (stripos($contentType, 'png') !== false) {
                         $ext = 'png';
                     } elseif (stripos($contentType, 'webp') !== false) {
+                        $ext = 'webp';
+                    } elseif (stripos($contentType, 'gif') !== false) {
+                        $ext = 'gif';
+                    } elseif (strncmp($body, "\x89PNG", 4) === 0) {
+                        $ext = 'png';
+                    } elseif (strncmp($body, "\xFF\xD8\xFF", 3) === 0) {
+                        $ext = 'jpg';
+                    } elseif (strncmp($body, 'GIF8', 4) === 0) {
+                        $ext = 'gif';
+                    } elseif (strlen($body) >= 12 && substr($body, 0, 4) === 'RIFF' && substr($body, 8, 4) === 'WEBP') {
                         $ext = 'webp';
                     }
                     $typeTag  = preg_replace('/[^a-z0-9]/', '', strtolower((string)($entry['type'] ?? 'photo'))) ?: 'photo';

@@ -727,7 +727,19 @@ if (!empty($fechaEntregaRaw)) {
                         </table>
                     </div>
                 </div>
-                
+
+                <?php
+                require_once __DIR__ . '/../../../modelo/forwarding.php';
+                $podsPedido = ForwardingModel::obtenerPodsPorPedido((int)$pedido['id'], $pedido['numero_traking'] ?? null);
+                if (!empty($podsPedido)):
+                    $podGridColClass = 'col-6 col-md-3';
+                    $podNumeroOrden  = (string)($pedido['numero_orden'] ?? '');
+                    echo '<div class="mt-3">';
+                    include __DIR__ . '/tarjeta_pod_detalle.php';
+                    echo '</div>';
+                endif;
+                ?>
+
                 <!-- Histórico de Seguimiento y Comentarios -->
                 <?php
                 require_once __DIR__ . '/../../../utils/permissions.php';
