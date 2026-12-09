@@ -211,7 +211,7 @@ try {
         $timeline[] = [
             'estado'        => $cambio['estado_nuevo']  ?? '',
             'fecha'         => $fecha,
-            'operador'      => $cambio['realizado_por'] ?? 'RutaEx Latam',
+            'operador'      => 'RutaEx Latam',
         ];
     }
     // El más reciente primero
