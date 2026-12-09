@@ -3310,6 +3310,96 @@ Content-Type: application/json</code></pre>
   ]
 }</code></pre>
                 </div>
+
+                <!-- ══════════════════════════════════════════════════════
+                     POST /api/forwarding/webhook_dovexpress.php
+                     ══════════════════════════════════════════════════════ -->
+                <div class="section-container mt-4">
+                    <h2 class="section-title" data-lang="en">📦 DovExpress Costa Rica Status &amp; POD Webhook</h2>
+                    <h2 class="section-title" data-lang="es">📦 Webhook de Estados y POD — DovExpress Costa Rica</h2>
+
+                    <p data-lang="en">Dedicated endpoint to receive real-time tracking status updates and Proof of Delivery (POD photos/signatures) pushed by <strong>DovExpress Costa Rica</strong>.</p>
+                    <p data-lang="es">Endpoint dedicado para recibir en tiempo real actualizaciones de estado y Pruebas de Entrega (POD fotos/firmas) enviadas por <strong>DovExpress Costa Rica</strong>.</p>
+
+                    <div class="code-block">
+                        <span class="badge-endpoint badge-post">POST</span> /api/forwarding/webhook_dovexpress.php
+                        <span class="badge bg-warning text-dark float-end">🔒 <span data-lang="en">api-key Header Required</span><span data-lang="es">Requiere Header api-key</span></span>
+                    </div>
+
+                    <h4 class="mt-4" data-lang="en">Headers</h4>
+                    <h4 class="mt-4" data-lang="es">Headers</h4>
+                    <pre class="code-block line-numbers"><code class="language-bash">api-key: &lt;DOVEXPRESS_API_KEY&gt;
+Content-Type: application/json</code></pre>
+
+                    <div class="alert alert-info mt-3">
+                        <strong data-lang="en">💡 Authentication &amp; Registration:</strong>
+                        <strong data-lang="es">💡 Autenticación y Registro:</strong>
+                        <span data-lang="en"> Validated in constant time against the active <code>dovexpress</code> provider's <code>api_key</code> (deprecated <code>Authorization: Basic</code> is ignored; HTTPS is enforced in production). Register this URL in DovExpress via <code>PUT /api/webhook</code> or the <strong>Webhook Self-Service</strong> panel inside <em>Forwarding → Providers</em>. Must return HTTP <code>200</code> within 15s (DovExpress does not retry failed deliveries; use <code>cli/dovexpress_sync.php</code> as polling fallback).</span>
+                        <span data-lang="es"> Se valida en tiempo constante contra el <code>api_key</code> del proveedor <code>dovexpress</code> activo (el header deprecado <code>Authorization: Basic</code> se ignora; en producción exige HTTPS). Registra esta URL en DovExpress mediante <code>PUT /api/webhook</code> o el panel <strong>Webhook Self-Service</strong> en <em>Forwarding → Proveedores</em>. Responde estrictamente HTTP <code>200</code> (&lt;15 s, ya que DovExpress no reintenta fallos; usa <code>cli/dovexpress_sync.php</code> como respaldo por polling).</span>
+                    </div>
+
+                    <h4 class="mt-4" data-lang="en">Expected JSON Payload</h4>
+                    <h4 class="mt-4" data-lang="es">JSON Esperado</h4>
+                    <pre class="code-block line-numbers"><code class="language-json">{
+  "data": {
+    "id": "8c8e2d10-1234-4abc-9def-001122334455",
+    "code": "DOV_300145",
+    "reference_id": "PM-CR-2026-0001",
+    "currentStatus": {
+      "code": 5015,
+      "statusName": "Delivered",
+      "statusNameEs": "Entregado",
+      "createdAt": "2026-08-20T18:30:45.000Z",
+      "pod": [
+        { "type": "photo", "url": "https://dovexpress.s3.amazonaws.com/uploads/photos/pod1.jpg" },
+        { "type": "signature", "url": "https://dovexpress.s3.amazonaws.com/uploads/signatures/sig1.png" }
+      ]
+    },
+    "statuses": []
+  }
+}</code></pre>
+
+                    <h4 class="mt-4" data-lang="en">Field Mapping</h4>
+                    <h4 class="mt-4" data-lang="es">Mapeo de Campos</h4>
+                    <div class="table-responsive">
+                        <table class="table table-bordered table-sm" data-lang="en">
+                            <thead><tr><th>DovExpress Field</th><th>Description</th></tr></thead>
+                            <tbody>
+                                <tr><td><code>data.code</code> / <code>data.reference_id</code></td><td>Resolves the internal order via <code>forwarding_guias</code>, <code>pedidos.numero_traking</code>, or <code>pedidos.numero_orden</code>.</td></tr>
+                                <tr><td><code>data.currentStatus.code</code></td><td>Numeric DOV status code (<code>5001</code>–<code>5047</code>) mapped via <code>forwarding_status_mapping</code>; final states (<code>3</code> Delivered, <code>7</code> Returned) are protected from regressions.</td></tr>
+                                <tr><td><code>data.currentStatus.createdAt</code></td><td>UTC ISO-8601 timestamp converted to <code>America/Costa_Rica</code> (UTC-6) and deduplicated in <code>forwarding_webhook_events</code>.</td></tr>
+                                <tr><td><code>data.currentStatus.pod[]</code></td><td>Supports multiple <code>photo</code> and <code>signature</code> attachments with optional local replication to <code>cache/pods/dovexpress/</code>.</td></tr>
+                                <tr><td><code>data: null</code></td><td>Handled gracefully as HTTP <code>200 OK</code> no-op when the guide no longer exists between event emission and delivery.</td></tr>
+                            </tbody>
+                        </table>
+                        <table class="table table-bordered table-sm" data-lang="es">
+                            <thead><tr><th>Campo DovExpress</th><th>Descripción</th></tr></thead>
+                            <tbody>
+                                <tr><td><code>data.code</code> / <code>data.reference_id</code></td><td>Localiza el pedido interno mediante <code>forwarding_guias</code>, <code>pedidos.numero_traking</code> o <code>pedidos.numero_orden</code>.</td></tr>
+                                <tr><td><code>data.currentStatus.code</code></td><td>Código DOV numérico (<code>5001</code>–<code>5047</code>) homologado vía <code>forwarding_status_mapping</code>; protege estados finales (<code>3</code> Entregado, <code>7</code> Devuelto).</td></tr>
+                                <tr><td><code>data.currentStatus.createdAt</code></td><td>Fecha UTC ISO-8601 convertida a horario <code>America/Costa_Rica</code> (UTC-6) y deduplicada en <code>forwarding_webhook_events</code>.</td></tr>
+                                <tr><td><code>data.currentStatus.pod[]</code></td><td>Soporta múltiples archivos <code>photo</code> y <code>signature</code> con réplica local opcional en <code>cache/pods/dovexpress/</code>.</td></tr>
+                                <tr><td><code>data: null</code></td><td>Se responde HTTP <code>200 OK</code> (no-op) cuando la guía dejó de existir antes de la entrega del webhook.</td></tr>
+                            </tbody>
+                        </table>
+                    </div>
+
+                    <h4 class="mt-4" data-lang="en">Response <span class="status-badge status-200">200 OK</span></h4>
+                    <h4 class="mt-4" data-lang="es">Respuesta <span class="status-badge status-200">200 OK</span></h4>
+                    <pre class="code-block line-numbers"><code class="language-json">{
+  "success": true,
+  "http_code": 200,
+  "found": true,
+  "id_pedido": 1284,
+  "code": "DOV_300145",
+  "events_recorded": 1,
+  "status_updated": true,
+  "notified": true,
+  "latest_code": "5015",
+  "new_state_id": 3,
+  "new_state_name": "Entregado"
+}</code></pre>
+                </div>
             </div>
             <!-- /Tab: Webhooks -->
 
