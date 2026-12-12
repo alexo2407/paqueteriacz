@@ -78,6 +78,7 @@ class LogisticaModel {
             $sql = "SELECT 
                         p.id,
                         p.numero_orden,
+                        p.id_estado,
                         p.fecha_ingreso,
                         p.fecha_entrega,
                         p.fecha_liquidacion,
@@ -403,6 +404,7 @@ class LogisticaModel {
      */
     public static function actualizarEstado($pedidoId, $nuevoEstado, $observaciones, $usuarioId, $fechaEntrega = null, $fechaLiquidacion = null, $fecha_registro = null) {
         require_once __DIR__ . '/../services/PedidoService.php';
+        require_once __DIR__ . '/../utils/permissions.php';
         try {
             $db = (new Conexion())->conectar();
             
@@ -427,10 +429,17 @@ class LogisticaModel {
 
             $db->beginTransaction();
 
-            // Bloquear fila para evitar condiciones de carrera
-            $stmtLock = $db->prepare('SELECT id FROM pedidos WHERE id = :id FOR UPDATE');
+            // Bloquear fila para evitar condiciones de carrera y validar estado vivo
+            $stmtLock = $db->prepare('SELECT id, id_estado FROM pedidos WHERE id = :id FOR UPDATE');
             $stmtLock->execute([':id' => $pedidoId]);
-            $stmtLock->fetchColumn();
+            $lockedRow = $stmtLock->fetch(PDO::FETCH_ASSOC);
+
+            $estadoActualLocked = (int)($lockedRow['id_estado'] ?? $pedidoActual['id_estado'] ?? 0);
+            if (!canTransitionFromDeliveredState($estadoActualLocked, (int)$idEstadoNuevo, null, (int)$usuarioId)) {
+                $db->rollBack();
+                error_log("LogisticaModel::actualizarEstado bloqueado: usuario {$usuarioId} intentó cambiar pedido {$pedidoId} de estado {$estadoActualLocked} a {$idEstadoNuevo}.");
+                return false;
+            }
 
             // Aplicar movimientos de stock según nuevo estado
             PedidoService::aplicarStockPorEstado($pedidoId, (int)$idEstadoNuevo, (int)$usuarioId, $db);
@@ -578,8 +587,9 @@ class LogisticaModel {
      * @param  bool  $isProveedor   true si el usuario es Cliente (Proveedor logístico)
      * @return array {rows_validadas, errores, advertencias, summary}
      */
-    public static function bulkPreview(array $rows, int $userId, bool $isProveedor): array
+    public static function bulkPreview(array $rows, int $userId, bool $isProveedor, bool $isAdmin = false): array
     {
+        require_once __DIR__ . '/../utils/permissions.php';
         $db = (new Conexion())->conectar();
 
         // ── 1. Recopilar identificadores de las filas ──────────────────────
@@ -741,6 +751,11 @@ class LogisticaModel {
                 $nuevoIdEstado = $estadosByNombre[$estadoNombre];
             }
 
+            if ($nuevoIdEstado !== null && !$isAdmin && !canTransitionFromDeliveredState((int)$pedido['id_estado'], (int)$nuevoIdEstado, 0)) {
+                $errores[] = "Línea {$line}: Pedido #{$pedido['numero_orden']} ya está entregado; solo un Administrador puede cambiarlo a otro estado.";
+                continue;
+            }
+
             if ($nuevoIdEstado !== null && $nuevoIdEstado === (int)$pedido['id_estado']) {
                 $advertencias[] = "Línea {$line}: Estado idéntico al actual (sin cambio).";
             }
@@ -787,9 +802,10 @@ class LogisticaModel {
      * @param  string $archivoNombre  Nombre original del archivo (para log)
      * @return array  {total, actualizados, sin_cambios, fallidos, failed_rows}
      */
-    public static function bulkCommit(array $rowsValidadas, int $userId, string $archivoNombre = 'bulk'): array
+    public static function bulkCommit(array $rowsValidadas, int $userId, string $archivoNombre = 'bulk', bool $isAdmin = false): array
     {
         require_once __DIR__ . '/auditoria.php';
+        require_once __DIR__ . '/../utils/permissions.php';
 
         $db = (new Conexion())->conectar();
         $db->beginTransaction();
@@ -802,6 +818,7 @@ class LogisticaModel {
 
         try {
             $stmtTrigger = $db->prepare("SET @current_user_id = :uid, @current_observaciones = :obs, @current_created_at = :cat");
+            $stmtLockEstado = $db->prepare('SELECT id_estado FROM pedidos WHERE id = :id FOR UPDATE');
 
             foreach ($rowsValidadas as $row) {
                 $idPedido         = (int)$row['id_pedido'];
@@ -821,6 +838,17 @@ class LogisticaModel {
                 if (!$hayCambio) {
                     $sinCambios++;
                     continue;
+                }
+
+                // Revalidar contra estado vivo en BD: solo Admin puede sacar un pedido de Entregado (3) o Entregado – liquidado (14)
+                if ($nuevoIdEstado !== null && !$isAdmin) {
+                    $stmtLockEstado->execute([':id' => $idPedido]);
+                    $estadoVivo = $stmtLockEstado->fetchColumn();
+                    if ($estadoVivo !== false && !canTransitionFromDeliveredState((int)$estadoVivo, (int)$nuevoIdEstado, 0)) {
+                        $fallidos++;
+                        $failedRows[] = "Fila {$row['_line']}: pedido #{$row['numero_orden']} — " . getDeliveredStateAdminOnlyMessage();
+                        continue;
+                    }
                 }
 
                 // Construir SET dinámico

@@ -1321,8 +1321,73 @@ if (isset($ruta[0]) && $ruta[0] === 'cambiarEstados') {
         }
 
         try {
+            require_once __DIR__ . '/../utils/permissions.php';
+            require_once __DIR__ . '/../modelo/pedido.php';
+
+            $pedidoActual = PedidosModel::obtenerPedidoPorId($idPedido);
+            if (empty($pedidoActual)) {
+                set_flash('error', 'Pedido no encontrado.');
+                header('Location: ' . $redirectUrl);
+                exit;
+            }
+
+            $isAdmin      = isSuperAdmin();
+            $isRepartidor = isRepartidor();
+            $userId       = (int)($_SESSION['user_id'] ?? $_SESSION['idUsuario'] ?? 0);
             $rolesNombres = $_SESSION['roles_nombres'] ?? [];
-            $isRepartidor = in_array(ROL_NOMBRE_REPARTIDOR, $rolesNombres, true) && !in_array(ROL_NOMBRE_ADMIN, $rolesNombres, true);
+
+            if (!$isAdmin) {
+                $estadoActual = (int)($pedidoActual['id_estado'] ?? 0);
+
+                // Regla global: solo Admin puede cambiar desde Entregado (3) o Entregado – liquidado (14)
+                if (!canTransitionFromDeliveredState($estadoActual, $nuevoEstado)) {
+                    set_flash('error', getDeliveredStateAdminOnlyMessage());
+                    header('Location: ' . $redirectUrl);
+                    exit;
+                }
+
+                $isClienteRole = in_array('Cliente', $rolesNombres, true)
+                    || in_array('cliente', $rolesNombres, true)
+                    || ((int)($_SESSION['rol'] ?? 0) === 4 && empty($rolesNombres));
+
+                if ($isClienteRole) {
+                    if ($userId <= 0 || (int)($pedidoActual['id_cliente'] ?? 0) !== $userId) {
+                        set_flash('error', 'No tienes permiso para cambiar este pedido.');
+                        header('Location: ' . $redirectUrl);
+                        exit;
+                    }
+                    if (in_array($estadoActual, [3, 7, 14], true)) {
+                        set_flash('error', 'No tienes permiso para cambiar este pedido.');
+                        header('Location: ' . $redirectUrl);
+                        exit;
+                    }
+                    if (!in_array($nuevoEstado, [4, 9, 17], true)) {
+                        set_flash('error', 'No tienes permiso para usar este estado.');
+                        header('Location: ' . $redirectUrl);
+                        exit;
+                    }
+                } elseif ($isRepartidor) {
+                    if (
+                        $userId <= 0 ||
+                        (int)($pedidoActual['id_vendedor'] ?? 0) !== $userId ||
+                        !empty($pedidoActual['repartidor_updated_at'])
+                    ) {
+                        set_flash('error', 'No tienes permiso para cambiar el estado de este pedido.');
+                        header('Location: ' . $redirectUrl);
+                        exit;
+                    }
+                } elseif (!isVendedor() && (
+                    isCliente() ||
+                    in_array('Proveedor', $rolesNombres, true) ||
+                    in_array('proveedor', $rolesNombres, true)
+                )) {
+                    if ($userId <= 0 || (int)($pedidoActual['id_proveedor'] ?? 0) !== $userId) {
+                        set_flash('error', 'No tienes permiso para cambiar este pedido.');
+                        header('Location: ' . $redirectUrl);
+                        exit;
+                    }
+                }
+            }
 
             $ctrl = new PedidosController();
             $data = [

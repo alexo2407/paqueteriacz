@@ -1,5 +1,6 @@
 <?php
 require_once "controlador/logistica.php";
+require_once __DIR__ . '/../../../utils/permissions.php';
 
 // Instanciar controlador
 $controller = new LogisticaController();
@@ -194,7 +195,11 @@ include("vista/includes/header.php");
                </a>
            <?php endif; ?>
 
-           <?php if (!in_array(strtoupper($pedido['nombre_estado']), ['ENTREGADO', 'CANCELADO', 'DEVOLUCION COMPLETA', 'LIQUIDADO'])): ?>
+           <?php
+           $esEntregadoBloqueadoVer = !isSuperAdmin() && isDeliveredLockedState((int)($pedido['id_estado'] ?? 0));
+           $esCerradoVer = in_array(strtoupper(trim((string)($pedido['nombre_estado'] ?? ''))), ['ENTREGADO', 'ENTREGADO - LIQUIDADO', 'ENTREGADO – LIQUIDADO', 'CANCELADO', 'DEVOLUCION COMPLETA', 'LIQUIDADO'], true);
+           if (!$esEntregadoBloqueadoVer && (isSuperAdmin() || !$esCerradoVer)):
+           ?>
                 <button type="button" class="btn btn-warning text-dark align-self-center" data-bs-toggle="modal" data-bs-target="#cambiarEstadoModal">
                     <i class="bi bi-arrow-repeat"></i> Cambiar Estado
                 </button>

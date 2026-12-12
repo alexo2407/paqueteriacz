@@ -854,6 +854,101 @@ function canClientEditOrders(?int $userId = null): bool {
     return false;
 }
 
+/**
+ * IDs de estados de entrega protegidos contra cambios posteriores por usuarios no-Admin.
+ * (3 = Entregado, 14 = Entregado – liquidado)
+ *
+ * @return int[]
+ */
+function getDeliveredLockedStates(): array {
+    return [3, 14];
+}
+
+/**
+ * Indica si un estado corresponde a un estado entregado protegido.
+ *
+ * @param int $estadoId
+ * @return bool
+ */
+function isDeliveredLockedState(int $estadoId): bool {
+    return in_array($estadoId, getDeliveredLockedStates(), true);
+}
+
+/**
+ * Mensaje estándar cuando un usuario sin permisos intenta cambiar un pedido ya entregado.
+ *
+ * @return string
+ */
+function getDeliveredStateAdminOnlyMessage(): string {
+    return 'Solo un Administrador puede cambiar el estado de un pedido que ya fue entregado.';
+}
+
+/**
+ * Verifica si el actor actual puede cambiar un pedido desde su estado actual hacia un estado nuevo
+ * cuando el estado actual es Entregado (3) o Entregado – liquidado (14).
+ *
+ * Regla:
+ * - Si el estado actual NO es 3 ni 14, permite evaluar otras reglas de negocio.
+ * - Si el estado nuevo es igual al estado actual, no hay transición de estado y se permite.
+ * - Si el estado actual es 3 o 14 y el nuevo estado es distinto, SOLO el Administrador (ROL_ADMIN = 1)
+ *   está autorizado a realizar la transición.
+ *
+ * @param int      $estadoActual
+ * @param int      $estadoNuevo
+ * @param int|null $actorUserRole Rol explícito (si el caller ya lo resolvió, p. ej. desde JWT)
+ * @param int|null $actorUserId   ID del usuario (fallback cuando no existe sesión web ni rol API)
+ * @return bool
+ */
+function canTransitionFromDeliveredState(
+    int $estadoActual,
+    int $estadoNuevo,
+    ?int $actorUserRole = null,
+    ?int $actorUserId = null
+): bool {
+    if (!isDeliveredLockedState($estadoActual)) {
+        return true;
+    }
+
+    if ($estadoActual === $estadoNuevo) {
+        return true;
+    }
+
+    $adminRoleId = defined('ROL_ADMIN') ? (int)ROL_ADMIN : 1;
+
+    if ($actorUserRole !== null) {
+        return ((int)$actorUserRole === $adminRoleId);
+    }
+
+    if (isSuperAdmin()) {
+        return true;
+    }
+
+    if (
+        isset($_SESSION['roles_nombres']) &&
+        is_array($_SESSION['roles_nombres']) &&
+        in_array(ROL_NOMBRE_ADMIN, $_SESSION['roles_nombres'], true)
+    ) {
+        return true;
+    }
+
+    $hasRoleContext = !empty($_SESSION['registrado'])
+        || isset($_SESSION['rol'])
+        || isset($_SESSION['roles'])
+        || isset($_SESSION['roles_nombres'])
+        || isset($GLOBALS['API_USER_ROLE']);
+
+    if (!$hasRoleContext && $actorUserId !== null && $actorUserId > 0) {
+        try {
+            require_once __DIR__ . '/crm_roles.php';
+            return isUserAdmin($actorUserId);
+        } catch (\Throwable $e) {
+            return false;
+        }
+    }
+
+    return false;
+}
+
 
 
 

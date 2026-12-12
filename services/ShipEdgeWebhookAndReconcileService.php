@@ -27,7 +27,8 @@ class ShipEdgeWebhookAndReconcileService
     // IDs de estados internos
     public const ESTADO_EN_BODEGA   = 1;
     public const ESTADO_EN_RUTA     = 2;
-    public const ESTADO_ENTREGADO   = 3;
+    public const ESTADO_ENTREGADO           = 3;
+    public const ESTADO_ENTREGADO_LIQUIDADO = 14;
     public const ESTADO_INCIDENCIA  = 4;
     public const ESTADO_CANCELADO   = 6;
     public const ESTADO_RECHAZADO   = 7;
@@ -551,8 +552,8 @@ class ShipEdgeWebhookAndReconcileService
             if ($homologacionInfo['mapped'] && !empty($homologacionInfo['id_estado_interno'])) {
                 $candidatoEstadoId = (int)$homologacionInfo['id_estado_interno'];
 
-                // No retroceder un pedido que ya está en estado final (Entregado=3, Cancelado=6) a un estado previo (1 o 2)
-                $esFinalActual = in_array($estadoAnteriorId, [self::ESTADO_ENTREGADO, self::ESTADO_CANCELADO], true);
+                // No retroceder un pedido que ya está en estado final (Entregado=3, Entregado-liquidado=14, Cancelado=6)
+                $esFinalActual = in_array($estadoAnteriorId, [self::ESTADO_ENTREGADO, self::ESTADO_ENTREGADO_LIQUIDADO, self::ESTADO_CANCELADO], true);
                 if (!$esFinalActual && $candidatoEstadoId !== $estadoAnteriorId) {
                     $nuevoEstadoId  = $candidatoEstadoId;
                     $estadoCambiado = true;

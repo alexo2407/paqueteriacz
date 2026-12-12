@@ -1075,12 +1075,12 @@ require_once __DIR__ . '/../../../utils/permissions.php';
 <?php
 // Datos de roles y estados para JS (seguros, sin lógica PHP en JS)
 $rolesNombres       = $_SESSION['roles_nombres'] ?? [];
-$isAdmin            = in_array(ROL_NOMBRE_ADMIN,     $rolesNombres, true);
+$isAdmin            = isSuperAdmin() || in_array(ROL_NOMBRE_ADMIN, $rolesNombres, true);
 $isCliente          = in_array('Cliente', $rolesNombres, true) || in_array('cliente', $rolesNombres, true);
 $isClienteRestricto = $isCliente && !$isAdmin;
 // Lista blanca de estados permitidos para cliente.
 // No usar lista negra — cualquier estado nuevo quedaría expuesto.
-$ESTADOS_TERMINALES_CLIENTE = [3, 7]; // No se pueden editar pedidos en estos estados
+$ESTADOS_TERMINALES_CLIENTE = [3, 7, 14]; // No se pueden editar pedidos en estos estados
 $ESTADOS_PERMITIDOS_CLIENTE_JS = [4, 9, 17]; // 4=Reprogramado, 9=Rechazado, 17=Cancelado
 ?>
 <script>
@@ -1091,6 +1091,8 @@ const ESTADOS_OPCIONES   = <?= json_encode($estados, JSON_UNESCAPED_UNICODE) ?>;
 // Esta constante se mantiene como doble verificación en el frontend.
 const ESTADOS_PERMITIDOS_CLIENTE = <?= json_encode($ESTADOS_PERMITIDOS_CLIENTE_JS) ?>;
 const ESTADOS_TERMINALES_CLIENTE = <?= json_encode($ESTADOS_TERMINALES_CLIENTE) ?>;
+const ESTADOS_ENTREGADOS_SOLO_ADMIN = <?= json_encode(getDeliveredLockedStates()) ?>;
+const MSG_ENTREGADO_SOLO_ADMIN      = <?= json_encode(getDeliveredStateAdminOnlyMessage(), JSON_UNESCAPED_UNICODE) ?>;
 const IS_CLIENTE_RESTRICTO = <?= ($isClienteRestricto) ? 'true' : 'false' ?>;
 const IS_ADMIN           = <?= ($isAdmin) ? 'true' : 'false' ?>;
 const IS_SOLO_CLIENTE    = <?= ($isCliente && !$isAdmin) ? 'true' : 'false' ?>;
@@ -1101,7 +1103,9 @@ const ESTADOS_TERMINALES_EDICION = <?= json_encode(getTerminalOrderStatesForClie
  * Construye el HTML del <select> de estado para una fila de DataTables SSP.
  */
 function buildEstadoSelect(idPedido, idEstadoActual, nombreEstado) {
-    const esPedidoTerminal = IS_CLIENTE_RESTRICTO && ESTADOS_TERMINALES_CLIENTE.includes(parseInt(idEstadoActual));
+    const idEstadoNum = parseInt(idEstadoActual, 10);
+    const esEntregadoSoloAdmin = !IS_ADMIN && ESTADOS_ENTREGADOS_SOLO_ADMIN.includes(idEstadoNum);
+    const esPedidoTerminal = esEntregadoSoloAdmin || (IS_CLIENTE_RESTRICTO && ESTADOS_TERMINALES_CLIENTE.includes(idEstadoNum));
     const disabled = esPedidoTerminal ? 'disabled' : '';
 
     let opts = '';
@@ -1126,7 +1130,9 @@ function buildEstadoSelect(idPedido, idEstadoActual, nombreEstado) {
     }
 
     let hint = '';
-    if (IS_CLIENTE_RESTRICTO) {
+    if (esEntregadoSoloAdmin) {
+        hint = `<small class="text-muted d-block mt-1" style="font-size:.75rem;"><i class="bi bi-lock-fill text-danger"></i> ${MSG_ENTREGADO_SOLO_ADMIN}</small>`;
+    } else if (IS_CLIENTE_RESTRICTO) {
         hint = esPedidoTerminal
             ? `<small class="text-muted d-block mt-1" style="font-size:.75rem;"><i class="bi bi-lock-fill text-danger"></i> Este pedido no puede ser modificado.</small>`
             : `<small class="text-muted d-block mt-1" style="font-size:.75rem;"><i class="bi bi-info-circle"></i> Puedes <strong>Cancelar</strong>, <strong>Rechazar</strong> o <strong>Reprogramar</strong> tu pedido.</small>`;
@@ -1264,6 +1270,13 @@ $(document).on('change', '.actualizarEstado', function() {
     const nuevoEstado    = parseInt(select.val(), 10);
     const estadoAnterior = parseInt(select.data('estado'), 10);
     const nombreEstado   = select.find('option:selected').text().trim();
+
+    // Guard: pedidos entregados (3 o 14) solo pueden ser modificados por Administrador
+    if (!IS_ADMIN && ESTADOS_ENTREGADOS_SOLO_ADMIN.includes(estadoAnterior)) {
+        select.val(estadoAnterior);
+        Swal.fire({ title: 'Acción no permitida', text: MSG_ENTREGADO_SOLO_ADMIN, icon: 'warning', confirmButtonText: 'Entendido' });
+        return;
+    }
 
     // Guard: pedido en estado terminal (cliente restringido)
     if (IS_CLIENTE_RESTRICTO && ESTADOS_TERMINALES_CLIENTE.includes(estadoAnterior)) {

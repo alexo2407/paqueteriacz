@@ -277,8 +277,8 @@ class MailAmericasSVSyncService
             $estadoAnteriorId = (int)$pedRow['id_estado'];
             $numeroOrden = (string)($pedRow['numero_orden'] ?? $idPedido);
 
-            // Evitar revertir un pedido ya Entregado (3) a un estado intermedio anterior
-            if ($estadoAnteriorId === 3 && !in_array($nuevoEstadoId, [3, 7], true)) {
+            // Evitar cambiar un pedido ya Entregado (3 o 14) a otro estado vía sincronización automática
+            if (in_array($estadoAnteriorId, [3, 14], true) && $nuevoEstadoId !== $estadoAnteriorId) {
                 if ($startedTx) {
                     $db->commit();
                 }

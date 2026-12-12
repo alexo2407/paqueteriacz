@@ -26,7 +26,7 @@ class DovExpressWebhookAndSyncService
 {
     public const PROVIDER_SLUG      = 'dovexpress';
     public const POD_RELATIVE_DIR   = 'cache/pods/dovexpress';
-    public const FINAL_STATES       = [3, 7]; // 3 = Entregado, 7 = Devuelto
+    public const FINAL_STATES       = [3, 7, 14]; // 3 = Entregado, 7 = Devuelto, 14 = Entregado – liquidado
 
     /**
      * Autentica un webhook entrante de DovExpress validando el header `api-key`

@@ -8,6 +8,7 @@ include_once __DIR__ . '/departamento.php';
 include_once __DIR__ . '/auditoria.php';
 include_once __DIR__ . '/../services/AddressService.php';
 include_once __DIR__ . '/codigos_postales.php';
+require_once __DIR__ . '/../utils/permissions.php';
 
 class PedidosModel
 {
@@ -1348,12 +1349,24 @@ class PedidosModel
             }
 
             // Foreign keys - only update if value is provided and not empty
+            $nuevoEstadoReq = null;
             if (isset($data['id_estado']) && $data['id_estado'] !== '' && $data['id_estado'] !== '0') {
+                $nuevoEstadoReq = (int)$data['id_estado'];
                 $fields[] = 'id_estado = :id_estado';
-                $params[':id_estado'] = (int)$data['id_estado'];
+                $params[':id_estado'] = $nuevoEstadoReq;
             } elseif (isset($data['estado']) && $data['estado'] !== '' && $data['estado'] !== '0') {
+                $nuevoEstadoReq = (int)$data['estado'];
                 $fields[] = 'id_estado = :id_estado';
-                $params[':id_estado'] = (int)$data['estado'];
+                $params[':id_estado'] = $nuevoEstadoReq;
+            }
+
+            if (
+                $nuevoEstadoReq !== null &&
+                $estadoAnterior !== null &&
+                !canTransitionFromDeliveredState((int)$estadoAnterior, $nuevoEstadoReq)
+            ) {
+                $db->rollBack();
+                throw new InvalidArgumentException(getDeliveredStateAdminOnlyMessage());
             }
 
             if (isset($data['id_moneda']) && $data['id_moneda'] !== '' && $data['id_moneda'] !== '0') {
@@ -2452,6 +2465,10 @@ class PedidosModel
             $stmtAnterior->execute([':id' => $id_pedido]);
             $estadoAnterior = $stmtAnterior->fetchColumn();
 
+            if ($estadoAnterior !== false && !canTransitionFromDeliveredState((int)$estadoAnterior, (int)$estado)) {
+                return ["success" => false, "message" => getDeliveredStateAdminOnlyMessage()];
+            }
+
             // Construir UPDATE: agregar fecha_entrega si el estado es Reprogramado (4) y se proporcionó
             $ESTADO_REPROGRAMADO = 4;
             $actualizarFecha = ($estado == $ESTADO_REPROGRAMADO && !empty($fecha_entrega));
@@ -2508,10 +2525,12 @@ class PedidosModel
      * Actualizar estado de pedido con restricciones según rol autenticado.
      *
      * Reglas por rol (ver config.php — IDs 4 y 5 intercambiados semánticamente):
-     * - Admin (ROL_ADMIN=1) y Mensajería (ROL_CLIENTE=5): pueden usar cualquier estado válido.
+     * - Admin (ROL_ADMIN=1): puede usar cualquier estado válido, incluso modificar pedidos entregados.
+     * - Mensajería (ROL_CLIENTE=5): puede usar cualquier estado válido excepto modificar pedidos
+     *   que ya estén en Entregado (3) o Entregado – liquidado (14).
      * - Cliente externo / ecommerce (ROL_PROVEEDOR=4): solo puede cambiar a
      *   Reprogramado (4), Rechazado (9) o Cancelado (17), y nunca modificar pedidos
-     *   ya en estado terminal (Entregado=3 o Devuelto=7).
+     *   ya en estado terminal (Entregado=3, Entregado-liquidado=14 o Devuelto=7).
      *
      * @param int|null $id_pedido ID interno (opcional si se provee numero_orden)
      * @param int $id_cliente_auth ID del usuario autenticado
@@ -2615,14 +2634,17 @@ class PedidosModel
                 return ["success" => false, "message" => "ERROR_PERMISOS", "detail" => "No tienes permiso sobre este pedido.", "code" => 403];
             }
 
-            // 5. Validar estado actual (bloquear cambios sobre pedidos en estado terminal para clientes)
+            // 5. Validar estado actual (bloquear cambios sobre pedidos entregados para todo no-Admin y devueltos para clientes)
             $estadoAnterior = (int)$pedido['id_estado'];
 
-            if (!$isAdmin && $isExternalCliente) {
-                if ($estadoAnterior === $ID_ENTREGADO || $estadoAnterior === $ID_DEVUELTO) {
-                    $db->rollBack();
-                    return ["success" => false, "message" => "No tienes permiso para cambiar este pedido.", "code" => 403];
-                }
+            if (!canTransitionFromDeliveredState($estadoAnterior, (int)$nuevo_estado, $userRole)) {
+                $db->rollBack();
+                return ["success" => false, "message" => getDeliveredStateAdminOnlyMessage(), "code" => 403];
+            }
+
+            if (!$isAdmin && $isExternalCliente && $estadoAnterior === $ID_DEVUELTO) {
+                $db->rollBack();
+                return ["success" => false, "message" => "No tienes permiso para cambiar este pedido.", "code" => 403];
             }
 
             // 6. Inyectar contexto para el trigger after_pedido_update_estado y ejecutar actualización.
@@ -2747,20 +2769,19 @@ class PedidosModel
             // 2. Validar estado actual y destino según rol
             // NOTA: En config.php los nombres están intercambiados:
             //   ROL_PROVEEDOR=4 → cliente externo (dueño del ecommerce) → RESTRINGIDO
-            //   ROL_CLIENTE=5   → mensajería/logística                   → sin restricción
+            //   ROL_CLIENTE=5   → mensajería/logística                   → solo restringido si ya está entregado
             $ID_DEVUELTO  = 7;
             $isExternalCliente = ($actorUserRole === ROL_PROVEEDOR); // JWT rol=4 = cliente externo
             $isMensajeria      = ($actorUserRole === ROL_CLIENTE);   // JWT rol=5 = mensajería
 
-            // Bloquear si el pedido ya está en estado terminal y el actor es cliente externo
-            if ($isExternalCliente && ($estadoActual === $ID_ENTREGADO || $estadoActual === $ID_DEVUELTO)) {
+            // Regla global: una vez entregado (3 o 14), solo Admin puede cambiar a otro estado.
+            if (!canTransitionFromDeliveredState($estadoActual, $idEstado, $actorUserRole)) {
                 $db->rollBack();
-                return ['success' => false, 'message' => 'No tienes permiso para cambiar este pedido.', 'code' => 403];
+                return ['success' => false, 'message' => getDeliveredStateAdminOnlyMessage(), 'code' => 403];
             }
 
-            // Bloquear también para otros roles no-admin y no-mensajería (Repartidor, Vendedor, etc.)
-            // que intenten modificar un pedido ya en estado terminal.
-            if (!$isAdmin && !$isMensajeria && ($estadoActual === $ID_ENTREGADO || $estadoActual === $ID_DEVUELTO)) {
+            // Bloquear si el pedido ya está en estado Devuelto (7) para roles no-admin y no-mensajería.
+            if (!$isAdmin && !$isMensajeria && $estadoActual === $ID_DEVUELTO) {
                 $db->rollBack();
                 return ['success' => false, 'message' => 'No tienes permiso para cambiar este pedido.', 'code' => 403];
             }
@@ -4010,7 +4031,12 @@ class PedidosModel
             // Bloquear fila para evitar condiciones de carrera
             $stmt = $db->prepare('SELECT id_estado FROM pedidos WHERE id = :id FOR UPDATE');
             $stmt->execute([':id' => $idPedido]);
-            $stmt->fetchColumn(); // consumir resultado
+            $estadoAnterior = $stmt->fetchColumn();
+
+            if ($estadoAnterior !== false && !canTransitionFromDeliveredState((int)$estadoAnterior, (int)$nuevoEstado, null, (int)$idUsuario)) {
+                $db->rollBack();
+                return false;
+            }
 
             // Aplicar movimientos de stock según nuevo estado
             PedidoService::aplicarStockPorEstado($idPedido, (int)$nuevoEstado, (int)$idUsuario, $db);

@@ -1522,9 +1522,13 @@ class PedidosController
         $rolesNombres  = $_SESSION['roles_nombres'] ?? [];
         $isClienteRole = (
             in_array('Cliente', $rolesNombres, true) ||
-            in_array(ROL_NOMBRE_CLIENTE, $rolesNombres, true)
+            in_array('cliente', $rolesNombres, true) ||
+            in_array(ROL_NOMBRE_PROVEEDOR, $rolesNombres, true) ||
+            ((int)($_SESSION['rol'] ?? 0) === 4 && empty($rolesNombres))
         ) && !$isAdmin;
-        if ($isRepartidor) {
+
+        $pedido = null;
+        if (!$isAdmin) {
             try {
                 $pedido = PedidosModel::obtenerPedidoPorId($id_pedido);
             } catch (Exception $e) {
@@ -1537,7 +1541,20 @@ class PedidosController
                 exit();
             }
 
-            $userId = $_SESSION['user_id'] ?? null;
+            // Regla global: una vez entregado (3 o 14), solo Admin puede cambiarlo a otro estado.
+            $estadoActual = (int)($pedido['id_estado'] ?? 0);
+            if (!canTransitionFromDeliveredState($estadoActual, $nuevo_estado)) {
+                http_response_code(403);
+                echo json_encode([
+                    "success" => false,
+                    "message" => getDeliveredStateAdminOnlyMessage()
+                ], JSON_INVALID_UTF8_SUBSTITUTE | JSON_UNESCAPED_UNICODE);
+                exit();
+            }
+        }
+
+        if ($isRepartidor) {
+            $userId = $_SESSION['user_id'] ?? $_SESSION['idUsuario'] ?? null;
             $asignado = isset($pedido['id_vendedor']) ? (int)$pedido['id_vendedor'] : null;
 
             if ($asignado === null || $asignado === 0) {
@@ -1554,21 +1571,8 @@ class PedidosController
 
         // Si el usuario es Cliente y no es Admin, sólo permitir cambiar el estado
         // para pedidos que le pertenezcan (id_cliente).
-        // $isClienteRole ya está definido arriba usando isCliente() de permissions.php
         if ($isClienteRole) {
-            try {
-                $pedido = PedidosModel::obtenerPedidoPorId($id_pedido);
-            } catch (Exception $e) {
-                echo json_encode(["success" => false, "message" => "Error al obtener el pedido."], JSON_INVALID_UTF8_SUBSTITUTE | JSON_UNESCAPED_UNICODE);
-                exit();
-            }
-
-            if (empty($pedido)) {
-                echo json_encode(["success" => false, "message" => "Pedido no encontrado."], JSON_INVALID_UTF8_SUBSTITUTE | JSON_UNESCAPED_UNICODE);
-                exit();
-            }
-
-            $userId = $_SESSION['user_id'] ?? null;
+            $userId = $_SESSION['user_id'] ?? $_SESSION['idUsuario'] ?? null;
             $idCliente = isset($pedido['id_cliente']) ? (int)$pedido['id_cliente'] : null;
 
             if ($idCliente === null || $idCliente === 0 || $userId === null || (int)$userId !== (int)$idCliente) {
@@ -1577,9 +1581,9 @@ class PedidosController
                 exit();
             }
 
-            // [SEGURIDAD] Bloquear cambios sobre pedidos ya finalizados (Entregado=3, Devuelto=7).
+            // [SEGURIDAD] Bloquear cambios sobre pedidos ya finalizados (Entregado=3, Devuelto=7, Entregado-liquidado=14).
             // Un cliente no puede reabrir ni modificar pedidos en estado terminal.
-            $ESTADOS_TERMINALES = [3, 7]; // 3=Entregado, 7=Devuelto
+            $ESTADOS_TERMINALES = [3, 7, 14];
             $estadoActual = (int)($pedido['id_estado'] ?? 0);
             if (in_array($estadoActual, $ESTADOS_TERMINALES, true)) {
                 http_response_code(403);
@@ -1587,6 +1591,19 @@ class PedidosController
                     "success" => false,
                     "message" => "No tienes permiso para cambiar este pedido."
                 ], JSON_INVALID_UTF8_SUBSTITUTE | JSON_UNESCAPED_UNICODE);
+                exit();
+            }
+        } elseif (!$isAdmin && !$isRepartidor && !isVendedor() && (
+            isCliente() ||
+            in_array('Proveedor', $rolesNombres, true) ||
+            in_array('proveedor', $rolesNombres, true)
+        )) {
+            // Proveedor (mensajería): solo puede cambiar pedidos asignados a su cuenta (id_proveedor).
+            $userId = $_SESSION['user_id'] ?? $_SESSION['idUsuario'] ?? null;
+            $idProveedor = isset($pedido['id_proveedor']) ? (int)$pedido['id_proveedor'] : null;
+            if ($idProveedor === null || $idProveedor === 0 || $userId === null || (int)$userId !== (int)$idProveedor) {
+                http_response_code(403);
+                echo json_encode(["success" => false, "message" => "No tienes permiso para cambiar este pedido."], JSON_INVALID_UTF8_SUBSTITUTE | JSON_UNESCAPED_UNICODE);
                 exit();
             }
         }

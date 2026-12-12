@@ -124,6 +124,7 @@ try {
     require_once __DIR__ . '/../../modelo/conexion.php';
     require_once __DIR__ . '/../../modelo/forwarding.php';
     require_once __DIR__ . '/../../modelo/auditoria.php';
+    require_once __DIR__ . '/../../utils/permissions.php';
 
     // ─── 1. Autenticación Bearer ───────────────────────────────────────────
     $authHeader = $_SERVER['HTTP_AUTHORIZATION']
@@ -336,6 +337,17 @@ try {
 
         $idPedido       = (int)$pedido['id'];
         $estadoAnterior = (int)$pedido['id_estado'];
+
+        // Proteger pedidos ya entregados (3 o 14): solo un Administrador puede sacarlos de ese estado
+        if (isDeliveredLockedState($estadoAnterior) && $estadoAnterior !== (int)$idEstadoNuevo) {
+            $results[] = [
+                'orderNumber' => $orderNumber,
+                'updated'     => false,
+                'skipped'     => true,
+                'reason'      => getDeliveredStateAdminOnlyMessage(),
+            ];
+            continue;
+        }
 
         // Construir UPDATE — solo campos que existen en pedidos
         $sets   = ['id_estado = :estado', 'updated_at = NOW()'];

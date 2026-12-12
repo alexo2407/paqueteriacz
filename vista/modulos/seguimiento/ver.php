@@ -76,13 +76,16 @@ $lng = (float)($pedido['longitud'] ?? -86.2504);
                         <dt class="col-sm-4">Estado</dt>
                         <dd class="col-sm-8">
                             <?php
-                            // Lógica para restringir actualización única por repartidor
+                            require_once __DIR__ . '/../../../utils/permissions.php';
+                            // Lógica para restringir actualización única por repartidor y proteger pedidos entregados
                             $rolesNombres = $_SESSION['roles_nombres'] ?? [];
-                            $isRepartidor = in_array(ROL_NOMBRE_REPARTIDOR, $rolesNombres, true) && !in_array(ROL_NOMBRE_ADMIN, $rolesNombres, true);
+                            $isAdminSeg = isSuperAdmin();
+                            $isRepartidor = in_array(ROL_NOMBRE_REPARTIDOR, $rolesNombres, true) && !$isAdminSeg;
                             $yaActualizado = !empty($pedido['repartidor_updated_at']);
+                            $bloqueadoEntregado = !$isAdminSeg && isDeliveredLockedState((int)($pedido['id_estado'] ?? 0));
                             
-                            // Si es repartidor y ya actualizó una vez, deshabilitar
-                            $disabledForm = ($isRepartidor && $yaActualizado) ? 'disabled' : '';
+                            // Si es repartidor y ya actualizó una vez, o si el pedido ya fue entregado y no es Admin, deshabilitar
+                            $disabledForm = (($isRepartidor && $yaActualizado) || $bloqueadoEntregado) ? 'disabled' : '';
                             ?>
 
                             <form action="<?= RUTA_URL ?>cambiarEstados" method="POST" class="d-flex gap-2">
@@ -97,7 +100,11 @@ $lng = (float)($pedido['longitud'] ?? -86.2504);
                                 </select>
                                 <button type="submit" class="btn btn-sm btn-primary" <?= $disabledForm ?>>Actualizar</button>
                             </form>
-                            <?php if ($disabledForm): ?>
+                            <?php if ($bloqueadoEntregado): ?>
+                                <div class="text-danger small mt-1">
+                                    <i class="bi bi-lock-fill"></i> <?= htmlspecialchars(getDeliveredStateAdminOnlyMessage()) ?>
+                                </div>
+                            <?php elseif ($disabledForm): ?>
                                 <div class="text-danger small mt-1">
                                     <i class="bi bi-lock-fill"></i> El pedido ya fue procesado y no se puede modificar.
                                 </div>

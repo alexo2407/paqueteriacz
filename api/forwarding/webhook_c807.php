@@ -36,6 +36,7 @@ try {
     require_once __DIR__ . '/../../modelo/conexion.php';
     require_once __DIR__ . '/../../modelo/forwarding.php';
     require_once __DIR__ . '/../../modelo/auditoria.php';
+    require_once __DIR__ . '/../../utils/permissions.php';
 
     $db = (new Conexion())->conectar();
 
@@ -221,6 +222,19 @@ try {
         if ($pedido) {
             $estadoAntId     = (int)$pedido['id_estado'];
             $estadoAntNombre = $pedido['nombre_estado'] ?? '';
+
+            // Proteger pedidos ya entregados (3 o 14): no cambiar de estado automáticamente
+            if (isDeliveredLockedState($estadoAntId) && $estadoAntId !== (int)$idEstadoNuevo) {
+                echo json_encode([
+                    'success'           => true,
+                    'skipped'           => true,
+                    'message'           => "Evento de C807 registrado, pero el pedido #{$pedido['numero_orden']} ya está entregado y no puede cambiar de estado automáticamente.",
+                    'guia'              => $guiaExterna,
+                    'id_pedido'         => $idPedido,
+                    'id_estado_interno' => $estadoAntId,
+                ], JSON_UNESCAPED_UNICODE);
+                exit;
+            }
 
             // Obtener nombre del nuevo estado
             $stmtNom = $db->prepare("SELECT nombre_estado FROM estados_pedidos WHERE id = :id");

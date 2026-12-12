@@ -523,11 +523,13 @@ class LogisticaController {
 
         require_once "modelo/logistica.php";
         require_once "modelo/pedido.php";
+        require_once __DIR__ . '/../utils/session.php';
         require_once __DIR__ . '/../utils/permissions.php';
 
         $userId      = $_SESSION['idUsuario'] ?? $_SESSION['user_id'] ?? 0;
         $id          = (int)$id;
         $isProveedor = isCliente();
+        $isAdmin     = isSuperAdmin();
 
         $pedido = PedidosModel::obtenerPedidoPorId($id);
         if (!$pedido) {
@@ -535,9 +537,9 @@ class LogisticaController {
             exit;
         }
         
-        $hasAccess = $isProveedor
+        $hasAccess = $isAdmin || ($isProveedor
             ? ($pedido['id_proveedor'] == $userId)
-            : ($pedido['id_cliente']   == $userId);
+            : ($pedido['id_cliente']   == $userId));
         
         if (!$hasAccess) {
             header('Location: ' . RUTA_URL . 'logistica/dashboard');
@@ -549,12 +551,35 @@ class LogisticaController {
         $fechaEntrega     = $_POST['fecha_entrega']      ?? null;
         $fechaLiquidacion = $_POST['fecha_liquidacion']  ?? null;
 
+        $isAjax = isset($_SERVER['HTTP_X_REQUESTED_WITH']) && strtolower($_SERVER['HTTP_X_REQUESTED_WITH']) == 'xmlhttprequest';
+        $idEstadoNuevo = !empty($nuevoEstado) ? LogisticaModel::obtenerIdEstadoPorNombre($nuevoEstado) : null;
+
+        if ($idEstadoNuevo && !canTransitionFromDeliveredState((int)($pedido['id_estado'] ?? 0), (int)$idEstadoNuevo)) {
+            $msgBloqueo = getDeliveredStateAdminOnlyMessage();
+            if ($isAjax) {
+                if (ob_get_length()) ob_clean();
+                header('Content-Type: application/json', true, 403);
+                echo json_encode([
+                    'success' => false,
+                    'message' => $msgBloqueo,
+                ], JSON_UNESCAPED_UNICODE);
+                exit;
+            }
+            set_flash('error', $msgBloqueo);
+            if (isset($_SERVER['HTTP_REFERER']) && strpos($_SERVER['HTTP_REFERER'], 'dashboard') !== false) {
+                header('Location: ' . RUTA_URL . 'logistica/dashboard');
+            } else {
+                header('Location: ' . RUTA_URL . 'logistica/ver/' . $id);
+            }
+            exit;
+        }
+
         $success = false;
         if (!empty($nuevoEstado)) {
             $success = LogisticaModel::actualizarEstado($id, $nuevoEstado, $observaciones, $userId, $fechaEntrega, $fechaLiquidacion);
         }
 
-        if (isset($_SERVER['HTTP_X_REQUESTED_WITH']) && strtolower($_SERVER['HTTP_X_REQUESTED_WITH']) == 'xmlhttprequest') {
+        if ($isAjax) {
             if (ob_get_length()) ob_clean();
             header('Content-Type: application/json');
             echo json_encode([
@@ -622,7 +647,7 @@ class LogisticaController {
             exit;
         }
 
-        $preview = LogisticaModel::bulkPreview($parsed['rows'], $userId, $isProveedor);
+        $preview = LogisticaModel::bulkPreview($parsed['rows'], $userId, $isProveedor, isSuperAdmin());
 
         // Guardar las filas validadas en sesión para el commit
         $jobId = sprintf('%04x%04x-%04x-%04x-%04x-%04x%04x%04x',
@@ -697,7 +722,7 @@ class LogisticaController {
 
         require_once __DIR__ . '/../modelo/logistica.php';
 
-        $result = LogisticaModel::bulkCommit($job['rows'], $userId, $job['archivo'] ?? 'bulk');
+        $result = LogisticaModel::bulkCommit($job['rows'], $userId, $job['archivo'] ?? 'bulk', isSuperAdmin());
 
         // Limpiar sesión
         unset($_SESSION['bulk_job_' . $jobId]);
@@ -2859,6 +2884,7 @@ class LogisticaController {
         }
 
         $userId = $_SESSION['idUsuario'] ?? $_SESSION['user_id'] ?? 0;
+        $isAdminMasivo = isSuperAdmin();
 
         try {
             // Cargar el Excel
@@ -2983,6 +3009,20 @@ class LogisticaController {
                             $pedido = (new PedidosModel())->obtenerPedidoPorId($flogRow['id_pedido']);
                         }
                     } catch (Exception $eSearch) {}
+                }
+
+                // Bloquear si el pedido local ya está entregado y el usuario no es Administrador
+                if ($pedido && !$isAdminMasivo && isDeliveredLockedState((int)($pedido['id_estado'] ?? 0))) {
+                    $msgEntregado = getDeliveredStateAdminOnlyMessage();
+                    $errores[] = "Fila {$rowNum} ({$itemRef}): {$msgEntregado}";
+                    $resultados[] = [
+                        'fila'   => $rowNum,
+                        'orden'  => $itemRef,
+                        'accion' => $accion,
+                        'estado' => 'error',
+                        'msg'    => $msgEntregado,
+                    ];
+                    continue;
                 }
 
                 // Determinar el tracking number REAL de HL Express
@@ -3311,6 +3351,12 @@ class LogisticaController {
             exit;
         }
 
+        if (!$isAdmin && isDeliveredLockedState((int)($pedido['id_estado'] ?? 0))) {
+            header('Content-Type: application/json', true, 403);
+            echo json_encode(['success' => false, 'message' => getDeliveredStateAdminOnlyMessage()], JSON_UNESCAPED_UNICODE);
+            exit;
+        }
+
         // Obtener el log de forwarding exitoso para hlexpress
         $log = ForwardingModel::obtenerLogForwardingExitoso($id, 'hlexpress');
         if (!$log) {
@@ -3499,6 +3545,12 @@ class LogisticaController {
         if (!$hasAccess) {
             header('Content-Type: application/json', true, 403);
             echo json_encode(['success' => false, 'message' => 'No tienes permisos para acceder a este pedido.']);
+            exit;
+        }
+
+        if (!$isAdmin && isDeliveredLockedState((int)($pedido['id_estado'] ?? 0))) {
+            header('Content-Type: application/json', true, 403);
+            echo json_encode(['success' => false, 'message' => getDeliveredStateAdminOnlyMessage()], JSON_UNESCAPED_UNICODE);
             exit;
         }
 
@@ -4077,6 +4129,13 @@ class LogisticaController {
                 $nombreEstadoNuevo = (string)$estadoRow['nombre_estado'];
                 $idEstadoAnterior  = (int)($pedido['id_estado'] ?? 0);
 
+                if (!canTransitionFromDeliveredState($idEstadoAnterior, $idEstadoNuevo)) {
+                    $msg = "Orden #{$pedido['numero_orden']}: " . getDeliveredStateAdminOnlyMessage();
+                    $errores[] = $msg;
+                    $resultados[] = ['id_pedido' => $idPedido, 'numero_orden' => $pedido['numero_orden'], 'success' => false, 'message' => $msg];
+                    continue;
+                }
+
                 // Asegurar que la guía quede en numero_traking si estaba vacío y limpiar cualquier mención a C807 en courier_service
                 try {
                     $stmtUpdateTrk->execute([
@@ -4576,6 +4635,10 @@ class LogisticaController {
                 $obsManual = trim((string)($item['observaciones'] ?? ''));
 
                 if ($idEstadoOverride > 0 && $idEstadoOverride !== (int)$ped['id_estado']) {
+                    if (!canTransitionFromDeliveredState((int)$ped['id_estado'], $idEstadoOverride)) {
+                        $errores[] = "Pedido #{$ped['numero_orden']}: " . getDeliveredStateAdminOnlyMessage();
+                        continue;
+                    }
                     $obs = $obsManual !== ''
                         ? "MailAmericasSV [sync] → {$obsManual}"
                         : "MailAmericasSV [sync] → Estado sincronizado desde panel de proveedor (Tracking: {$tracking})";

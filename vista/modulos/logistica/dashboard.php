@@ -1003,7 +1003,11 @@ include "vista/includes/header.php";
                                             </button>
                                             <ul class="dropdown-menu dropdown-menu-end">
                                                 <li><a class="dropdown-item" href="<?= RUTA_URL ?>logistica/ver/<?= $p['id'] ?>"><i class="bi bi-eye me-2"></i>Ver Detalles</a></li>
-                                                <?php if (!in_array(strtoupper($p['estado']), ['ENTREGADO', 'CANCELADO', 'DEVOLUCION COMPLETA', 'LIQUIDADO'])): ?>
+                                                <?php
+                                                $esEntregadoBloqueadoDash = !isSuperAdmin() && isDeliveredLockedState((int)($p['id_estado'] ?? 0));
+                                                $esCerradoDash = in_array(strtoupper(trim((string)($p['estado'] ?? ''))), ['ENTREGADO', 'ENTREGADO - LIQUIDADO', 'ENTREGADO – LIQUIDADO', 'CANCELADO', 'DEVOLUCION COMPLETA', 'LIQUIDADO'], true);
+                                                if (!$esEntregadoBloqueadoDash && (isSuperAdmin() || !$esCerradoDash)):
+                                                ?>
                                                     <li>
                                                         <hr class="dropdown-divider">
                                                     </li>
