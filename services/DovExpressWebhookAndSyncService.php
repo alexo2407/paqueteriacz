@@ -11,7 +11,7 @@
  *     contra `forwarding_status_mapping`.
  *  4. Guardar eventos deduplicados en `forwarding_webhook_events` con horario
  *     `America/Costa_Rica`, soporte multi-POD (`photo` / `signature`) y réplica local opcional de imágenes S3.
- *  5. Actualizar `pedidos.id_estado` con bloqueo `FOR UPDATE` (protegiendo estados finales 3 y 7),
+ *  5. Actualizar `pedidos.id_estado` con bloqueo `FOR UPDATE` (protegiendo estados finales 3, 7, 14, 15, 17),
  *     registrar historial/auditoría, notificar usuarios y disparar webhooks salientes.
  *  6. Sincronizar catálogo (`GET /api/statuses`) y conciliar órdenes activas por polling
  *     (`GET /api/orders/reference/{reference}`), ya que DovExpress no reintenta webhooks fallidos.
@@ -26,7 +26,7 @@ class DovExpressWebhookAndSyncService
 {
     public const PROVIDER_SLUG      = 'dovexpress';
     public const POD_RELATIVE_DIR   = 'cache/pods/dovexpress';
-    public const FINAL_STATES       = [3, 7, 14]; // 3 = Entregado, 7 = Devuelto, 14 = Entregado – liquidado
+    public const FINAL_STATES       = [3, 7, 14, 15, 17]; // 3=Entregado, 7=Devuelto, 14=Entregado-liquidado, 15=Devolución-entregado a bodega, 17=Cancelado
 
     /**
      * Autentica un webhook entrante de DovExpress validando el header `api-key`
@@ -206,52 +206,29 @@ class DovExpressWebhookAndSyncService
         self::sincronizarGuiaYTracking($db, $idPedido, $idProvider, $dovCode, $dovUuid, $refId, (string)($providerRow['nombre'] ?? 'DovExpress'));
 
         // Cargar mapa de estados homologados
-        $statusMap = self::cargarMapaEstados($db, $slug);
-        if (empty($statusMap)) {
-            ForwardingModel::sembrarEstadosDovExpress($slug);
-            $statusMap = self::cargarMapaEstados($db, $slug);
-            if (empty($statusMap) && $slug !== self::PROVIDER_SLUG) {
-                $statusMap = self::cargarMapaEstados($db, self::PROVIDER_SLUG);
-            }
-        }
+        $statusMap = self::cargarMapaEstadosConSiembra($db, $slug);
 
         // Construir lista cronológica de eventos (trackingHistory + currentStatus)
-        $events = is_array($orderData['trackingHistory'] ?? null) ? $orderData['trackingHistory'] : [];
-        if ($currentStatus !== null) {
-            $currSig = ($currentStatus['code'] ?? '') . '|' . ($currentStatus['createdAt'] ?? '');
-            $foundCurr = false;
-            foreach ($events as $evItem) {
-                if (is_array($evItem) && (($evItem['code'] ?? '') . '|' . ($evItem['createdAt'] ?? '')) === $currSig) {
-                    $foundCurr = true;
-                    break;
-                }
-            }
-            if (!$foundCurr) {
-                $events[] = $currentStatus;
-            }
-        }
+        $parsedEvents  = self::construirListaEventosOrden($orderData);
+        $events        = $parsedEvents['events'];
+        $currSigForPod = $parsedEvents['currSigForPod'];
 
-        $eventsRecorded = 0;
-        $totalEvents    = count($events);
-        $currSigForPod  = $currentStatus !== null
-            ? (($currentStatus['code'] ?? '') . '|' . ($currentStatus['createdAt'] ?? ''))
-            : null;
-        foreach ($events as $evIdx => $ev) {
-            if (!is_array($ev)) {
-                continue;
-            }
-            $code = isset($ev['code']) && $ev['code'] !== null ? (string)(int)$ev['code'] : '';
-            if ($code === '') {
-                continue;
-            }
-            $isCurrentEv = $currSigForPod !== null
-                ? ((($ev['code'] ?? '') . '|' . ($ev['createdAt'] ?? '')) === $currSigForPod)
-                : ($evIdx === $totalEvents - 1);
-            $mappedId = isset($statusMap[$code]) ? (int)$statusMap[$code]['id_estado_interno'] : null;
-            if (self::registrarEventoSiNuevo($db, $idProvider, $idPedido, $guiaKey, $ev, $mappedId, $rawPayload, $origen, $dovCode, $replicatePod, $httpClient, $isCurrentEv ? $orderData : null)) {
-                $eventsRecorded++;
-            }
-        }
+        $eventsRecorded = self::registrarListaEventosOrden(
+            $db,
+            $idProvider,
+            $idPedido,
+            $guiaKey,
+            $events,
+            $currSigForPod,
+            $statusMap,
+            $rawPayload,
+            $origen,
+            $dovCode,
+            $replicatePod,
+            $httpClient,
+            $orderData,
+            true
+        );
 
         $result = [
             'success'         => true,
@@ -607,6 +584,105 @@ class DovExpressWebhookAndSyncService
     }
 
     /**
+     * Registra en BD los eventos y PODs recibidos desde la API de DovExpress para un pedido
+     * sin alterar `pedidos.id_estado`, para que el usuario revise y aplique cambios desde el panel.
+     */
+    public static function registrarEventosDeOrdenSinCambiarEstado(
+        PDO $db,
+        array $providerRow,
+        int $idPedido,
+        array $orderData,
+        string $origen = 'panel_sync',
+        ?callable $httpClient = null
+    ): array {
+        $idProvider = (int)($providerRow['id'] ?? 0);
+        $slug       = strtolower(trim((string)($providerRow['slug'] ?? self::PROVIDER_SLUG))) ?: self::PROVIDER_SLUG;
+        $defCfg     = is_string($providerRow['default_config'] ?? null)
+            ? (json_decode($providerRow['default_config'], true) ?: [])
+            : (is_array($providerRow['default_config'] ?? null) ? $providerRow['default_config'] : []);
+        $replicatePod = array_key_exists('replicate_pod_locally', $defCfg)
+            ? filter_var($defCfg['replicate_pod_locally'], FILTER_VALIDATE_BOOLEAN)
+            : true;
+
+        $dovCode = trim((string)($orderData['code'] ?? ''));
+        $dovUuid = trim((string)($orderData['id'] ?? ''));
+        $refId   = trim((string)($orderData['reference_id'] ?? ''));
+        $guiaKey = $dovCode !== '' ? $dovCode : ($refId !== '' ? $refId : $dovUuid);
+
+        self::sincronizarGuiaYTracking(
+            $db,
+            $idPedido,
+            $idProvider,
+            $dovCode,
+            $dovUuid,
+            $refId,
+            (string)($providerRow['nombre'] ?? 'DovExpress')
+        );
+
+        $statusMap = self::cargarMapaEstadosConSiembra($db, $slug);
+
+        $stEst = $db->prepare("SELECT id_estado FROM pedidos WHERE id = :id LIMIT 1");
+        $stEst->execute([':id' => $idPedido]);
+        $estadoActualId = (int)($stEst->fetchColumn() ?: 0);
+
+        $parsedEvents  = self::construirListaEventosOrden($orderData);
+        $events        = $parsedEvents['events'];
+        $currentStatus = $parsedEvents['currentStatus'];
+        $currSigForPod = $parsedEvents['currSigForPod'];
+
+        $latestEv = $currentStatus;
+        if ($latestEv === null && !empty($events)) {
+            $last = end($events);
+            $latestEv = is_array($last) ? $last : null;
+        }
+
+        $latestCode = ($latestEv !== null && isset($latestEv['code']) && $latestEv['code'] !== null)
+            ? (string)(int)$latestEv['code']
+            : '';
+        $suggestedStateId = ($latestCode !== '' && isset($statusMap[$latestCode]))
+            ? (int)$statusMap[$latestCode]['id_estado_interno']
+            : null;
+        if ($suggestedStateId !== null && $suggestedStateId <= 0) {
+            $suggestedStateId = null;
+        }
+
+        $yaCoincide = ($suggestedStateId !== null && $suggestedStateId === $estadoActualId);
+        $rawPayload = json_encode(['data' => $orderData], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) ?: '{}';
+
+        $eventsRecorded = self::registrarListaEventosOrden(
+            $db,
+            $idProvider,
+            $idPedido,
+            $guiaKey,
+            $events,
+            $currSigForPod,
+            $statusMap,
+            $rawPayload,
+            $origen,
+            $dovCode,
+            $replicatePod,
+            $httpClient,
+            $orderData,
+            $yaCoincide
+        );
+
+        $pods = $latestEv !== null
+            ? self::extraerPodEntries($latestEv, $orderData)
+            : self::extraerPodEntries([], $orderData);
+
+        return [
+            'dov_code'           => $dovCode,
+            'latest_code'        => $latestCode !== '' ? $latestCode : null,
+            'latest_status_name' => $latestEv ? (trim((string)($latestEv['statusNameEs'] ?? $latestEv['statusName'] ?? '')) ?: null) : null,
+            'latest_status_date' => $latestEv ? self::convertirFechaCostaRica($latestEv['createdAt'] ?? null) : null,
+            'suggested_state_id' => $suggestedStateId,
+            'events_recorded'    => $eventsRecorded,
+            'total_events'       => count($events),
+            'pods'               => $pods,
+        ];
+    }
+
+    /**
      * Extrae entradas POD normalizadas (`type`, `url`) desde un evento de estado
      * o desde el objeto Order padre (`orderData.pod`) como respaldo.
      */
@@ -841,6 +917,103 @@ class DovExpressWebhookAndSyncService
         }
     }
 
+    private static function cargarMapaEstadosConSiembra(PDO $db, string $slug): array
+    {
+        $statusMap = self::cargarMapaEstados($db, $slug);
+        if (empty($statusMap)) {
+            ForwardingModel::sembrarEstadosDovExpress($slug);
+            $statusMap = self::cargarMapaEstados($db, $slug);
+            if (empty($statusMap) && $slug !== self::PROVIDER_SLUG) {
+                $statusMap = self::cargarMapaEstados($db, self::PROVIDER_SLUG);
+            }
+        }
+        return $statusMap;
+    }
+
+    /**
+     * Combina `trackingHistory` + `currentStatus` evitando duplicar la firma del evento actual.
+     */
+    public static function construirListaEventosOrden(array $orderData): array
+    {
+        $currentStatus = is_array($orderData['currentStatus'] ?? null) ? $orderData['currentStatus'] : null;
+        $events = is_array($orderData['trackingHistory'] ?? null) ? $orderData['trackingHistory'] : [];
+
+        if ($currentStatus !== null) {
+            $currSig = ($currentStatus['code'] ?? '') . '|' . ($currentStatus['createdAt'] ?? '');
+            $foundCurr = false;
+            foreach ($events as $evItem) {
+                if (is_array($evItem) && (($evItem['code'] ?? '') . '|' . ($evItem['createdAt'] ?? '')) === $currSig) {
+                    $foundCurr = true;
+                    break;
+                }
+            }
+            if (!$foundCurr) {
+                $events[] = $currentStatus;
+            }
+        }
+
+        $currSigForPod = $currentStatus !== null
+            ? (($currentStatus['code'] ?? '') . '|' . ($currentStatus['createdAt'] ?? ''))
+            : null;
+
+        return [
+            'events'        => $events,
+            'currentStatus' => $currentStatus,
+            'currSigForPod' => $currSigForPod,
+        ];
+    }
+
+    private static function registrarListaEventosOrden(
+        PDO $db,
+        int $idProvider,
+        int $idPedido,
+        string $guiaKey,
+        array $events,
+        ?string $currSigForPod,
+        array $statusMap,
+        string $rawPayload,
+        string $origen,
+        string $dovCode,
+        bool $replicatePod,
+        ?callable $httpClient,
+        array $orderData,
+        bool $marcarProcesado = true
+    ): int {
+        $eventsRecorded = 0;
+        $totalEvents    = count($events);
+        foreach ($events as $evIdx => $ev) {
+            if (!is_array($ev)) {
+                continue;
+            }
+            $code = isset($ev['code']) && $ev['code'] !== null ? (string)(int)$ev['code'] : '';
+            if ($code === '') {
+                continue;
+            }
+            $isCurrentEv = $currSigForPod !== null
+                ? ((($ev['code'] ?? '') . '|' . ($ev['createdAt'] ?? '')) === $currSigForPod)
+                : ($evIdx === $totalEvents - 1);
+            $mappedId = isset($statusMap[$code]) ? (int)$statusMap[$code]['id_estado_interno'] : null;
+            if (self::registrarEventoSiNuevo(
+                $db,
+                $idProvider,
+                $idPedido,
+                $guiaKey,
+                $ev,
+                $mappedId,
+                $rawPayload,
+                $origen,
+                $dovCode,
+                $replicatePod,
+                $httpClient,
+                $isCurrentEv ? $orderData : null,
+                $marcarProcesado
+            )) {
+                $eventsRecorded++;
+            }
+        }
+        return $eventsRecorded;
+    }
+
     private static function cargarMapaEstados(PDO $db, string $slug): array
     {
         $st = $db->prepare("
@@ -872,7 +1045,8 @@ class DovExpressWebhookAndSyncService
         string $dovCode,
         bool $replicatePod,
         ?callable $httpClient = null,
-        ?array $orderData = null
+        ?array $orderData = null,
+        bool $marcarProcesado = true
     ): bool {
         try {
             $code       = isset($ev['code']) && $ev['code'] !== null ? (string)(int)$ev['code'] : '';
@@ -956,7 +1130,7 @@ class DovExpressWebhookAndSyncService
                 ':tiene_pod' => $tienePod,
                 ':pod_info'  => $podInfo,
                 ':raw'       => is_string($sanitizedRaw) ? $sanitizedRaw : json_encode($sanitizedRaw, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES),
-                ':procesado' => $idEstadoInterno ? 1 : 0,
+                ':procesado' => ($marcarProcesado && $idEstadoInterno) ? 1 : 0,
                 ':id_estado' => $idEstadoInterno,
             ]);
             return true;

@@ -1926,6 +1926,14 @@ if (isset($ruta[0]) && $ruta[0] === 'logistica' && isset($ruta[1]) && $ruta[1] =
             $ctrl->exportarPendientesDovExpressExcel();
             exit;
         }
+        if ($sub === 'estados') {
+            $ctrl->listarEstadosDovExpress();
+            exit;
+        }
+        if ($sub === 'eventos') {
+            $ctrl->consultarEventosDovExpress(isset($ruta[3]) ? (int)$ruta[3] : 0);
+            exit;
+        }
     }
 
     if ($method === 'POST') {
@@ -1943,6 +1951,14 @@ if (isset($ruta[0]) && $ruta[0] === 'logistica' && isset($ruta[1]) && $ruta[1] =
         }
         if ($sub === 'bulk-commit') {
             $ctrl->bulkDovExpressCommit();
+            exit;
+        }
+        if ($sub === 'consultar-lote') {
+            $ctrl->consultarEstadosLoteDovExpress();
+            exit;
+        }
+        if ($sub === 'aplicar-estados') {
+            $ctrl->aplicarEstadosDovExpress();
             exit;
         }
     }

@@ -409,6 +409,7 @@ include "vista/includes/header.php";
     $showC807       = ($activeTab === 'c807')       ? 'active' : '';
     $showMlaSv      = ($activeTab === 'mailamericas_sv') ? 'active' : '';
     $showDovExpress = ($activeTab === 'dovexpress') ? 'active' : '';
+    $showDovEstados = ($activeTab === 'dovexpress_estados') ? 'active' : '';
 
     $panePedidos    = ($activeTab === 'pedidos')    ? 'show active' : '';
     $paneUpdates    = ($activeTab === 'updates')    ? 'show active' : '';
@@ -418,6 +419,7 @@ include "vista/includes/header.php";
     $paneC807       = ($activeTab === 'c807')       ? 'show active' : '';
     $paneMlaSv      = ($activeTab === 'mailamericas_sv') ? 'show active' : '';
     $paneDovExpress = ($activeTab === 'dovexpress') ? 'show active' : '';
+    $paneDovEstados = ($activeTab === 'dovexpress_estados') ? 'show active' : '';
 
     // Usar el total de pedidos de la paginación, no solo los de la página actual
     $countActivos = $data['pagination']['total'] ?? count($pedidosActivos);
@@ -587,7 +589,7 @@ include "vista/includes/header.php";
             </li>
         <?php endif; ?>
 
-        <!-- Tab: Pedidos sin enviar / Reenvío DovExpress -->
+        <!-- Tab: Pedidos sin enviar / Reenvío DovExpress & Control de Estados DovExpress -->
         <?php if ($tieneDovExpress): ?>
             <li class="nav-item" role="presentation">
                 <button class="nav-link <?= $showDovExpress ?> d-flex align-items-center gap-2"
@@ -601,6 +603,19 @@ include "vista/includes/header.php";
                     <span class="badge rounded-pill <?= ((int)($dovResumen['total'] ?? 0) > 0) ? 'bg-danger' : 'bg-success' ?>" id="badgeDovExpressCount">
                         <?= (int)($dovResumen['total'] ?? 0) ?>
                     </span>
+                </button>
+            </li>
+            <li class="nav-item" role="presentation">
+                <button class="nav-link <?= $showDovEstados ?> d-flex align-items-center gap-2"
+                    id="pills-dov-estados-tab"
+                    data-bs-toggle="pill"
+                    data-bs-target="#pills-dov-estados"
+                    type="button"
+                    onclick="history.pushState(null, '', '?tab=dovexpress_estados'); if (window.DovExpressEstados) window.DovExpressEstados.cargarLista(false);">
+                    <i class="bi bi-cloud-check-fill text-success"></i>
+                    <span>Estados DovExpress</span>
+                    <span class="badge rounded-pill text-white" id="badgeDovEstadosCount"
+                        style="background:#059669;">...</span>
                 </button>
             </li>
         <?php endif; ?>
@@ -1466,6 +1481,129 @@ include "vista/includes/header.php";
                                     <tr>
                                         <td colspan="6" class="text-center text-muted py-4">
                                             Selecciona esta pestaña o presiona <strong>Refrescar</strong> para ver el detalle de pedidos.
+                                        </td>
+                                    </tr>
+                                </tbody>
+                            </table>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- TAB: CONTROL DE ESTADOS DOVEXPRESS COSTA RICA -->
+            <div class="tab-pane fade <?= $paneDovEstados ?>" id="pills-dov-estados" role="tabpanel">
+                <div class="card border-0 shadow-sm mb-4">
+                    <div class="card-header bg-white border-bottom pt-3 pb-3 d-flex justify-content-between align-items-center flex-wrap gap-2">
+                        <div class="d-flex align-items-center gap-2 flex-wrap">
+                            <i class="bi bi-cloud-check-fill fs-5 text-success"></i>
+                            <span class="fw-bold text-dark">Control de Estados DovExpress Costa Rica</span>
+                            <span class="badge rounded-pill text-white" id="dovEstHeaderCount" style="background:#059669;">0</span>
+                            <small class="text-muted ms-2" id="dovEstLastRefreshLabel"></small>
+                        </div>
+                        <div class="d-flex gap-2 align-items-center flex-wrap">
+                            <button type="button" class="btn btn-sm btn-success fw-semibold d-none" id="btnDovEstAplicarMasivo" onclick="DovExpressEstados.aplicarSeleccionados()">
+                                <i class="bi bi-check2-all me-1"></i>Aplicar Cambios Seleccionados (<span id="dovEstSelectedCount">0</span>)
+                            </button>
+                            <button type="button" class="btn btn-sm btn-outline-success fw-semibold d-flex align-items-center gap-1" id="btnDovEstRefreshLive" onclick="DovExpressEstados.refrescarDesdeApi()">
+                                <i class="bi bi-arrow-clockwise" id="dovEstRefreshIcon"></i>
+                                <span>Refrescar desde DovExpress</span>
+                            </button>
+                        </div>
+                    </div>
+
+                    <div class="card-body pb-3">
+                        <!-- Barra de progreso para consulta en vivo por lotes -->
+                        <div id="dovEstProgressWrap" class="alert alert-light border py-2 px-3 mb-3 d-none">
+                            <div class="d-flex justify-content-between align-items-center gap-2 mb-1">
+                                <small class="fw-semibold text-success" id="dovEstProgressText">Consultando DovExpress...</small>
+                                <button type="button" class="btn btn-xs btn-outline-danger py-0 px-2" id="btnDovEstCancelarSync" onclick="DovExpressEstados.cancelarSync()">
+                                    Cancelar
+                                </button>
+                            </div>
+                            <div class="progress" style="height: 8px;">
+                                <div class="progress-bar progress-bar-striped progress-bar-animated bg-success" id="dovEstProgressBar" role="progressbar" style="width: 0%;"></div>
+                            </div>
+                        </div>
+
+                        <!-- KPI Cards clicables -->
+                        <div class="row g-2 mb-3" id="dovEstKpiRow">
+                            <div class="col-6 col-md">
+                                <div class="dovest-kpi-card p-2 text-center active" data-etapa="todos" onclick="DovExpressEstados.seleccionarEtapa('todos')">
+                                    <div class="fs-4 fw-bold text-dark" id="dovEstKpiTodos">0</div>
+                                    <div class="small text-muted">Todos</div>
+                                </div>
+                            </div>
+                            <div class="col-6 col-md">
+                                <div class="dovest-kpi-card p-2 text-center" data-etapa="pendientes" onclick="DovExpressEstados.seleccionarEtapa('pendientes')">
+                                    <div class="fs-4 fw-bold text-success" id="dovEstKpiPendientes">0</div>
+                                    <div class="small text-muted">Con cambio pendiente</div>
+                                </div>
+                            </div>
+                            <div class="col-6 col-md">
+                                <div class="dovest-kpi-card p-2 text-center" data-etapa="en_ruta" onclick="DovExpressEstados.seleccionarEtapa('en_ruta')">
+                                    <div class="fs-4 fw-bold text-info" id="dovEstKpiEnRuta">0</div>
+                                    <div class="small text-muted">En Ruta / Tránsito</div>
+                                </div>
+                            </div>
+                            <div class="col-6 col-md">
+                                <div class="dovest-kpi-card p-2 text-center" data-etapa="entregados" onclick="DovExpressEstados.seleccionarEtapa('entregados')">
+                                    <div class="fs-4 fw-bold text-primary" id="dovEstKpiEntregados">0</div>
+                                    <div class="small text-muted">Entregados (5015)</div>
+                                </div>
+                            </div>
+                            <div class="col-6 col-md">
+                                <div class="dovest-kpi-card p-2 text-center" data-etapa="incidencias" onclick="DovExpressEstados.seleccionarEtapa('incidencias')">
+                                    <div class="fs-4 fw-bold text-danger" id="dovEstKpiIncidencias">0</div>
+                                    <div class="small text-muted">Incidencias / Dev.</div>
+                                </div>
+                            </div>
+                        </div>
+
+                        <!-- Filtros -->
+                        <div class="row g-2 align-items-end mb-3">
+                            <div class="col-md-3">
+                                <label class="form-label small fw-semibold mb-1">Nº Orden / Destinatario</label>
+                                <input type="text" class="form-control form-control-sm" id="dovEstFiltroOrden" placeholder="Buscar orden o destinatario..." onkeydown="if(event.key==='Enter'){event.preventDefault();DovExpressEstados.cargarLista(true);}">
+                            </div>
+                            <div class="col-md-3">
+                                <label class="form-label small fw-semibold mb-1">Guía DovExpress (DOV_...)</label>
+                                <input type="text" class="form-control form-control-sm" id="dovEstFiltroTracking" placeholder="Buscar guía DOV_..." onkeydown="if(event.key==='Enter'){event.preventDefault();DovExpressEstados.cargarLista(true);}">
+                            </div>
+                            <div class="col-md-3 d-flex align-items-center">
+                                <div class="form-check form-switch mt-3">
+                                    <input class="form-check-input" type="checkbox" id="dovEstIncluirFinales" onchange="DovExpressEstados.cargarLista(true)">
+                                    <label class="form-check-label small" for="dovEstIncluirFinales">Incluir finalizados (Entregado/Devuelto/Cancelado)</label>
+                                </div>
+                            </div>
+                            <div class="col-md-3 text-md-end">
+                                <button type="button" class="btn btn-sm btn-outline-primary" onclick="DovExpressEstados.cargarLista(true)">
+                                    <i class="bi bi-funnel me-1"></i>Filtrar
+                                </button>
+                                <button type="button" class="btn btn-sm btn-outline-success ms-1" onclick="DovExpressEstados.seleccionarTodosPendientes()" title="Marcar todos los pedidos que tienen un estado nuevo en DovExpress">
+                                    <i class="bi bi-check-square me-1"></i>Marcar pendientes
+                                </button>
+                            </div>
+                        </div>
+
+                        <div id="dovEstAlerts"></div>
+
+                        <div class="table-responsive">
+                            <table class="table table-hover align-middle mb-0">
+                                <thead class="table-light">
+                                    <tr>
+                                        <th style="width:36px;"><input type="checkbox" class="form-check-input" id="dovEstChkAll" onchange="DovExpressEstados.toggleSelectAll(this)"></th>
+                                        <th>Orden / Destinatario</th>
+                                        <th>Guía DovExpress</th>
+                                        <th>Estado Interno Actual</th>
+                                        <th>Último Evento DovExpress / POD</th>
+                                        <th style="min-width:190px;">Estado a Aplicar</th>
+                                        <th class="text-end">Acciones</th>
+                                    </tr>
+                                </thead>
+                                <tbody id="dovEstTableBody">
+                                    <tr>
+                                        <td colspan="7" class="text-center text-muted py-4">
+                                            Selecciona esta pestaña o presiona <strong>Refrescar desde DovExpress</strong> para consultar los envíos.
                                         </td>
                                     </tr>
                                 </tbody>
@@ -6267,5 +6405,6 @@ include "vista/includes/header.php";
     <?php
     $dovPanelMode = 'dashboard';
     include __DIR__ . '/partials/dovexpress_reenvio_panel.php';
+    include __DIR__ . '/partials/dovexpress_estados_panel.php';
     ?>
 <?php endif; ?>

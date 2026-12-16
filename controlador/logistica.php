@@ -5071,4 +5071,1039 @@ class LogisticaController {
         ], JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE);
         exit;
     }
+
+    // ─────────────────────────────────────────────────────────────────────────
+    // DovExpress: Control y conciliación de estados + POD (Portal Logística)
+    // ─────────────────────────────────────────────────────────────────────────
+
+    /**
+     * Instancia DovExpressProvider leyendo el registro configurado en `forwarding_providers`.
+     * @return array{0: DovExpressProvider, 1: array}
+     */
+    private function instanciarDovExpressProvider(PDO $db): array
+    {
+        require_once __DIR__ . '/../services/providers/DovExpressProvider.php';
+        $st = $db->prepare("
+            SELECT * FROM forwarding_providers
+            WHERE (slug = 'dovexpress' OR slug LIKE '%dovexpress%')
+            ORDER BY activo DESC, (slug = 'dovexpress') DESC, id DESC
+            LIMIT 1
+        ");
+        $st->execute();
+        $provRow = $st->fetch(PDO::FETCH_ASSOC);
+        if (!$provRow) {
+            throw new Exception('No existe un proveedor DovExpress configurado en Forwarding.');
+        }
+        return [new DovExpressProvider($provRow), $provRow];
+    }
+
+    /**
+     * Busca una orden en DovExpress probando numero_orden, numero_guia y UUID interno.
+     */
+    private function buscarOrdenEnDovExpress(
+        DovExpressProvider $provider,
+        string $numeroOrden,
+        string $numeroGuia = '',
+        string $codigoPaquete = ''
+    ): ?array {
+        $numOrden = trim($numeroOrden);
+        if ($numOrden !== '') {
+            $res = $provider->getOrderByReference($numOrden);
+            if (is_array($res)) {
+                return $res;
+            }
+        }
+
+        $guia = trim($numeroGuia);
+        if ($guia !== '' && $guia !== $numOrden) {
+            $res = $provider->getOrderByReference($guia);
+            if (is_array($res)) {
+                return $res;
+            }
+        }
+
+        $uuid = trim($codigoPaquete);
+        if ($uuid !== '') {
+            $res = $provider->getOrderById($uuid);
+            if (is_array($res)) {
+                return $res;
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * Carga catálogo de estados internos (`estados_pedidos`).
+     * @return array{0: array, 1: array<int, string>}
+     */
+    private function obtenerEstadosInternosCatalogo(PDO $db): array
+    {
+        $stEst = $db->query("SELECT id, nombre_estado FROM estados_pedidos ORDER BY id ASC");
+        $estadosDisponibles = $stEst ? ($stEst->fetchAll(PDO::FETCH_ASSOC) ?: []) : [];
+        $estadosById = [];
+        foreach ($estadosDisponibles as $ed) {
+            $estadosById[(int)$ed['id']] = (string)$ed['nombre_estado'];
+        }
+        return [$estadosDisponibles, $estadosById];
+    }
+
+    /**
+     * Carga la homologación de estados DovExpress asegurando la siembra de los 45 códigos.
+     */
+    private function cargarMapaHomologacionDovExpress(PDO $db, string $slug): array
+    {
+        require_once __DIR__ . '/../modelo/forwarding.php';
+        $normSlug = strtolower(trim($slug)) ?: 'dovexpress';
+        $mapeosRaw = ForwardingModel::obtenerMapeosEstados($normSlug);
+        if (empty($mapeosRaw)) {
+            ForwardingModel::sembrarEstadosDovExpress($normSlug);
+            $mapeosRaw = ForwardingModel::obtenerMapeosEstados($normSlug);
+            if (empty($mapeosRaw) && $normSlug !== 'dovexpress') {
+                $mapeosRaw = ForwardingModel::obtenerMapeosEstados('dovexpress');
+            }
+        }
+
+        $statusMap = [];
+        foreach ($mapeosRaw as $mr) {
+            if ((int)($mr['activo'] ?? 1) === 1) {
+                $codeKey = trim((string)($mr['codigo_externo'] ?? ''));
+                if ($codeKey !== '') {
+                    $statusMap[$codeKey] = $mr;
+                }
+            }
+        }
+        return $statusMap;
+    }
+
+    /**
+     * Construye subconsulta/JOIN canónica de pedidos despachados a un proveedor DovExpress.
+     */
+    private function obtenerPedidoDovExpressAutorizado(PDO $db, int $idPedido, int $idProvDov, int $userId, bool $isAdmin): ?array
+    {
+        $st = $db->prepare("
+            SELECT p.id, p.numero_orden, p.destinatario, p.id_estado, p.id_proveedor, p.id_cliente,
+                   p.numero_traking,
+                   fg_last.numero_guia AS guia_dov,
+                   fg_last.codigo_paquete AS uuid_dov,
+                   fl_last.id AS log_id,
+                   fl_last.external_order_id
+            FROM pedidos p
+            LEFT JOIN forwarding_guias fg_last
+                ON fg_last.id = (
+                    SELECT fg2.id FROM forwarding_guias fg2
+                    WHERE fg2.id_pedido = p.id AND fg2.id_provider = :id_prov1
+                    ORDER BY fg2.id DESC LIMIT 1
+                )
+            LEFT JOIN forwarding_log fl_last
+                ON fl_last.id = (
+                    SELECT fl2.id FROM forwarding_log fl2
+                    WHERE fl2.id_pedido = p.id AND fl2.id_provider = :id_prov2 AND fl2.status = 'success'
+                    ORDER BY fl2.id DESC LIMIT 1
+                )
+            WHERE p.id = :id
+              AND (fg_last.id IS NOT NULL OR fl_last.id IS NOT NULL)
+            LIMIT 1
+        ");
+        $st->execute([
+            ':id'       => $idPedido,
+            ':id_prov1' => $idProvDov,
+            ':id_prov2' => $idProvDov,
+        ]);
+        $ped = $st->fetch(PDO::FETCH_ASSOC);
+        if (!$ped) {
+            return null;
+        }
+        if (!$isAdmin && (int)$ped['id_proveedor'] !== $userId && (int)$ped['id_cliente'] !== $userId) {
+            return null;
+        }
+        return $ped;
+    }
+
+    /**
+     * GET logistica/dovexpress/estados
+     * Lista pedidos despachados a DovExpress con su estado interno, último evento y PODs guardados.
+     */
+    public function listarEstadosDovExpress(): void
+    {
+        ob_start();
+        header('Content-Type: application/json; charset=utf-8');
+        $ctx = $this->requireDovExpressContext(true);
+        $db      = $ctx['db'];
+        $userId  = $ctx['userId'];
+        $isAdmin = $ctx['isAdmin'];
+
+        require_once __DIR__ . '/../modelo/forwarding.php';
+        require_once __DIR__ . '/../services/DovExpressWebhookAndSyncService.php';
+
+        try {
+            [$provider, $provRow] = $this->instanciarDovExpressProvider($db);
+            $idProvDov     = (int)$provRow['id'];
+            $slugProv      = strtolower(trim((string)($provRow['slug'] ?? 'dovexpress'))) ?: 'dovexpress';
+            $apiConfigured = ($provider->getApiKey() !== '');
+
+            [$estadosDisponibles, $estadosById] = $this->obtenerEstadosInternosCatalogo($db);
+            $statusMap = $this->cargarMapaHomologacionDovExpress($db, $slugProv);
+
+            $etapaFiltro    = trim((string)($_GET['etapa'] ?? 'todos'));
+            $orderNumber    = trim((string)($_GET['order_number'] ?? ''));
+            $trackingFilter = trim((string)($_GET['tracking_number'] ?? ''));
+            $incluirFinales = !empty($_GET['incluir_finales']);
+            $limit          = isset($_GET['limit']) ? max(1, min(500, (int)$_GET['limit'])) : 200;
+
+            $where  = ["(fg_last.id IS NOT NULL OR fl_last.id IS NOT NULL)"];
+            $params = [
+                ':id_prov1' => $idProvDov,
+                ':id_prov2' => $idProvDov,
+            ];
+
+            if (!$isAdmin) {
+                $where[] = "(p.id_proveedor = :uid1 OR p.id_cliente = :uid2)";
+                $params[':uid1'] = $userId;
+                $params[':uid2'] = $userId;
+            }
+            if (!$incluirFinales) {
+                $finalList = implode(',', DovExpressWebhookAndSyncService::FINAL_STATES);
+                $where[] = "(p.id_estado IS NULL OR p.id_estado NOT IN ({$finalList}))";
+            }
+            if ($orderNumber !== '') {
+                $where[] = "(CAST(p.numero_orden AS CHAR) LIKE :ord1 OR p.destinatario LIKE :ord2)";
+                $params[':ord1'] = '%' . $orderNumber . '%';
+                $params[':ord2'] = '%' . $orderNumber . '%';
+            }
+            if ($trackingFilter !== '') {
+                $where[] = "(COALESCE(fg_last.numero_guia, '') LIKE :trk1 OR COALESCE(p.numero_traking, '') LIKE :trk2 OR COALESCE(fl_last.external_order_id, '') LIKE :trk3)";
+                $params[':trk1'] = '%' . $trackingFilter . '%';
+                $params[':trk2'] = '%' . $trackingFilter . '%';
+                $params[':trk3'] = '%' . $trackingFilter . '%';
+            }
+
+            $sql = "
+                SELECT
+                    p.id,
+                    p.numero_orden,
+                    p.destinatario,
+                    p.telefono,
+                    p.direccion,
+                    p.fecha_ingreso,
+                    p.id_estado,
+                    p.numero_traking,
+                    COALESCE(ep.nombre_estado, 'Sin Estado') AS estado_interno,
+                    COALESCE(uc.nombre, 'N/A') AS nombre_cliente,
+                    COALESCE(NULLIF(d.nombre, ''), p.departmentName, '') AS departamento_nombre,
+                    COALESCE(NULLIF(m.nombre, ''), p.municipalitiesName, '') AS municipio_nombre,
+                    fg_last.numero_guia AS guia_dov,
+                    fg_last.codigo_paquete AS uuid_dov,
+                    fl_last.id AS log_id,
+                    fl_last.external_order_id
+                FROM pedidos p
+                LEFT JOIN forwarding_guias fg_last
+                    ON fg_last.id = (
+                        SELECT fg2.id FROM forwarding_guias fg2
+                        WHERE fg2.id_pedido = p.id AND fg2.id_provider = :id_prov1
+                        ORDER BY fg2.id DESC LIMIT 1
+                    )
+                LEFT JOIN forwarding_log fl_last
+                    ON fl_last.id = (
+                        SELECT fl2.id FROM forwarding_log fl2
+                        WHERE fl2.id_pedido = p.id AND fl2.id_provider = :id_prov2 AND fl2.status = 'success'
+                        ORDER BY fl2.id DESC LIMIT 1
+                    )
+                LEFT JOIN estados_pedidos ep ON ep.id = p.id_estado
+                LEFT JOIN usuarios uc ON uc.id = p.id_cliente
+                LEFT JOIN departamentos d ON d.id = p.id_departamento
+                LEFT JOIN municipios m ON m.id = p.id_municipio
+                WHERE " . implode(' AND ', $where) . "
+                ORDER BY COALESCE(fl_last.id, 0) DESC, p.id DESC
+                LIMIT {$limit}
+            ";
+            $stOrd = $db->prepare($sql);
+            $stOrd->execute($params);
+            $rows = $stOrd->fetchAll(PDO::FETCH_ASSOC) ?: [];
+
+            // Cargar eventos y PODs almacenados en una sola consulta auxiliar
+            $eventosPorPedido = [];
+            $conteoEventos    = [];
+            $podsPorPedido    = [];
+            $pedidoIds        = array_values(array_unique(array_filter(array_map(fn($r) => (int)$r['id'], $rows))));
+
+            if (!empty($pedidoIds)) {
+                $phIds  = implode(',', array_fill(0, count($pedidoIds), '?'));
+                $stEvs  = $db->prepare("
+                    SELECT id, id_pedido, numero_guia, codigo_evento, nombre_estatus, fecha_evento,
+                           observaciones, tiene_pod, pod_info, payload_raw, procesado, id_estado_interno
+                    FROM forwarding_webhook_events
+                    WHERE id_provider = ?
+                      AND id_pedido IN ({$phIds})
+                    ORDER BY fecha_evento DESC, id DESC
+                ");
+                $stEvs->execute(array_merge([$idProvDov], $pedidoIds));
+                $rutaBase = defined('RUTA_URL') ? RUTA_URL : null;
+
+                foreach ($stEvs->fetchAll(PDO::FETCH_ASSOC) ?: [] as $evRow) {
+                    $pidEv = (int)($evRow['id_pedido'] ?? 0);
+                    if ($pidEv <= 0) {
+                        continue;
+                    }
+                    $conteoEventos[$pidEv] = ($conteoEventos[$pidEv] ?? 0) + 1;
+                    if (!isset($eventosPorPedido[$pidEv])) {
+                        $eventosPorPedido[$pidEv] = $evRow;
+                    }
+                    $normPods = ForwardingModel::normalizarEntradasPod(
+                        $evRow['pod_info'] ?? null,
+                        $evRow['payload_raw'] ?? null,
+                        $rutaBase
+                    );
+                    if (!empty($normPods)) {
+                        if (!isset($podsPorPedido[$pidEv])) {
+                            $podsPorPedido[$pidEv] = [];
+                        }
+                        foreach ($normPods as $np) {
+                            $kPod = ($np['url'] ?? '') !== '' ? $np['url'] : (string)($np['local_path'] ?? '');
+                            if ($kPod !== '' && !isset($podsPorPedido[$pidEv][$kPod])) {
+                                $podsPorPedido[$pidEv][$kPod] = $np;
+                            }
+                        }
+                    }
+                }
+            }
+
+            $kpis = [
+                'todos'       => 0,
+                'pendientes'  => 0,
+                'en_ruta'     => 0,
+                'entregados'  => 0,
+                'incidencias' => 0,
+            ];
+
+            $itemsAll = [];
+            $orderIds = [];
+
+            foreach ($rows as $r) {
+                $pid = (int)$r['id'];
+                $orderIds[] = $pid;
+
+                $trk = trim((string)($r['guia_dov'] ?? ''));
+                if ($trk === '') {
+                    $trk = trim((string)($r['numero_traking'] ?? ''));
+                }
+                if ($trk === '') {
+                    $trk = trim((string)($r['external_order_id'] ?? ''));
+                }
+
+                $lastEv    = $eventosPorPedido[$pid] ?? null;
+                $code      = $lastEv ? trim((string)($lastEv['codigo_evento'] ?? '')) : '';
+                $mapping   = ($code !== '' && isset($statusMap[$code])) ? $statusMap[$code] : null;
+                $sugId     = $mapping ? (int)$mapping['id_estado_interno'] : null;
+                if ($sugId !== null && $sugId <= 0) {
+                    $sugId = null;
+                }
+                $sugNombre = $sugId ? ($estadosById[$sugId] ?? null) : null;
+
+                $estadoActualId     = (int)($r['id_estado'] ?? 0);
+                $bloqueadoEntregado = isDeliveredLockedState($estadoActualId) && !$isAdmin;
+                $tieneCambio        = ($sugId !== null && $sugId !== $estadoActualId && !$bloqueadoEntregado);
+                $podsList           = !empty($podsPorPedido[$pid]) ? array_values($podsPorPedido[$pid]) : [];
+
+                // Clasificación KPI
+                $kpis['todos']++;
+                if ($tieneCambio) {
+                    $kpis['pendientes']++;
+                }
+                if ($code === '5015' || in_array($sugId, [3, 14], true)) {
+                    $kpis['entregados']++;
+                } elseif (in_array($sugId, [4, 5, 6, 7, 8, 9, 10, 15, 16], true)) {
+                    $kpis['incidencias']++;
+                } elseif (in_array($sugId, [2, 11, 12, 13], true)) {
+                    $kpis['en_ruta']++;
+                }
+
+                $itemsAll[] = [
+                    'id'                     => $pid,
+                    'log_id'                 => $r['log_id'] ? (int)$r['log_id'] : null,
+                    'numero_orden'           => (string)$r['numero_orden'],
+                    'destinatario'           => (string)($r['destinatario'] ?? ''),
+                    'telefono'               => (string)($r['telefono'] ?? ''),
+                    'nombre_cliente'         => (string)($r['nombre_cliente'] ?? ''),
+                    'ubicacion'              => trim(($r['departamento_nombre'] ?? '') . (!empty($r['municipio_nombre']) ? ' / ' . $r['municipio_nombre'] : '')),
+                    'fecha_ingreso'          => (string)($r['fecha_ingreso'] ?? ''),
+                    'tracking_number'        => $trk,
+                    'codigo_paquete'         => trim((string)($r['uuid_dov'] ?? '')) ?: null,
+                    'id_estado_actual'       => $estadoActualId,
+                    'estado_actual'          => (string)$r['estado_interno'],
+                    'bloqueado_entregado'    => $bloqueadoEntregado,
+                    'ultimo_evento_codigo'   => $code !== '' ? $code : null,
+                    'ultimo_evento_desc'     => $lastEv ? (trim((string)($lastEv['nombre_estatus'] ?? '')) ?: null) : null,
+                    'ultimo_evento_fecha'    => $lastEv ? ($lastEv['fecha_evento'] ?? null) : null,
+                    'pods'                   => $podsList,
+                    'total_eventos'          => (int)($conteoEventos[$pid] ?? 0),
+                    'estado_sugerido_id'     => $sugId,
+                    'estado_sugerido_nombre' => $sugNombre,
+                    'tiene_cambio_pendiente' => $tieneCambio,
+                ];
+            }
+
+            $itemsFiltered = array_values(array_filter($itemsAll, function ($it) use ($etapaFiltro) {
+                switch ($etapaFiltro) {
+                    case 'pendientes':
+                        return !empty($it['tiene_cambio_pendiente']);
+                    case 'entregados':
+                        return $it['ultimo_evento_codigo'] === '5015' || in_array((int)($it['estado_sugerido_id'] ?? 0), [3, 14], true);
+                    case 'incidencias':
+                        return in_array((int)($it['estado_sugerido_id'] ?? 0), [4, 5, 6, 7, 8, 9, 10, 15, 16], true);
+                    case 'en_ruta':
+                        return in_array((int)($it['estado_sugerido_id'] ?? 0), [2, 11, 12, 13], true);
+                    default:
+                        return true;
+                }
+            }));
+
+            ob_clean();
+            echo json_encode([
+                'ok'                  => true,
+                'success'             => true,
+                'api_configured'      => $apiConfigured,
+                'id_provider'         => $idProvDov,
+                'items'               => $itemsFiltered,
+                'order_ids'           => $orderIds,
+                'kpis'                => $kpis,
+                'estados_disponibles' => $estadosDisponibles,
+                'last_refresh'        => date('d/m/Y H:i:s'),
+            ], JSON_INVALID_UTF8_SUBSTITUTE | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+            exit;
+        } catch (Throwable $e) {
+            error_log('LogisticaController::listarEstadosDovExpress error: ' . $e->getMessage());
+            ob_clean();
+            http_response_code(500);
+            echo json_encode([
+                'ok'      => false,
+                'success' => false,
+                'message' => $e->getMessage(),
+            ], JSON_UNESCAPED_UNICODE);
+            exit;
+        }
+    }
+
+    /**
+     * POST logistica/dovexpress/consultar-lote
+     * Consulta hasta 15 pedidos en vivo contra la API de DovExpress y persiste eventos/POD
+     * sin modificar `pedidos.id_estado` hasta que el usuario lo aplique.
+     */
+    public function consultarEstadosLoteDovExpress(): void
+    {
+        ob_start();
+        header('Content-Type: application/json; charset=utf-8');
+        $ctx = $this->requireDovExpressContext(true);
+        $db      = $ctx['db'];
+        $userId  = $ctx['userId'];
+        $isAdmin = $ctx['isAdmin'];
+
+        require_once __DIR__ . '/../services/DovExpressWebhookAndSyncService.php';
+
+        try {
+            $body   = json_decode(file_get_contents('php://input'), true) ?: $_POST;
+            $rawIds = is_array($body['ids'] ?? null) ? $body['ids'] : [];
+            $ids    = array_slice(
+                array_values(array_unique(array_filter(array_map('intval', $rawIds), fn($v) => $v > 0))),
+                0,
+                15
+            );
+
+            if (empty($ids)) {
+                ob_clean();
+                echo json_encode([
+                    'ok'              => true,
+                    'success'         => true,
+                    'checked'         => 0,
+                    'events_recorded' => 0,
+                    'not_found'       => 0,
+                    'rate_limited'    => false,
+                    'auth_error'      => false,
+                    'errors'          => [],
+                ], JSON_UNESCAPED_UNICODE);
+                exit;
+            }
+
+            [$provider, $provRow] = $this->instanciarDovExpressProvider($db);
+            if ($provider->getApiKey() === '') {
+                ob_clean();
+                echo json_encode([
+                    'ok'         => false,
+                    'success'    => false,
+                    'auth_error' => true,
+                    'message'    => 'DovExpress: Falta configurar el api-key en el proveedor (Forwarding → Proveedores).',
+                ], JSON_UNESCAPED_UNICODE);
+                exit;
+            }
+
+            $idProvDov = (int)$provRow['id'];
+            $phIds     = implode(',', array_fill(0, count($ids), '?'));
+            $sql = "
+                SELECT p.id, p.numero_orden, p.numero_traking, p.id_proveedor, p.id_cliente,
+                       fg_last.numero_guia AS guia_dov,
+                       fg_last.codigo_paquete AS uuid_dov,
+                       fl_last.external_order_id
+                FROM pedidos p
+                LEFT JOIN forwarding_guias fg_last
+                    ON fg_last.id = (
+                        SELECT fg2.id FROM forwarding_guias fg2
+                        WHERE fg2.id_pedido = p.id AND fg2.id_provider = ?
+                        ORDER BY fg2.id DESC LIMIT 1
+                    )
+                LEFT JOIN forwarding_log fl_last
+                    ON fl_last.id = (
+                        SELECT fl2.id FROM forwarding_log fl2
+                        WHERE fl2.id_pedido = p.id AND fl2.id_provider = ? AND fl2.status = 'success'
+                        ORDER BY fl2.id DESC LIMIT 1
+                    )
+                WHERE p.id IN ({$phIds})
+                  AND (fg_last.id IS NOT NULL OR fl_last.id IS NOT NULL)
+            ";
+            $qParams = array_merge([$idProvDov, $idProvDov], $ids);
+            if (!$isAdmin) {
+                $sql .= " AND (p.id_proveedor = ? OR p.id_cliente = ?)";
+                $qParams[] = $userId;
+                $qParams[] = $userId;
+            }
+
+            $st = $db->prepare($sql);
+            $st->execute($qParams);
+            $rows = $st->fetchAll(PDO::FETCH_ASSOC) ?: [];
+
+            $checked        = 0;
+            $eventsRecorded = 0;
+            $notFound       = 0;
+            $rateLimited    = false;
+            $authError      = false;
+            $errors         = [];
+
+            foreach ($rows as $row) {
+                $idPedido = (int)$row['id'];
+                $numOrden = trim((string)($row['numero_orden'] ?? ''));
+                $numGuia  = trim((string)($row['guia_dov'] ?? ''));
+                if ($numGuia === '') {
+                    $numGuia = trim((string)($row['numero_traking'] ?? ''));
+                }
+                if ($numGuia === '') {
+                    $numGuia = trim((string)($row['external_order_id'] ?? ''));
+                }
+                $uuid = trim((string)($row['uuid_dov'] ?? ''));
+
+                try {
+                    $orderData = $this->buscarOrdenEnDovExpress($provider, $numOrden, $numGuia, $uuid);
+                } catch (Exception $eApi) {
+                    $eCode = (int)$eApi->getCode();
+                    if ($eCode === 429) {
+                        $rateLimited = true;
+                        $errors[] = 'Límite de peticiones DovExpress (HTTP 429) alcanzado; lote pausado.';
+                        break;
+                    }
+                    if ($eCode === 401) {
+                        $authError = true;
+                        $errors[] = 'Error de autenticación DovExpress (HTTP 401): verifica el api-key configurado.';
+                        break;
+                    }
+                    $errors[] = "Orden #{$numOrden}: " . $eApi->getMessage();
+                    continue;
+                }
+
+                if (!is_array($orderData)) {
+                    $notFound++;
+                    continue;
+                }
+
+                $syncRes = DovExpressWebhookAndSyncService::registrarEventosDeOrdenSinCambiarEstado(
+                    $db,
+                    $provRow,
+                    $idPedido,
+                    $orderData,
+                    'panel_sync'
+                );
+                $checked++;
+                $eventsRecorded += (int)($syncRes['events_recorded'] ?? 0);
+            }
+
+            ob_clean();
+            echo json_encode([
+                'ok'              => true,
+                'success'         => true,
+                'checked'         => $checked,
+                'events_recorded' => $eventsRecorded,
+                'not_found'       => $notFound,
+                'rate_limited'    => $rateLimited,
+                'auth_error'      => $authError,
+                'errors'          => $errors,
+            ], JSON_INVALID_UTF8_SUBSTITUTE | JSON_UNESCAPED_UNICODE);
+            exit;
+        } catch (Throwable $e) {
+            error_log('LogisticaController::consultarEstadosLoteDovExpress error: ' . $e->getMessage());
+            ob_clean();
+            http_response_code(500);
+            echo json_encode([
+                'ok'      => false,
+                'success' => false,
+                'message' => $e->getMessage(),
+            ], JSON_UNESCAPED_UNICODE);
+            exit;
+        }
+    }
+
+    /**
+     * GET logistica/dovexpress/eventos/{idPedido}
+     * Retorna línea de tiempo de DovExpress (en vivo con fallback local) comparada con el historial interno.
+     */
+    public function consultarEventosDovExpress(int $idPedido): void
+    {
+        ob_start();
+        header('Content-Type: application/json; charset=utf-8');
+        $ctx = $this->requireDovExpressContext(true);
+        $db      = $ctx['db'];
+        $userId  = $ctx['userId'];
+        $isAdmin = $ctx['isAdmin'];
+
+        require_once __DIR__ . '/../modelo/forwarding.php';
+        require_once __DIR__ . '/../services/DovExpressWebhookAndSyncService.php';
+
+        try {
+            [$provider, $provRow] = $this->instanciarDovExpressProvider($db);
+            $idProvDov = (int)$provRow['id'];
+
+            $ped = $this->obtenerPedidoDovExpressAutorizado($db, $idPedido, $idProvDov, $userId, $isAdmin);
+            if (!$ped) {
+                ob_clean();
+                http_response_code(403);
+                echo json_encode([
+                    'ok'      => false,
+                    'success' => false,
+                    'message' => 'Pedido no encontrado o sin acceso.',
+                ], JSON_UNESCAPED_UNICODE);
+                exit;
+            }
+
+            $numOrden = trim((string)($ped['numero_orden'] ?? ''));
+            $tracking = trim((string)($ped['guia_dov'] ?? ''));
+            if ($tracking === '') {
+                $tracking = trim((string)($ped['numero_traking'] ?? ''));
+            }
+            if ($tracking === '') {
+                $tracking = trim((string)($ped['external_order_id'] ?? ''));
+            }
+            $uuid = trim((string)($ped['uuid_dov'] ?? ''));
+
+            $apiWarning = null;
+            $orderData  = null;
+
+            if ($provider->getApiKey() === '') {
+                $apiWarning = 'API Key de DovExpress no configurada; mostrando eventos guardados localmente.';
+            } else {
+                try {
+                    $orderData = $this->buscarOrdenEnDovExpress($provider, $numOrden, $tracking, $uuid);
+                    if (is_array($orderData)) {
+                        $syncRes = DovExpressWebhookAndSyncService::registrarEventosDeOrdenSinCambiarEstado(
+                            $db,
+                            $provRow,
+                            $idPedido,
+                            $orderData,
+                            'panel_sync'
+                        );
+                        if (!empty($syncRes['dov_code'])) {
+                            $tracking = (string)$syncRes['dov_code'];
+                        }
+                    } else {
+                        $apiWarning = 'La orden aún no aparece en DovExpress o no fue localizada por referencia.';
+                    }
+                } catch (Throwable $eApi) {
+                    $apiWarning = 'No se pudo consultar en vivo a DovExpress (' . $eApi->getMessage() . '); mostrando eventos locales.';
+                }
+            }
+
+            $rutaBase = defined('RUTA_URL') ? RUTA_URL : null;
+
+            // Leer eventos almacenados (incluye PODs ya replicados localmente si aplica)
+            $stEvLocal = $db->prepare("
+                SELECT codigo_evento, nombre_estatus, fecha_evento, pod_info, payload_raw
+                FROM forwarding_webhook_events
+                WHERE id_provider = :id_prov AND id_pedido = :id_pedido
+                ORDER BY fecha_evento DESC, id DESC
+            ");
+            $stEvLocal->execute([
+                ':id_prov'   => $idProvDov,
+                ':id_pedido' => $idPedido,
+            ]);
+            $localRows = $stEvLocal->fetchAll(PDO::FETCH_ASSOC) ?: [];
+
+            $localPodsBySig = [];
+            foreach ($localRows as $lr) {
+                $sigL = trim((string)$lr['codigo_evento']) . '|' . trim((string)$lr['fecha_evento']);
+                if (!isset($localPodsBySig[$sigL])) {
+                    $localPodsBySig[$sigL] = ForwardingModel::normalizarEntradasPod(
+                        $lr['pod_info'] ?? null,
+                        $lr['payload_raw'] ?? null,
+                        $rutaBase
+                    );
+                }
+            }
+
+            $eventosDov = [];
+            if (is_array($orderData)) {
+                $parsed = DovExpressWebhookAndSyncService::construirListaEventosOrden($orderData);
+                $evList = $parsed['events'];
+                $currSig = $parsed['currSigForPod'];
+                $totalEv = count($evList);
+
+                foreach (array_reverse($evList, true) as $evIdx => $ev) {
+                    if (!is_array($ev)) {
+                        continue;
+                    }
+                    $codeStr = isset($ev['code']) && $ev['code'] !== null ? (string)(int)$ev['code'] : '';
+                    if ($codeStr === '') {
+                        continue;
+                    }
+                    $fechaCr = DovExpressWebhookAndSyncService::convertirFechaCostaRica($ev['createdAt'] ?? null);
+                    $isCurr  = $currSig !== null
+                        ? ((($ev['code'] ?? '') . '|' . ($ev['createdAt'] ?? '')) === $currSig)
+                        : ($evIdx === $totalEv - 1);
+                    $sigKey  = $codeStr . '|' . $fechaCr;
+                    $evPods  = $localPodsBySig[$sigKey] ?? [];
+                    if (empty($evPods)) {
+                        $rawEvPods = DovExpressWebhookAndSyncService::extraerPodEntries($ev, $isCurr ? $orderData : null);
+                        if (!empty($rawEvPods)) {
+                            $evPods = ForwardingModel::normalizarEntradasPod($rawEvPods, null, $rutaBase);
+                        }
+                    }
+
+                    $eventosDov[] = [
+                        'code'        => $codeStr,
+                        'status_name' => trim((string)($ev['statusNameEs'] ?? $ev['statusName'] ?? $codeStr)),
+                        'fecha'       => $fechaCr,
+                        'es_actual'   => $isCurr,
+                        'pods'        => $evPods,
+                    ];
+                }
+            } else {
+                foreach ($localRows as $idxL => $lr) {
+                    $eventosDov[] = [
+                        'code'        => (string)$lr['codigo_evento'],
+                        'status_name' => (string)$lr['nombre_estatus'],
+                        'fecha'       => (string)$lr['fecha_evento'],
+                        'es_actual'   => ($idxL === 0),
+                        'pods'        => ForwardingModel::normalizarEntradasPod(
+                            $lr['pod_info'] ?? null,
+                            $lr['payload_raw'] ?? null,
+                            $rutaBase
+                        ),
+                    ];
+                }
+            }
+
+            $stHist = $db->prepare("
+                SELECT ph.created_at, ph.observaciones,
+                       COALESCE(ep.nombre_estado, 'Estado') AS nombre_estado,
+                       u.nombre AS usuario_nombre
+                FROM pedidos_historial_estados ph
+                LEFT JOIN estados_pedidos ep ON ep.id = ph.id_estado_nuevo
+                LEFT JOIN usuarios u ON u.id = ph.id_usuario
+                WHERE ph.id_pedido = :id
+                ORDER BY ph.created_at DESC, ph.id DESC
+                LIMIT 50
+            ");
+            $stHist->execute([':id' => $idPedido]);
+            $histInterno = $stHist->fetchAll(PDO::FETCH_ASSOC) ?: [];
+
+            ob_clean();
+            echo json_encode([
+                'ok'                => true,
+                'success'           => true,
+                'numero_orden'      => $numOrden,
+                'destinatario'      => (string)($ped['destinatario'] ?? ''),
+                'tracking_number'   => $tracking,
+                'eventos_dov'       => $eventosDov,
+                'historial_interno' => $histInterno,
+                'api_warning'       => $apiWarning,
+            ], JSON_INVALID_UTF8_SUBSTITUTE | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+            exit;
+        } catch (Throwable $e) {
+            error_log('LogisticaController::consultarEventosDovExpress error: ' . $e->getMessage());
+            ob_clean();
+            http_response_code(500);
+            echo json_encode([
+                'ok'      => false,
+                'success' => false,
+                'message' => $e->getMessage(),
+            ], JSON_UNESCAPED_UNICODE);
+            exit;
+        }
+    }
+
+    /**
+     * POST logistica/dovexpress/aplicar-estados
+     * Aplica en PaqueteMaster los estados seleccionados/homologados de DovExpress,
+     * protegiendo estados entregados, registrando historial + auditoría + notificaciones y webhooks salientes.
+     */
+    public function aplicarEstadosDovExpress(): void
+    {
+        ob_start();
+        header('Content-Type: application/json; charset=utf-8');
+        $ctx = $this->requireDovExpressContext(true);
+        $db      = $ctx['db'];
+        $userId  = $ctx['userId'];
+        $isAdmin = $ctx['isAdmin'];
+
+        require_once __DIR__ . '/../services/DovExpressWebhookAndSyncService.php';
+        require_once __DIR__ . '/../modelo/auditoria.php';
+        require_once __DIR__ . '/../modelo/webhook.php';
+        require_once __DIR__ . '/../utils/LogisticaNotifHelper.php';
+
+        try {
+            $body    = json_decode(file_get_contents('php://input'), true) ?: $_POST;
+            $cambios = is_array($body['cambios'] ?? null) ? $body['cambios'] : [];
+            if (empty($cambios)) {
+                ob_clean();
+                echo json_encode([
+                    'ok'      => false,
+                    'success' => false,
+                    'message' => 'Selecciona al menos un pedido para aplicar cambios.',
+                ], JSON_UNESCAPED_UNICODE);
+                exit;
+            }
+
+            [$provider, $provRow] = $this->instanciarDovExpressProvider($db);
+            $idProvDov = (int)$provRow['id'];
+            $slugProv  = strtolower(trim((string)($provRow['slug'] ?? 'dovexpress'))) ?: 'dovexpress';
+            [, $estadosById] = $this->obtenerEstadosInternosCatalogo($db);
+            $statusMap = $this->cargarMapaHomologacionDovExpress($db, $slugProv);
+
+            $actualizados = 0;
+            $notificados  = 0;
+            $errores      = [];
+
+            foreach ($cambios as $item) {
+                $idPedido = (int)($item['id_pedido'] ?? 0);
+                if ($idPedido <= 0) {
+                    continue;
+                }
+
+                $ped = $this->obtenerPedidoDovExpressAutorizado($db, $idPedido, $idProvDov, $userId, $isAdmin);
+                if (!$ped) {
+                    $errores[] = "Pedido #{$idPedido}: sin acceso o no vinculado a DovExpress.";
+                    continue;
+                }
+
+                $tracking = trim((string)($item['tracking_number'] ?? ''));
+                if ($tracking === '') {
+                    $tracking = trim((string)($ped['guia_dov'] ?? ''));
+                }
+                if ($tracking === '') {
+                    $tracking = trim((string)($ped['numero_traking'] ?? ''));
+                }
+                if ($tracking === '') {
+                    $tracking = trim((string)($ped['external_order_id'] ?? ''));
+                }
+
+                $idEstadoOverride = isset($item['id_estado_nuevo']) ? (int)$item['id_estado_nuevo'] : 0;
+                $codigoDov        = trim((string)($item['codigo_dov'] ?? ''));
+                $obsManual        = trim((string)($item['observaciones'] ?? ''));
+
+                if ($idEstadoOverride > 0) {
+                    if (!isset($estadosById[$idEstadoOverride])) {
+                        $errores[] = "Orden #{$ped['numero_orden']}: el estado seleccionado no existe.";
+                        continue;
+                    }
+                    if (!canTransitionFromDeliveredState((int)$ped['id_estado'], $idEstadoOverride)) {
+                        $errores[] = "Orden #{$ped['numero_orden']}: " . getDeliveredStateAdminOnlyMessage();
+                        continue;
+                    }
+
+                    if ($idEstadoOverride === (int)$ped['id_estado']) {
+                        $db->prepare("UPDATE forwarding_webhook_events SET procesado = 1 WHERE id_pedido = :pid AND id_provider = :prov AND procesado = 0")
+                           ->execute([':pid' => $idPedido, ':prov' => $idProvDov]);
+                        continue;
+                    }
+
+                    $obsCore = $obsManual !== ''
+                        ? $obsManual
+                        : ($codigoDov !== ''
+                            ? "[{$codigoDov}] Estado sincronizado desde panel de proveedor" . ($tracking !== '' ? " ({$tracking})" : '')
+                            : "Estado sincronizado desde panel de proveedor" . ($tracking !== '' ? " ({$tracking})" : ''));
+                    $obsClean = mb_substr("DovExpress [sync] → {$obsCore}", 0, 500, 'UTF-8');
+
+                    $estadoAnterior = (int)$ped['id_estado'];
+                    $changed        = false;
+
+                    $startedTx = false;
+                    try {
+                        $startedTx = !$db->inTransaction();
+                        if ($startedTx) {
+                            $db->beginTransaction();
+                        }
+                        $stLock = $db->prepare("SELECT id, id_estado FROM pedidos WHERE id = :id FOR UPDATE");
+                        $stLock->execute([':id' => $idPedido]);
+                        $pedLock = $stLock->fetch(PDO::FETCH_ASSOC);
+
+                        if (!$pedLock) {
+                            if ($startedTx && $db->inTransaction()) {
+                                $db->rollBack();
+                            }
+                            $errores[] = "Orden #{$ped['numero_orden']}: pedido no encontrado.";
+                            continue;
+                        }
+
+                        $estadoAnterior = (int)$pedLock['id_estado'];
+                        if (!canTransitionFromDeliveredState($estadoAnterior, $idEstadoOverride)) {
+                            if ($startedTx && $db->inTransaction()) {
+                                $db->rollBack();
+                            }
+                            $errores[] = "Orden #{$ped['numero_orden']}: " . getDeliveredStateAdminOnlyMessage();
+                            continue;
+                        }
+
+                        if ($estadoAnterior !== $idEstadoOverride) {
+                            try {
+                                $stVars = $db->prepare("SET @current_user_id = :uid, @current_observaciones = :obs");
+                                $stVars->execute([':uid' => $userId ?: 1, ':obs' => $obsClean]);
+                            } catch (Throwable $eVar) {}
+
+                            $db->prepare("UPDATE pedidos SET id_estado = :est WHERE id = :id")
+                               ->execute([':est' => $idEstadoOverride, ':id' => $idPedido]);
+
+                            try {
+                                $db->exec("SET @current_user_id = NULL, @current_observaciones = NULL");
+                            } catch (Throwable $eVar) {}
+
+                            $stChk = $db->prepare("
+                                SELECT id FROM pedidos_historial_estados
+                                WHERE id_pedido = :id_pedido AND id_estado_nuevo = :nvo
+                                  AND created_at >= (NOW() - INTERVAL 3 SECOND)
+                                ORDER BY id DESC LIMIT 1
+                            ");
+                            $stChk->execute([':id_pedido' => $idPedido, ':nvo' => $idEstadoOverride]);
+                            $histId = $stChk->fetchColumn();
+                            if ($histId) {
+                                $db->prepare("UPDATE pedidos_historial_estados SET observaciones = :obs, id_usuario = :usr WHERE id = :id")
+                                   ->execute([':obs' => $obsClean, ':usr' => $userId ?: 1, ':id' => (int)$histId]);
+                            } else {
+                                $db->prepare("
+                                    INSERT INTO pedidos_historial_estados (id_pedido, id_estado_anterior, id_estado_nuevo, id_usuario, observaciones, created_at)
+                                    VALUES (:id_pedido, :ant, :nvo, :usr, :obs, NOW())
+                                ")->execute([
+                                    ':id_pedido' => $idPedido,
+                                    ':ant'       => $estadoAnterior,
+                                    ':nvo'       => $idEstadoOverride,
+                                    ':usr'       => $userId ?: 1,
+                                    ':obs'       => $obsClean,
+                                ]);
+                            }
+                            $changed = true;
+                        }
+
+                        $db->prepare("UPDATE forwarding_webhook_events SET procesado = 1 WHERE id_pedido = :pid AND id_provider = :prov AND procesado = 0")
+                           ->execute([':pid' => $idPedido, ':prov' => $idProvDov]);
+
+                        if ($startedTx && $db->inTransaction()) {
+                            $db->commit();
+                        }
+                    } catch (Throwable $txEx) {
+                        if ($startedTx && $db->inTransaction()) {
+                            $db->rollBack();
+                        }
+                        $errores[] = "Orden #{$ped['numero_orden']}: " . $txEx->getMessage();
+                        continue;
+                    }
+
+                    if ($changed) {
+                        $nomEst = $estadosById[$idEstadoOverride] ?? 'Actualizado';
+                        try {
+                            AuditoriaModel::registrar(
+                                'pedidos',
+                                $idPedido,
+                                'actualizar',
+                                $userId ?: null,
+                                ['id_estado' => $estadoAnterior],
+                                ['id_estado' => $idEstadoOverride, 'dov_code' => $codigoDov !== '' ? $codigoDov : null, 'tracking' => $tracking, 'origen' => 'sync']
+                            );
+                        } catch (Throwable $auditEx) {}
+
+                        try {
+                            LogisticaNotifHelper::notificarPedido($idPedido, LogisticaNotifHelper::ACCION_ESTADO_CAMBIADO, $nomEst);
+                            $notificados++;
+                        } catch (Throwable $notifEx) {}
+
+                        try {
+                            if (class_exists('WebhookModel')) {
+                                WebhookModel::dispararPorPedidoId($idPedido, $idEstadoOverride, $obsClean);
+                            }
+                        } catch (Throwable $whEx) {}
+
+                        $actualizados++;
+                    }
+                } else {
+                    if ($provider->getApiKey() === '') {
+                        $errores[] = "Orden #{$ped['numero_orden']}: selecciona un estado o configura el api-key para consultar en vivo.";
+                        continue;
+                    }
+
+                    try {
+                        $orderData = $this->buscarOrdenEnDovExpress(
+                            $provider,
+                            (string)($ped['numero_orden'] ?? ''),
+                            $tracking,
+                            (string)($ped['uuid_dov'] ?? '')
+                        );
+                        if (!is_array($orderData)) {
+                            $errores[] = "Orden #{$ped['numero_orden']}: no localizada en DovExpress.";
+                            continue;
+                        }
+
+                        $currSt   = is_array($orderData['currentStatus'] ?? null) ? $orderData['currentStatus'] : null;
+                        $currCode = ($currSt && isset($currSt['code']) && $currSt['code'] !== null) ? (string)(int)$currSt['code'] : '';
+                        $sugIdApi = ($currCode !== '' && isset($statusMap[$currCode])) ? (int)$statusMap[$currCode]['id_estado_interno'] : 0;
+
+                        if ($sugIdApi > 0 && !canTransitionFromDeliveredState((int)$ped['id_estado'], $sugIdApi)) {
+                            $errores[] = "Orden #{$ped['numero_orden']}: " . getDeliveredStateAdminOnlyMessage();
+                            continue;
+                        }
+
+                        $syncRes = DovExpressWebhookAndSyncService::aplicarOrdenAPedido(
+                            $db,
+                            $provRow,
+                            $orderData,
+                            json_encode(['data' => $orderData], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) ?: '{}',
+                            'sync'
+                        );
+                        if (!empty($syncRes['status_updated'])) {
+                            $actualizados++;
+                        }
+                        if (!empty($syncRes['notified'])) {
+                            $notificados++;
+                        }
+                    } catch (Exception $eApi) {
+                        $errores[] = "Orden #{$ped['numero_orden']}: " . $eApi->getMessage();
+                    }
+                }
+            }
+
+            ob_clean();
+            echo json_encode([
+                'ok'           => $actualizados > 0 || empty($errores),
+                'success'      => $actualizados > 0 || empty($errores),
+                'actualizados' => $actualizados,
+                'notificados'  => $notificados,
+                'errores'      => $errores,
+                'message'      => $actualizados > 0
+                    ? "Se actualizaron {$actualizados} pedido(s) y se enviaron {$notificados} notificación(es)."
+                    : (empty($errores) ? 'Los pedidos seleccionados ya tenían el estado al día.' : implode(' | ', $errores)),
+            ], JSON_INVALID_UTF8_SUBSTITUTE | JSON_UNESCAPED_UNICODE);
+            exit;
+        } catch (Throwable $e) {
+            error_log('LogisticaController::aplicarEstadosDovExpress error: ' . $e->getMessage());
+            ob_clean();
+            http_response_code(500);
+            echo json_encode([
+                'ok'      => false,
+                'success' => false,
+                'message' => $e->getMessage(),
+            ], JSON_UNESCAPED_UNICODE);
+            exit;
+        }
+    }
 }
