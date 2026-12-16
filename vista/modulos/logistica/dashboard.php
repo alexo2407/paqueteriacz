@@ -120,6 +120,40 @@ if ($tieneC807) {
 // Verificar si el usuario actual tiene regla/pedidos asociados a MailAmericas El Salvador
 $tieneMailAmericasSV = tieneAccesoMailAmericasSV((int)($userId ?? 0));
 
+// Verificar si el usuario actual trabaja con la integración DovExpress Costa Rica
+$tieneDovExpress         = false;
+$dovResumen              = ['total' => 0, 'failed' => 0, 'paused' => 0, 'never_sent' => 0];
+$idsPedidosDovPendientes = [];
+$idsPedidosDovExitosos   = [];
+try {
+    require_once __DIR__ . '/../../../services/DovExpressPendingForwardingService.php';
+    if (!isset($dbTmp)) {
+        require_once __DIR__ . '/../../../modelo/conexion.php';
+        $dbTmp = (new Conexion())->conectar();
+    }
+    $uidDash   = (int)($userId ?? 0);
+    $isAdmDash = isSuperAdmin();
+    if ($isAdmDash) {
+        $stDovProv = $dbTmp->query("SELECT COUNT(*) FROM forwarding_providers WHERE (slug = 'dovexpress' OR slug LIKE '%dovexpress%') AND activo = 1");
+        $tieneDovExpress = ((int)$stDovProv->fetchColumn()) > 0;
+    } else {
+        $tieneDovExpress = tieneAccesoDovExpress($uidDash);
+    }
+
+    if ($tieneDovExpress) {
+        $dovResumen = DovExpressPendingForwardingService::contarPendientes($dbTmp, $uidDash, $isAdmDash);
+        $idsPagDash = array_values(array_unique(array_merge(
+            array_column($pedidosActivos ?: [], 'id'),
+            array_column($historialCompleto ?: [], 'id')
+        )));
+        $dovMapa = DovExpressPendingForwardingService::obtenerMapaEstadoPorPedidos($dbTmp, $idsPagDash);
+        $idsPedidosDovPendientes = $dovMapa['pendientes'];
+        $idsPedidosDovExitosos   = $dovMapa['exitosos'];
+    }
+} catch (Throwable $eDov) {
+    error_log("Error in dashboard DovExpress check: " . $eDov->getMessage());
+}
+
 
 // Colores semánticos por categoría funcional (hex + texto)
 // ORDEN IMPORTA: claves específicas primero (evita match prematuro)
@@ -374,6 +408,7 @@ include "vista/includes/header.php";
     $showNovedades  = ($activeTab === 'novedades')  ? 'active' : '';
     $showC807       = ($activeTab === 'c807')       ? 'active' : '';
     $showMlaSv      = ($activeTab === 'mailamericas_sv') ? 'active' : '';
+    $showDovExpress = ($activeTab === 'dovexpress') ? 'active' : '';
 
     $panePedidos    = ($activeTab === 'pedidos')    ? 'show active' : '';
     $paneUpdates    = ($activeTab === 'updates')    ? 'show active' : '';
@@ -382,6 +417,7 @@ include "vista/includes/header.php";
     $paneNovedades  = ($activeTab === 'novedades')  ? 'show active' : '';
     $paneC807       = ($activeTab === 'c807')       ? 'show active' : '';
     $paneMlaSv      = ($activeTab === 'mailamericas_sv') ? 'show active' : '';
+    $paneDovExpress = ($activeTab === 'dovexpress') ? 'show active' : '';
 
     // Usar el total de pedidos de la paginación, no solo los de la página actual
     $countActivos = $data['pagination']['total'] ?? count($pedidosActivos);
@@ -389,6 +425,44 @@ include "vista/includes/header.php";
     // Contar pedidos HL Express activos (para badge de novedades — se actualiza via AJAX)
     $countHLExpressActivos = count($idsPedidosHLExpress);
     ?>
+
+    <?php if ($tieneDovExpress): ?>
+        <!-- Alerta de Pedidos No Enviados por Reenvío (DovExpress) -->
+        <div id="dovExpressAlertBanner" class="alert alert-danger border-0 shadow-sm mb-4 <?= ((int)($dovResumen['total'] ?? 0) === 0) ? 'd-none' : '' ?>" style="border-left: 5px solid #dc3545 !important; background: linear-gradient(135deg, #fff5f5 0%, #fee2e2 100%);">
+            <div class="d-flex flex-column flex-lg-row align-items-lg-center justify-content-between gap-3">
+                <div class="d-flex align-items-start gap-3">
+                    <div class="rounded-circle bg-danger text-white d-flex align-items-center justify-content-center flex-shrink-0" style="width:44px;height:44px;">
+                        <i class="bi bi-exclamation-triangle-fill fs-5"></i>
+                    </div>
+                    <div>
+                        <h6 class="fw-bold text-danger mb-1">
+                            Alerta de Reenvío DovExpress: Tienes <span id="dovBannerTotal"><?= (int)$dovResumen['total'] ?></span> pedido(s) sin enviar
+                        </h6>
+                        <div class="small text-dark" id="dovBannerDesglose">
+                            <?php
+                            $partesDesglose = [];
+                            if ((int)$dovResumen['failed'] > 0) $partesDesglose[] = '<strong>' . (int)$dovResumen['failed'] . '</strong> con error de integración';
+                            if ((int)$dovResumen['never_sent'] > 0) $partesDesglose[] = '<strong>' . (int)$dovResumen['never_sent'] . '</strong> sin intento de envío';
+                            if ((int)$dovResumen['paused'] > 0) $partesDesglose[] = '<strong>' . (int)$dovResumen['paused'] . '</strong> retenido(s) en cola';
+                            echo !empty($partesDesglose) ? implode(' · ', $partesDesglose) : 'Revisa los datos faltantes para completar el reenvío.';
+                            ?>
+                        </div>
+                    </div>
+                </div>
+                <div class="d-flex flex-wrap gap-2 flex-shrink-0">
+                    <button type="button" class="btn btn-danger btn-sm fw-semibold" onclick="DovExpressReenvio.irATab()">
+                        <i class="bi bi-pencil-square me-1"></i>Ver y editar (<span id="dovBannerBtnCount"><?= (int)$dovResumen['total'] ?></span>)
+                    </button>
+                    <button type="button" class="btn btn-outline-success btn-sm fw-semibold bg-white" onclick="DovExpressReenvio.descargarExcel()">
+                        <i class="bi bi-file-earmark-excel me-1"></i>Descargar Excel
+                    </button>
+                    <button type="button" class="btn btn-primary btn-sm fw-semibold" onclick="DovExpressReenvio.abrirModalBulk()">
+                        <i class="bi bi-file-earmark-arrow-up me-1"></i>Importar Excel y Reenviar
+                    </button>
+                </div>
+            </div>
+        </div>
+    <?php endif; ?>
 
     <!-- Tabs -->
     <ul class="nav nav-pills mb-4 bg-light p-2 rounded border" id="pills-tab" role="tablist">
@@ -509,6 +583,24 @@ include "vista/includes/header.php";
                     <span>Estados MailAmericas</span>
                     <span class="badge rounded-pill text-white" id="badgeMlaSvCount"
                         style="background:#2563eb;">...</span>
+                </button>
+            </li>
+        <?php endif; ?>
+
+        <!-- Tab: Pedidos sin enviar / Reenvío DovExpress -->
+        <?php if ($tieneDovExpress): ?>
+            <li class="nav-item" role="presentation">
+                <button class="nav-link <?= $showDovExpress ?> d-flex align-items-center gap-2"
+                    id="pills-dovexpress-tab"
+                    data-bs-toggle="pill"
+                    data-bs-target="#pills-dovexpress"
+                    type="button"
+                    onclick="history.pushState(null, '', '?tab=dovexpress'); if (window.DovExpressReenvio) window.DovExpressReenvio.cargarLista(false);">
+                    <i class="bi bi-exclamation-octagon-fill <?= ((int)($dovResumen['total'] ?? 0) > 0) ? 'text-danger' : 'text-success' ?>" id="iconDovExpressTab"></i>
+                    <span>Reenvío DovExpress</span>
+                    <span class="badge rounded-pill <?= ((int)($dovResumen['total'] ?? 0) > 0) ? 'bg-danger' : 'bg-success' ?>" id="badgeDovExpressCount">
+                        <?= (int)($dovResumen['total'] ?? 0) ?>
+                    </span>
                 </button>
             </li>
         <?php endif; ?>
@@ -650,6 +742,19 @@ include "vista/includes/header.php";
                                             <?php if (in_array($p['id'], $idsPedidosHLExpress)): ?>
                                                 <span class="badge bg-dark text-white border ms-1" title="Integrado con HL Express">
                                                     <i class="bi bi-truck text-warning"></i>
+                                                </span>
+                                            <?php endif; ?>
+                                            <?php if ($tieneDovExpress && in_array((int)$p['id'], $idsPedidosDovPendientes, true)): ?>
+                                                <button type="button"
+                                                    class="btn btn-danger btn-sm py-0 px-2 ms-1 border-0"
+                                                    style="font-size:0.72rem;"
+                                                    onclick="if (window.DovExpressReenvio) window.DovExpressReenvio.editarPorId(<?= (int)$p['id'] ?>);"
+                                                    title="No enviado por reenvío a DovExpress — clic para corregir y reenviar">
+                                                    <i class="bi bi-exclamation-triangle-fill me-1"></i>Sin enviar (DovExpress)
+                                                </button>
+                                            <?php elseif ($tieneDovExpress && in_array((int)$p['id'], $idsPedidosDovExitosos, true)): ?>
+                                                <span class="badge bg-success text-white ms-1" title="Enviado exitosamente a DovExpress">
+                                                    <i class="bi bi-check-circle-fill me-1"></i>DovExpress
                                                 </span>
                                             <?php endif; ?>
                                         </div>
@@ -971,6 +1076,19 @@ include "vista/includes/header.php";
                                                 <i class="bi bi-truck text-warning"></i>
                                             </span>
                                         <?php endif; ?>
+                                        <?php if ($tieneDovExpress && in_array((int)$p['id'], $idsPedidosDovPendientes, true)): ?>
+                                            <button type="button"
+                                                class="btn btn-danger btn-sm py-0 px-1 ms-1 border-0"
+                                                style="font-size: 0.7rem;"
+                                                onclick="if (window.DovExpressReenvio) window.DovExpressReenvio.editarPorId(<?= (int)$p['id'] ?>);"
+                                                title="No enviado por reenvío a DovExpress — clic para corregir y reenviar">
+                                                <i class="bi bi-exclamation-triangle-fill me-1"></i>Sin enviar
+                                            </button>
+                                        <?php elseif ($tieneDovExpress && in_array((int)$p['id'], $idsPedidosDovExitosos, true)): ?>
+                                            <span class="badge bg-success text-white ms-1" style="font-size:0.7rem;" title="Enviado a DovExpress">
+                                                <i class="bi bi-check-circle-fill"></i> DovExpress
+                                            </span>
+                                        <?php endif; ?>
                                     </td>
                                     <td>
                                         <div><?= htmlspecialchars($p['destinatario']) ?></div>
@@ -1253,6 +1371,110 @@ include "vista/includes/header.php";
                 </table>
             </div>
         </div>
+
+        <?php if ($tieneDovExpress): ?>
+            <!-- TAB: PEDIDOS PENDIENTES DE REENVÍO DOVEXPRESS -->
+            <div class="tab-pane fade <?= $paneDovExpress ?>" id="pills-dovexpress" role="tabpanel">
+                <div class="card border-0 shadow-sm mb-4">
+                    <div class="card-header bg-white border-bottom pt-3 pb-3 d-flex justify-content-between align-items-center flex-wrap gap-2">
+                        <div class="d-flex align-items-center gap-2 flex-wrap">
+                            <i class="bi bi-exclamation-octagon-fill fs-5 text-danger"></i>
+                            <span class="fw-bold text-dark">Pedidos Pendientes de Reenvío — DovExpress</span>
+                            <span class="badge rounded-pill bg-danger" id="dovHeaderCount"><?= (int)$dovResumen['total'] ?></span>
+                        </div>
+                        <div class="d-flex flex-wrap gap-2 align-items-center">
+                            <button type="button" class="btn btn-sm btn-success fw-semibold" onclick="DovExpressReenvio.descargarExcel()">
+                                <i class="bi bi-file-earmark-excel me-1"></i>Descargar Excel para corregir
+                            </button>
+                            <button type="button" class="btn btn-sm btn-primary fw-semibold" onclick="DovExpressReenvio.abrirModalBulk()">
+                                <i class="bi bi-file-earmark-arrow-up me-1"></i>Importar Excel y Reenviar
+                            </button>
+                            <button type="button" class="btn btn-sm btn-warning fw-semibold d-none" id="btnDovReenviarSel" onclick="DovExpressReenvio.reenviarSeleccionados()">
+                                <i class="bi bi-send-check-fill me-1"></i>Reenviar seleccionados (<span id="dovSelCount">0</span>)
+                            </button>
+                            <button type="button" class="btn btn-sm btn-outline-secondary" onclick="DovExpressReenvio.cargarLista(true)">
+                                <i class="bi bi-arrow-clockwise" id="dovRefreshIcon"></i> Refrescar
+                            </button>
+                        </div>
+                    </div>
+
+                    <div class="card-body">
+                        <!-- KPI Cards clicables -->
+                        <div class="row g-2 mb-3">
+                            <div class="col-6 col-md-3">
+                                <div class="card p-2 text-center border dov-kpi-card border-primary shadow" style="cursor:pointer;" data-dov-tipo="todos" onclick="DovExpressReenvio.seleccionarTipo('todos')">
+                                    <div class="fs-4 fw-bold text-dark" id="dovKpiTotal"><?= (int)$dovResumen['total'] ?></div>
+                                    <div class="small text-muted">Todos sin enviar</div>
+                                </div>
+                            </div>
+                            <div class="col-6 col-md-3">
+                                <div class="card p-2 text-center border dov-kpi-card" style="cursor:pointer;" data-dov-tipo="failed" onclick="DovExpressReenvio.seleccionarTipo('failed')">
+                                    <div class="fs-4 fw-bold text-danger" id="dovKpiFailed"><?= (int)$dovResumen['failed'] ?></div>
+                                    <div class="small text-muted">Con error de integración</div>
+                                </div>
+                            </div>
+                            <div class="col-6 col-md-3">
+                                <div class="card p-2 text-center border dov-kpi-card" style="cursor:pointer;" data-dov-tipo="never_sent" onclick="DovExpressReenvio.seleccionarTipo('never_sent')">
+                                    <div class="fs-4 fw-bold text-secondary" id="dovKpiNeverSent"><?= (int)$dovResumen['never_sent'] ?></div>
+                                    <div class="small text-muted">Sin intento de envío</div>
+                                </div>
+                            </div>
+                            <div class="col-6 col-md-3">
+                                <div class="card p-2 text-center border dov-kpi-card" style="cursor:pointer;" data-dov-tipo="paused" onclick="DovExpressReenvio.seleccionarTipo('paused')">
+                                    <div class="fs-4 fw-bold text-warning" id="dovKpiPaused"><?= (int)$dovResumen['paused'] ?></div>
+                                    <div class="small text-muted">En cola / Pendientes</div>
+                                </div>
+                            </div>
+                        </div>
+
+                        <!-- Barra de filtros -->
+                        <div class="row g-2 align-items-end mb-3">
+                            <div class="col-md-5">
+                                <label class="form-label small fw-semibold mb-1">Buscar orden, destinatario, CP o error</label>
+                                <input type="text" class="form-control form-control-sm" id="dovFiltroSearch" placeholder="Ej: 1004, Escazú, postalCode..." onkeydown="if(event.key==='Enter'){event.preventDefault();DovExpressReenvio.cargarLista(true);}">
+                            </div>
+                            <div class="col-md-2">
+                                <label class="form-label small fw-semibold mb-1">Desde</label>
+                                <input type="date" class="form-control form-control-sm" id="dovFiltroDesde">
+                            </div>
+                            <div class="col-md-2">
+                                <label class="form-label small fw-semibold mb-1">Hasta</label>
+                                <input type="date" class="form-control form-control-sm" id="dovFiltroHasta">
+                            </div>
+                            <div class="col-md-3 text-md-end">
+                                <button type="button" class="btn btn-sm btn-primary w-100" onclick="DovExpressReenvio.cargarLista(true)">
+                                    <i class="bi bi-funnel me-1"></i>Filtrar
+                                </button>
+                            </div>
+                        </div>
+
+                        <div class="table-responsive">
+                            <table class="table table-hover align-middle mb-0">
+                                <thead class="table-light">
+                                    <tr>
+                                        <th style="width:36px;">
+                                            <input type="checkbox" class="form-check-input" id="dovChkAll" onchange="DovExpressReenvio.toggleSelectAll(this)">
+                                        </th>
+                                        <th># Orden / Destinatario</th>
+                                        <th>Dirección / Código Postal</th>
+                                        <th>Estado Reenvío</th>
+                                        <th>Feedback de Integración</th>
+                                        <th class="text-end">Acciones</th>
+                                    </tr>
+                                </thead>
+                                <tbody id="dovTablaBody">
+                                    <tr>
+                                        <td colspan="6" class="text-center text-muted py-4">
+                                            Selecciona esta pestaña o presiona <strong>Refrescar</strong> para ver el detalle de pedidos.
+                                        </td>
+                                    </tr>
+                                </tbody>
+                            </table>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        <?php endif; ?>
 
     </div>
 </div>
@@ -6039,4 +6261,11 @@ include "vista/includes/header.php";
             });
         })();
     </script>
+<?php endif; ?>
+
+<?php if ($tieneDovExpress): ?>
+    <?php
+    $dovPanelMode = 'dashboard';
+    include __DIR__ . '/partials/dovexpress_reenvio_panel.php';
+    ?>
 <?php endif; ?>

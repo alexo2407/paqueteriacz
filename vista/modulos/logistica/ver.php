@@ -49,6 +49,21 @@ if (!$esHLExpress) {
     } catch (Exception $eVer) { /* silently */ }
 }
 
+// Detectar estado de reenvío DovExpress para este pedido
+$dovEstadoPedido = null;
+$puedeGestionarDovVer = false;
+try {
+    require_once __DIR__ . '/../../../services/DovExpressPendingForwardingService.php';
+    if (!isset($dbVer)) {
+        $dbVer = (new Conexion())->conectar();
+    }
+    $userIdVer = (int)($_SESSION['idUsuario'] ?? $_SESSION['user_id'] ?? 0);
+    $puedeGestionarDovVer = isSuperAdmin() || tieneAccesoDovExpress($userIdVer);
+    $dovEstadoPedido = DovExpressPendingForwardingService::obtenerEstadoPedido($dbVer, (int)$pedido['id']);
+} catch (Throwable $eDovVer) {
+    error_log('logistica/ver DovExpress error: ' . $eDovVer->getMessage());
+}
+
 // Crear un mapa de ID => Nombre para registros antiguos
 $mapaEstados = [];
 foreach ($estadosDisponibles as $e) {
@@ -182,6 +197,21 @@ include("vista/includes/header.php");
                 </button>
             <?php endif; ?>
 
+            <?php if (($dovEstadoPedido['status'] ?? '') === 'sent'): ?>
+                <span class="badge bg-dark text-white fs-6 px-3 py-2 align-self-center">
+                    <i class="bi bi-check-circle-fill me-1 text-success"></i> DovExpress
+                </span>
+            <?php elseif (($dovEstadoPedido['status'] ?? '') === 'pending' && $puedeGestionarDovVer): ?>
+                <button type="button" class="btn btn-danger align-self-center"
+                        onclick="if (window.DovExpressReenvio && window._dovPedidoDetalle) DovExpressReenvio.abrirModalEditar(window._dovPedidoDetalle);">
+                    <i class="bi bi-pencil-square me-1"></i> Editar y Reenviar (DovExpress)
+                </button>
+                <button type="button" class="btn btn-outline-danger align-self-center"
+                        onclick="if (window.DovExpressReenvio) DovExpressReenvio.reenviarUno(<?= (int)$pedido['id'] ?>, '<?= htmlspecialchars((string)$pedido['numero_orden'], ENT_QUOTES) ?>');">
+                    <i class="bi bi-arrow-clockwise me-1"></i> Reintentar DovExpress
+                </button>
+            <?php endif; ?>
+
 
            <?php if ($hasCoords): ?>
                <button type="button" class="btn btn-success align-self-center" data-bs-toggle="modal" data-bs-target="#mapaModal">
@@ -210,6 +240,56 @@ include("vista/includes/header.php");
            </a>
         </div>
     </div>
+
+    <?php if (($dovEstadoPedido['status'] ?? '') === 'pending' && $puedeGestionarDovVer): ?>
+        <div class="alert alert-danger border-0 shadow-sm mb-4" style="border-left: 5px solid #dc3545 !important; background: linear-gradient(135deg, #fff5f5 0%, #fee2e2 100%);">
+            <div class="d-flex flex-column flex-lg-row align-items-lg-center justify-content-between gap-3">
+                <div class="d-flex align-items-start gap-3">
+                    <div class="rounded-circle bg-danger text-white d-flex align-items-center justify-content-center flex-shrink-0" style="width:42px;height:42px;">
+                        <i class="bi bi-exclamation-triangle-fill fs-5"></i>
+                    </div>
+                    <div>
+                        <div class="d-flex flex-wrap align-items-center gap-2 mb-1">
+                            <h6 class="fw-bold text-danger mb-0">Este pedido no fue enviado por reenvío a DovExpress</h6>
+                            <span class="badge bg-danger"><?= htmlspecialchars((string)($dovEstadoPedido['estado_reenvio_label'] ?? 'Pendiente')) ?></span>
+                            <?php if (!empty($dovEstadoPedido['http_status'])): ?>
+                                <span class="badge bg-dark">HTTP <?= (int)$dovEstadoPedido['http_status'] ?></span>
+                            <?php endif; ?>
+                        </div>
+                        <div class="small text-dark fw-semibold mb-1">
+                            <?= htmlspecialchars((string)($dovEstadoPedido['motivo_resumen'] ?? '')) ?>
+                        </div>
+                        <?php if (!empty($dovEstadoPedido['campos_sugeridos_labels'])): ?>
+                            <div class="d-flex flex-wrap gap-1 mt-1">
+                                <span class="small text-muted me-1">Campos sugeridos a corregir:</span>
+                                <?php foreach ($dovEstadoPedido['campos_sugeridos_labels'] as $lblSug): ?>
+                                    <span class="badge bg-warning text-dark"><?= htmlspecialchars((string)$lblSug) ?></span>
+                                <?php endforeach; ?>
+                            </div>
+                        <?php endif; ?>
+                        <?php if (!empty($dovEstadoPedido['respuesta_integracion']) && $dovEstadoPedido['respuesta_integracion'] !== ($dovEstadoPedido['motivo_resumen'] ?? '')): ?>
+                            <div class="mt-2">
+                                <a class="small text-danger fw-semibold text-decoration-underline" data-bs-toggle="collapse" href="#verDovRespTech">Ver respuesta técnica completa</a>
+                                <div class="collapse mt-1" id="verDovRespTech">
+                                    <pre class="bg-white border rounded p-2 small mb-0 text-dark" style="white-space:pre-wrap;max-height:130px;overflow:auto;"><?= htmlspecialchars((string)$dovEstadoPedido['respuesta_integracion']) ?></pre>
+                                </div>
+                            </div>
+                        <?php endif; ?>
+                    </div>
+                </div>
+                <div class="d-flex flex-wrap gap-2 flex-shrink-0">
+                    <button type="button" class="btn btn-danger btn-sm fw-semibold"
+                            onclick="if (window.DovExpressReenvio && window._dovPedidoDetalle) DovExpressReenvio.abrirModalEditar(window._dovPedidoDetalle);">
+                        <i class="bi bi-pencil-square me-1"></i>Corregir datos y Reenviar
+                    </button>
+                    <button type="button" class="btn btn-outline-success bg-white btn-sm fw-semibold"
+                            onclick="if (window.DovExpressReenvio) DovExpressReenvio.reenviarUno(<?= (int)$pedido['id'] ?>, '<?= htmlspecialchars((string)$pedido['numero_orden'], ENT_QUOTES) ?>');">
+                        <i class="bi bi-send-fill me-1"></i>Reintentar envío ahora
+                    </button>
+                </div>
+            </div>
+        </div>
+    <?php endif; ?>
 
     <div class="row">
         <!-- Columna Izquierda: Información -->
@@ -1674,3 +1754,13 @@ function reintentarForwardingHL() {
 <?php endif; ?>
 
 <?php include("vista/includes/footer.php"); ?>
+
+<?php if ($puedeGestionarDovVer && ($dovEstadoPedido['status'] ?? '') === 'pending'): ?>
+    <script>
+        window._dovPedidoDetalle = <?= json_encode($dovEstadoPedido, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT) ?>;
+    </script>
+    <?php
+    $dovPanelMode = 'detail';
+    include __DIR__ . '/partials/dovexpress_reenvio_panel.php';
+    ?>
+<?php endif; ?>

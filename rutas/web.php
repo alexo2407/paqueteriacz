@@ -1884,6 +1884,75 @@ if (isset($ruta[0]) && $ruta[0] === 'logistica' && isset($ruta[1]) && $ruta[1] =
 }
 
 // -----------------------
+// Rutas DovExpress (Pedidos pendientes de reenvío, edición individual y masiva Excel)
+// -----------------------
+if (isset($ruta[0]) && $ruta[0] === 'logistica' && isset($ruta[1]) && $ruta[1] === 'dovexpress') {
+    require_once __DIR__ . '/../controlador/logistica.php';
+    require_once __DIR__ . '/../utils/session.php';
+    require_once __DIR__ . '/../utils/permissions.php';
+    start_secure_session();
+
+    $sub    = $ruta[2] ?? '';
+    $method = $_SERVER['REQUEST_METHOD'] ?? 'GET';
+    $userId = (int)($_SESSION['idUsuario'] ?? $_SESSION['user_id'] ?? 0);
+
+    if ($userId <= 0 || (!tieneAccesoDovExpress($userId) && !isSuperAdmin())) {
+        if ($sub === 'exportar-excel') {
+            http_response_code(403);
+            echo 'No tienes permisos para acceder a este módulo.';
+        } else {
+            header('Content-Type: application/json; charset=utf-8', true, 403);
+            echo json_encode(['ok' => false, 'error' => 'No tienes permisos para acceder a este módulo.'], JSON_UNESCAPED_UNICODE);
+        }
+        exit;
+    }
+
+    $ctrl = new LogisticaController();
+
+    if ($method === 'GET') {
+        if ($sub === 'resumen') {
+            $ctrl->resumenPendientesDovExpress();
+            exit;
+        }
+        if ($sub === 'pendientes') {
+            $ctrl->listarPendientesDovExpress();
+            exit;
+        }
+        if ($sub === 'buscar-cp') {
+            $ctrl->buscarCpCostaRicaDovExpress();
+            exit;
+        }
+        if ($sub === 'exportar-excel') {
+            $ctrl->exportarPendientesDovExpressExcel();
+            exit;
+        }
+    }
+
+    if ($method === 'POST') {
+        if ($sub === 'actualizar-pedido') {
+            $ctrl->actualizarPedidoDovExpress();
+            exit;
+        }
+        if ($sub === 'reenviar') {
+            $ctrl->reenviarPedidosDovExpress();
+            exit;
+        }
+        if ($sub === 'bulk-preview') {
+            $ctrl->bulkDovExpressPreview();
+            exit;
+        }
+        if ($sub === 'bulk-commit') {
+            $ctrl->bulkDovExpressCommit();
+            exit;
+        }
+    }
+
+    header('Content-Type: application/json; charset=utf-8', true, 404);
+    echo json_encode(['ok' => false, 'error' => 'Endpoint DovExpress no encontrado.'], JSON_UNESCAPED_UNICODE);
+    exit;
+}
+
+// -----------------------
 // Manejo de Logística (POST a ?enlace=logistica/<accion>)
 // -----------------------
 if (isset($ruta[0]) && $ruta[0] === 'logistica' && $_SERVER['REQUEST_METHOD'] === 'POST') {

@@ -949,6 +949,80 @@ function canTransitionFromDeliveredState(
     return false;
 }
 
+/**
+ * Determina si el usuario actual (proveedor de mensajería o cliente con regla asociada)
+ * tiene acceso a la gestión de pedidos pendientes/fallidos de reenvío hacia DovExpress.
+ *
+ * Aplica cuando:
+ *  - El usuario tiene una regla activa hacia `dovexpress`, OR
+ *  - Es proveedor de mensajería que atiende pedidos de un cliente con regla `dovexpress` activa, OR
+ *  - Tiene pedidos con intentos previos en `forwarding_log` hacia un proveedor `dovexpress`.
+ *
+ * @param int|null $userId
+ * @return bool
+ */
+function tieneAccesoDovExpress($userId = null): bool {
+    $uid = (int)($userId ?: getCurrentUserId());
+    if ($uid <= 0) {
+        return false;
+    }
+
+    static $cacheDov = [];
+    if (isset($cacheDov[$uid])) {
+        return $cacheDov[$uid];
+    }
+
+    try {
+        require_once __DIR__ . '/../modelo/conexion.php';
+        $db = (new Conexion())->conectar();
+        $stmt = $db->prepare("
+            SELECT 1 FROM (
+                SELECT 1
+                FROM forwarding_rules r
+                INNER JOIN forwarding_providers p ON p.id = r.id_provider
+                WHERE (p.slug = 'dovexpress' OR p.slug LIKE '%dovexpress%')
+                  AND p.activo = 1
+                  AND r.activo = 1
+                  AND r.id_cliente = :u1
+
+                UNION
+
+                SELECT 1
+                FROM pedidos ped
+                INNER JOIN forwarding_rules r2 ON r2.id_cliente = ped.id_cliente
+                INNER JOIN forwarding_providers p2 ON p2.id = r2.id_provider
+                WHERE (p2.slug = 'dovexpress' OR p2.slug LIKE '%dovexpress%')
+                  AND p2.activo = 1
+                  AND r2.activo = 1
+                  AND ped.id_proveedor = :u2
+
+                UNION
+
+                SELECT 1
+                FROM pedidos ped3
+                INNER JOIN forwarding_log fl3 ON fl3.id_pedido = ped3.id
+                INNER JOIN forwarding_providers p3 ON p3.id = fl3.id_provider
+                WHERE (p3.slug = 'dovexpress' OR p3.slug LIKE '%dovexpress%')
+                  AND (ped3.id_proveedor = :u3 OR ped3.id_cliente = :u4)
+                LIMIT 1
+            ) sub
+            LIMIT 1
+        ");
+        $stmt->execute([
+            ':u1' => $uid,
+            ':u2' => $uid,
+            ':u3' => $uid,
+            ':u4' => $uid,
+        ]);
+        $cacheDov[$uid] = (bool)$stmt->fetchColumn();
+        return $cacheDov[$uid];
+    } catch (\Throwable $t) {
+        error_log("tieneAccesoDovExpress error: " . $t->getMessage());
+        $cacheDov[$uid] = false;
+        return false;
+    }
+}
+
 
 
 
