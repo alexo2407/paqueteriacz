@@ -618,27 +618,26 @@ if (!empty($fechaEntregaRaw)) {
                                         <dt>Dirección Completa</dt>
                                         <dd class="p-2 bg-white rounded border border-light"><?= htmlspecialchars($pedido['direccion'] ?? '—') ?></dd>
                                     </div>
-                                    <?php if (empty($pedido['codigo_postal'])): ?>
-                                    <!-- Campos de dirección especial (pedidos sin código postal homologado) -->
-                                    <?php if (!empty($pedido['departmentName'])): ?>
+                                    <!-- Campos de dirección especial (sin duplicar los ya resueltos arriba) -->
+                                    <?php if (!empty($pedido['departmentName']) && (!$nomDepto || strcasecmp(trim((string)$nomDepto), trim((string)$pedido['departmentName'])) !== 0)): ?>
                                     <div class="col-6">
                                         <dt>Departamento</dt>
                                         <dd><?= htmlspecialchars($pedido['departmentName']) ?></dd>
                                     </div>
                                     <?php endif; ?>
-                                    <?php if (!empty($pedido['municipalitiesName'])): ?>
+                                    <?php if (!empty($pedido['municipalitiesName']) && (!$nomMuni || strcasecmp(trim((string)$nomMuni), trim((string)$pedido['municipalitiesName'])) !== 0)): ?>
                                     <div class="col-6">
                                         <dt>Municipio</dt>
                                         <dd><?= htmlspecialchars($pedido['municipalitiesName']) ?></dd>
                                     </div>
                                     <?php endif; ?>
-                                    <?php if (!empty($pedido['postalCode'])): ?>
+                                    <?php if (empty($pedido['codigo_postal']) && !empty($pedido['postalCode'])): ?>
                                     <div class="col-6">
                                         <dt>Código Postal</dt>
                                         <dd><?= htmlspecialchars($pedido['postalCode']) ?></dd>
                                     </div>
                                     <?php endif; ?>
-                                    <?php if (!empty($pedido['Location'])): ?>
+                                    <?php if (!empty($pedido['Location']) && (!$nomBarrio || strcasecmp(trim((string)$nomBarrio), trim((string)$pedido['Location'])) !== 0)): ?>
                                     <div class="col-6">
                                         <dt>Ubicación</dt>
                                         <dd><?= htmlspecialchars($pedido['Location']) ?></dd>
@@ -658,7 +657,6 @@ if (!empty($fechaEntregaRaw)) {
                                         <dt>Courier Service</dt>
                                         <dd><?= htmlspecialchars(getDisplayCourierName($pedido['courier_service']) ?? '') ?></dd>
                                     </div>
-                                    <?php endif; ?>
                                     <?php endif; ?>
                                     <div class="col-12 mb-0">
                                         <dt>Coordenadas</dt>

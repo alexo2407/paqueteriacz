@@ -31,7 +31,8 @@ class PedidoApiController
         // Guardar copia del request original del cliente (antes de auto-asignaciones)
         $requestOriginal = $jsonData;
 
-        $data = $jsonData;
+        // Normalización permisiva de entrada (aliases, strings vacíos, tipos, fechas, flags)
+        $data = $this->normalizarEntrada($jsonData);
 
         // Autocompletar ubicación desde código postal antes de validar
         $this->autoCompletarDesdeCP($data);
@@ -195,6 +196,9 @@ class PedidoApiController
         foreach ($payload['pedidos'] as $pedido) {
             // Guardar copia del request original de este pedido
             $requestOriginal = $pedido;
+
+            // Normalización permisiva de entrada (aliases, strings vacíos, tipos, fechas, flags)
+            $pedido = $this->normalizarEntrada($pedido);
 
             $itemResult = ['numero_orden' => $pedido['numero_orden'] ?? null, 'success' => false];
 
@@ -443,11 +447,13 @@ class PedidoApiController
                     }
                 }
 
-                // 2.2 Deducción Inversa por Municipio (si enviaron la ciudad en municipalitiesName, departmentName o municipio)
+                // 2.2 Deducción Inversa por Municipio (si enviaron la ciudad en municipalitiesName, departmentName, municipio o Location)
                 $candidatosMuni = [];
                 if (!empty($data['municipalitiesName'])) $candidatosMuni[] = trim($data['municipalitiesName']);
                 if (!empty($data['departmentName']))     $candidatosMuni[] = trim($data['departmentName']);
                 if (!empty($data['municipio']))          $candidatosMuni[] = trim($data['municipio']);
+                if (!empty($data['Location']))           $candidatosMuni[] = trim($data['Location']);
+                $candidatosMuni = array_values(array_unique($candidatosMuni));
 
                 foreach ($candidatosMuni as $candMuni) {
                     $sqlM = "SELECT m.id, m.id_departamento, d.id_pais 
@@ -580,6 +586,278 @@ class PedidoApiController
     }
 
     /**
+     * Normaliza el payload de creación de pedido de forma idempotente para tolerar
+     * variaciones comunes de tipo/formato sin relajar validaciones de negocio.
+     *
+     * @param array $data
+     * @return array
+     */
+    public function normalizarEntrada(array $data): array
+    {
+        // 1. Alias de dirección canónicos (solo si la clave destino no viene informada)
+        $aliasMap = [
+            'municipalityName' => 'municipalitiesName',
+            'location'         => 'Location',
+            'entre_calles'     => 'betweenStreets',
+        ];
+        foreach ($aliasMap as $src => $dst) {
+            if (array_key_exists($src, $data)) {
+                $srcVal = is_string($data[$src]) ? trim($data[$src]) : $data[$src];
+                $dstMissing = !array_key_exists($dst, $data)
+                    || $data[$dst] === null
+                    || (is_string($data[$dst]) && trim($data[$dst]) === '');
+                if ($dstMissing && $srcVal !== null && $srcVal !== '') {
+                    $data[$dst] = $srcVal;
+                }
+            }
+        }
+
+        // 2. Strings vacíos / solo espacios -> null en campos de texto opcionales
+        $optionalTextFields = [
+            'betweenStreets', 'entre_calles', 'Location', 'location',
+            'departmentName', 'municipalitiesName', 'municipalityName',
+            'postalCode', 'codigo_postal', 'zona', 'code_city', 'courier_service',
+            'municipio_nombre', 'barrio_nombre', 'fecha_entrega',
+            'correo', 'email', 'observaciones_combo', 'unidad_peso', 'coordenadas',
+        ];
+        foreach ($optionalTextFields as $key) {
+            if (array_key_exists($key, $data) && is_string($data[$key])) {
+                $t = trim($data[$key]);
+                $data[$key] = ($t === '') ? null : $t;
+            }
+        }
+
+        // 3. IDs numéricos obligatorios: conservar '' o inválidos para que validar() los reporte
+        foreach (['numero_orden', 'id_cliente', 'id_proveedor'] as $reqIntField) {
+            if (array_key_exists($reqIntField, $data) && is_string($data[$reqIntField])) {
+                $t = trim($data[$reqIntField]);
+                if (filter_var($t, FILTER_VALIDATE_INT) !== false) {
+                    $data[$reqIntField] = (int)$t;
+                } else {
+                    $data[$reqIntField] = $t;
+                }
+            }
+        }
+
+        // 4. IDs numéricos opcionales: '' -> null, entero válido -> int
+        $optIntFields = [
+            'id_pais', 'id_departamento', 'id_municipio', 'id_barrio',
+            'id_moneda', 'id_vendedor', 'id_codigo_postal',
+            'producto_id', 'id_producto', 'cantidad', 'cantidad_devuelta',
+        ];
+        foreach ($optIntFields as $optIntField) {
+            if (array_key_exists($optIntField, $data) && is_string($data[$optIntField])) {
+                $t = trim($data[$optIntField]);
+                if ($t === '') {
+                    $data[$optIntField] = null;
+                } elseif (filter_var($t, FILTER_VALIDATE_INT) !== false) {
+                    $data[$optIntField] = (int)$t;
+                } else {
+                    $data[$optIntField] = $t;
+                }
+            }
+        }
+
+        // Alias top-level de producto (id_producto -> producto_id)
+        if ((!isset($data['producto_id']) || $data['producto_id'] === '' || $data['producto_id'] === null)
+            && isset($data['id_producto']) && $data['id_producto'] !== '' && $data['id_producto'] !== null) {
+            $data['producto_id'] = $data['id_producto'];
+        }
+
+        // 5. Campos decimales obligatorios
+        foreach (['precio_total_local'] as $reqDecField) {
+            if (array_key_exists($reqDecField, $data) && is_string($data[$reqDecField])) {
+                $t = trim($data[$reqDecField]);
+                if ($t !== '' && is_numeric($t)) {
+                    $data[$reqDecField] = (float)$t;
+                } else {
+                    $data[$reqDecField] = $t;
+                }
+            }
+        }
+
+        // 6. Campos decimales opcionales
+        $optDecFields = [
+            'precio_total_usd', 'tasa_conversion_usd', 'precio_local', 'precio_usd',
+            'precio', 'precio_unitario', 'descuento_porcentaje', 'descuento',
+            'peso', 'latitud', 'longitud',
+        ];
+        foreach ($optDecFields as $optDecField) {
+            if (array_key_exists($optDecField, $data) && is_string($data[$optDecField])) {
+                $t = trim($data[$optDecField]);
+                if ($t === '') {
+                    $data[$optDecField] = null;
+                } elseif (is_numeric($t)) {
+                    $data[$optDecField] = (float)$t;
+                } else {
+                    $data[$optDecField] = $t;
+                }
+            }
+        }
+
+        // 7. Arreglo productos: normalizar aliases y tipos numéricos por línea
+        if (isset($data['productos']) && is_array($data['productos'])) {
+            foreach ($data['productos'] as $i => &$pi) {
+                if (!is_array($pi)) {
+                    continue;
+                }
+                if (!isset($pi['producto_id']) || $pi['producto_id'] === '' || $pi['producto_id'] === null) {
+                    if (isset($pi['id_producto']) && $pi['id_producto'] !== '' && $pi['id_producto'] !== null) {
+                        $pi['producto_id'] = $pi['id_producto'];
+                    } elseif (isset($pi['id']) && $pi['id'] !== '' && $pi['id'] !== null) {
+                        $pi['producto_id'] = $pi['id'];
+                    }
+                }
+                if (!isset($pi['cantidad']) || $pi['cantidad'] === '' || $pi['cantidad'] === null) {
+                    if (isset($pi['qty']) && $pi['qty'] !== '' && $pi['qty'] !== null) {
+                        $pi['cantidad'] = $pi['qty'];
+                    } elseif (isset($pi['cantidad_producto']) && $pi['cantidad_producto'] !== '' && $pi['cantidad_producto'] !== null) {
+                        $pi['cantidad'] = $pi['cantidad_producto'];
+                    }
+                }
+                foreach (['producto_id', 'cantidad', 'cantidad_devuelta'] as $intKey) {
+                    if (array_key_exists($intKey, $pi) && is_string($pi[$intKey])) {
+                        $t = trim($pi[$intKey]);
+                        if ($t === '') {
+                            $pi[$intKey] = ($intKey === 'cantidad_devuelta') ? 0 : '';
+                        } elseif (filter_var($t, FILTER_VALIDATE_INT) !== false) {
+                            $pi[$intKey] = (int)$t;
+                        } else {
+                            $pi[$intKey] = $t;
+                        }
+                    }
+                }
+                foreach (['precio_unitario', 'precio_usd', 'precio', 'descuento_porcentaje', 'descuento'] as $decKey) {
+                    if (array_key_exists($decKey, $pi) && is_string($pi[$decKey])) {
+                        $t = trim($pi[$decKey]);
+                        if ($t === '') {
+                            unset($pi[$decKey]);
+                        } elseif (is_numeric($t)) {
+                            $pi[$decKey] = (float)$t;
+                        } else {
+                            $pi[$decKey] = $t;
+                        }
+                    }
+                }
+            }
+            unset($pi);
+        }
+
+        // 8. Flags binarios
+        foreach (['es_combo', 'cortesia', 'permitir_precio_cero', 'precio_cero', 'requiere_productos'] as $flag) {
+            if (array_key_exists($flag, $data) && $data[$flag] !== null) {
+                $data[$flag] = $this->normalizarFlagBinario($data[$flag]);
+            }
+        }
+
+        // 9. Fecha de entrega
+        if (array_key_exists('fecha_entrega', $data) && $data['fecha_entrega'] !== null) {
+            $data['fecha_entrega'] = $this->normalizarFechaEntrega($data['fecha_entrega']);
+        }
+
+        return $data;
+    }
+
+    /**
+     * Normaliza flags binarios (bool, int o texto sí/no/true/false) a 0 o 1 cuando es posible.
+     *
+     * @param mixed $val
+     * @return mixed
+     */
+    private function normalizarFlagBinario($val)
+    {
+        if (is_bool($val)) {
+            return $val ? 1 : 0;
+        }
+        if (is_int($val)) {
+            return $val;
+        }
+        if (is_string($val)) {
+            $v = strtolower(trim($val));
+            if ($v === '') {
+                return '';
+            }
+            if (in_array($v, ['1', 'true', 'yes', 'si', 'sí'], true)) {
+                return 1;
+            }
+            if (in_array($v, ['0', 'false', 'no'], true)) {
+                return 0;
+            }
+            return $val;
+        }
+        return $val;
+    }
+
+    /**
+     * Normaliza formatos comunes de fecha de entrega hacia YYYY-MM-DD sin alterar la fecha calendario.
+     *
+     * @param mixed $val
+     * @return mixed
+     */
+    public function normalizarFechaEntrega($val)
+    {
+        if (!is_string($val)) {
+            return $val;
+        }
+        $raw = trim($val);
+        if ($raw === '') {
+            return null;
+        }
+
+        // YYYY-MM-DD
+        if (preg_match('/^(\d{4})-(\d{2})-(\d{2})$/', $raw, $m) === 1
+            && checkdate((int)$m[2], (int)$m[3], (int)$m[1])) {
+            return $raw;
+        }
+
+        // ISO-8601 o datetime (YYYY-MM-DDTHH:MM... o YYYY-MM-DD HH:MM...) sin conversión de zona horaria
+        if (preg_match('/^(\d{4})-(\d{2})-(\d{2})[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?$/', $raw, $m) === 1
+            && checkdate((int)$m[2], (int)$m[3], (int)$m[1])) {
+            return "{$m[1]}-{$m[2]}-{$m[3]}";
+        }
+
+        // YYYY/MM/DD
+        if (preg_match('/^(\d{4})\/(\d{1,2})\/(\d{1,2})$/', $raw, $m) === 1
+            && checkdate((int)$m[2], (int)$m[3], (int)$m[1])) {
+            return sprintf('%04d-%02d-%02d', (int)$m[1], (int)$m[2], (int)$m[3]);
+        }
+
+        // DD/MM/YYYY o DD-MM-YYYY
+        if (preg_match('/^(\d{1,2})[\/-](\d{1,2})[\/-](\d{4})$/', $raw, $m) === 1
+            && checkdate((int)$m[2], (int)$m[1], (int)$m[3])) {
+            return sprintf('%04d-%02d-%02d', (int)$m[3], (int)$m[2], (int)$m[1]);
+        }
+
+        return $raw;
+    }
+
+    /**
+     * Parsea una cadena de coordenadas "lat,lng" o "lat;lng" en [float $lat, float $lng].
+     *
+     * @param mixed $raw
+     * @return array|null
+     */
+    private function parsearCoordenadasString($raw): ?array
+    {
+        if ($raw === null || !is_scalar($raw)) {
+            return null;
+        }
+        $str = trim((string)$raw);
+        if ($str === '') {
+            return null;
+        }
+
+        foreach ([',', ';'] as $sep) {
+            $parts = array_map('trim', explode($sep, $str));
+            if (count($parts) === 2 && is_numeric($parts[0]) && is_numeric($parts[1])) {
+                return [(float)$parts[0], (float)$parts[1]];
+            }
+        }
+
+        return null;
+    }
+
+    /**
      * Validar datos de pedido
      * 
      * @param array $data
@@ -587,6 +865,7 @@ class PedidoApiController
      */
     public function validar(array $data): array
     {
+        $data = $this->normalizarEntrada($data);
         $errores = [];
 
         // 1. Reglas con mensajes descriptivos por campo
@@ -709,8 +988,10 @@ class PedidoApiController
                 continue;
             }
 
+            $valStr = is_scalar($val) ? (string)$val : (string)json_encode($val);
+
             if (isset($config['numeric']) && !is_numeric($val)) {
-                $errores[$field] = isset($msgs['numeric']) ? sprintf($msgs['numeric'], $val) : "El campo '$field' debe ser numérico.";
+                $errores[$field] = isset($msgs['numeric']) ? sprintf($msgs['numeric'], $valStr) : "El campo '$field' debe ser numérico.";
                 continue;
             }
 
@@ -722,22 +1003,27 @@ class PedidoApiController
                 $errores[$field] = $msgs['min_val'] ?? "El campo '$field' debe ser mayor a 0.";
             }
 
-            if (isset($config['min_len']) && strlen(trim((string)$val)) < $config['min_len']) {
-                $errores[$field] = isset($msgs['min_len']) ? sprintf($msgs['min_len'], $val) : "El campo '$field' debe tener al menos {$config['min_len']} caracteres.";
+            if (isset($config['min_len']) && (!is_scalar($val) || strlen(trim((string)$val)) < $config['min_len'])) {
+                $errores[$field] = isset($msgs['min_len']) ? sprintf($msgs['min_len'], $valStr) : "El campo '$field' debe tener al menos {$config['min_len']} caracteres.";
             }
 
-            if (isset($config['max_len']) && strlen((string)$val) > $config['max_len']) {
+            if (isset($config['max_len']) && (!is_scalar($val) || strlen((string)$val) > $config['max_len'])) {
                 $errores[$field] = $msgs['max_len'] ?? "El campo '$field' no debe exceder los {$config['max_len']} caracteres.";
             }
 
-            if (isset($config['in']) && !in_array((int)$val, $config['in'], true)) {
-                $errores[$field] = isset($msgs['in']) ? sprintf($msgs['in'], $val) : "El campo '$field' solo acepta: " . implode(', ', $config['in']) . ".";
+            if (isset($config['in'])) {
+                $isValidIntLike = is_int($val)
+                    || is_bool($val)
+                    || (is_string($val) && preg_match('/^-?\d+$/', trim($val)) === 1);
+                if (!$isValidIntLike || !in_array((int)$val, $config['in'], true)) {
+                    $errores[$field] = isset($msgs['in']) ? sprintf($msgs['in'], $valStr) : "El campo '$field' solo acepta: " . implode(', ', $config['in']) . ".";
+                }
             }
 
             if (isset($config['date']) && !empty($val)) {
-                $d = DateTime::createFromFormat('Y-m-d', (string)$val);
+                $d = is_scalar($val) ? DateTime::createFromFormat('Y-m-d', (string)$val) : false;
                 if (!$d || $d->format('Y-m-d') !== (string)$val) {
-                    $errores[$field] = isset($msgs['date']) ? sprintf($msgs['date'], $val) : "El campo '$field' debe estar en formato YYYY-MM-DD.";
+                    $errores[$field] = isset($msgs['date']) ? sprintf($msgs['date'], $valStr) : "El campo '$field' debe estar en formato YYYY-MM-DD.";
                 }
             }
         }
@@ -929,12 +1215,12 @@ class PedidoApiController
             $longitud = null;
         }
 
-        // 2. Campo coordenadas "lat,lng" — segunda prioridad
+        // 2. Campo coordenadas "lat,lng" o "lat;lng" — segunda prioridad
         if (($latitud === null || $longitud === null) && !empty($data['coordenadas'])) {
-            $parts = array_map('trim', explode(',', $data['coordenadas']));
-            if (count($parts) === 2 && is_numeric($parts[0]) && is_numeric($parts[1])) {
-                $latitud  = (float)$parts[0];
-                $longitud = (float)$parts[1];
+            $coords = $this->parsearCoordenadasString($data['coordenadas']);
+            if ($coords !== null) {
+                $latitud  = $coords[0];
+                $longitud = $coords[1];
             }
         }
 
@@ -1246,12 +1532,12 @@ class PedidoApiController
             $lng = null;
         }
 
-        // 2. Campo coordenadas "lat,lng" — segunda prioridad
+        // 2. Campo coordenadas "lat,lng" o "lat;lng" — segunda prioridad
         if (($lat === null || $lng === null) && !empty($pedido['coordenadas'])) {
-            $parts = array_map('trim', explode(',', $pedido['coordenadas']));
-            if (count($parts) === 2 && is_numeric($parts[0]) && is_numeric($parts[1])) {
-                $lat = (float)$parts[0];
-                $lng = (float)$parts[1];
+            $coords = $this->parsearCoordenadasString($pedido['coordenadas']);
+            if ($coords !== null) {
+                $lat = $coords[0];
+                $lng = $coords[1];
             }
         }
 
@@ -1538,14 +1824,14 @@ class PedidoApiController
         if (array_key_exists('coordenadas', $data)) {
             $rawCoord = $data['coordenadas'];
             unset($data['coordenadas']);
-            if ($rawCoord !== null && trim((string)$rawCoord) !== '') {
-                $parts = array_map('trim', explode(',', (string)$rawCoord));
-                if (count($parts) === 2 && is_numeric($parts[0]) && is_numeric($parts[1])) {
+            if ($rawCoord !== null && (!is_scalar($rawCoord) || trim((string)$rawCoord) !== '')) {
+                $coords = $this->parsearCoordenadasString($rawCoord);
+                if ($coords !== null) {
                     if (!array_key_exists('latitud', $data)) {
-                        $data['latitud'] = (float)$parts[0];
+                        $data['latitud'] = $coords[0];
                     }
                     if (!array_key_exists('longitud', $data)) {
-                        $data['longitud'] = (float)$parts[1];
+                        $data['longitud'] = $coords[1];
                     }
                 } else {
                     $data['latitud'] = $rawCoord;
@@ -1569,6 +1855,13 @@ class PedidoApiController
     {
         $data = $this->normalizarAliasesEdicion($rawInput);
         $errores = [];
+
+        foreach (['betweenStreets', 'Location', 'departmentName', 'municipalitiesName', 'postalCode', 'codigo_postal', 'code_city', 'observaciones_combo'] as $optTextField) {
+            if (array_key_exists($optTextField, $data) && is_string($data[$optTextField])) {
+                $t = trim($data[$optTextField]);
+                $data[$optTextField] = ($t === '') ? null : $t;
+            }
+        }
 
         if (array_key_exists('destinatario', $data)) {
             $dest = trim((string)($data['destinatario'] ?? ''));
@@ -1624,6 +1917,8 @@ class PedidoApiController
         if (array_key_exists('fecha_entrega', $data)) {
             $fe = $data['fecha_entrega'] !== null ? trim((string)$data['fecha_entrega']) : '';
             if ($fe !== '') {
+                $feNorm = $this->normalizarFechaEntrega($fe);
+                $fe = is_string($feNorm) ? $feNorm : $fe;
                 $d = DateTime::createFromFormat('Y-m-d', $fe);
                 if (!$d || $d->format('Y-m-d') !== $fe) {
                     $errores['fecha_entrega'] = 'La fecha_entrega debe estar en formato YYYY-MM-DD.';
