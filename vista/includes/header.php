@@ -454,7 +454,7 @@
                 <i class="bi bi-bar-chart-line"></i> Reporte de Pedidos
             </a>
             <!-- ═══ Grupo Informes ═══ -->
-            <?php if ($isAdmin || !$isProveedor): ?>
+            <?php if (canViewInformes()): ?>
             <a href="#navInformes" class="nav-link d-flex align-items-center justify-content-between"
                data-bs-toggle="collapse" role="button"
                aria-expanded="<?= (strpos($_SERVER['REQUEST_URI'] ?? '', 'informes') !== false) ? 'true' : 'false' ?>"
@@ -482,7 +482,7 @@
                 </a>
                 <?php endif; ?>
             </div>
-            <?php endif; // Admin || !$isProveedor (Informes) ?>
+            <?php endif; // canViewInformes() (Informes) ?>
             <?php endif; // isAdmin || isProveedor || isCliente (Operaciones) ?>
 
             <?php if ($isRepartidor || $isAdmin): ?>

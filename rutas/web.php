@@ -1015,6 +1015,7 @@ if (isset($ruta[0]) && $ruta[0] === 'usuarios' && $_SERVER['REQUEST_METHOD'] ===
             'alias_courier' => !empty($_POST['alias_courier']) ? trim($_POST['alias_courier']) : null,
             'mostrar_tracking' => isset($_POST['mostrar_tracking']) ? 1 : 0,
             'puede_editar_pedidos' => isset($_POST['puede_editar_pedidos']) ? 1 : 0,
+            'mostrar_informes' => isset($_POST['mostrar_informes']) ? 1 : 0,
             'roles' => $rolesSeleccionados
         ];
 

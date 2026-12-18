@@ -278,6 +278,11 @@ $roleColors = [
                                         <i class="bi bi-pencil-square me-1"></i>Edita pedidos
                                     </span>
                                 <?php endif; ?>
+                                <?php if (!empty($usuario['mostrar_informes'])): ?>
+                                    <span class="badge bg-success-subtle text-success border border-success-subtle badge-role me-1" title="Tiene habilitado el menú de Informes">
+                                        <i class="bi bi-graph-up-arrow me-1"></i>Informes
+                                    </span>
+                                <?php endif; ?>
                             </td>
                             <td>
                                 <?php if ($activo): ?>

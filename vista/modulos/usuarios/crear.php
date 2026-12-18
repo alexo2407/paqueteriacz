@@ -352,6 +352,20 @@ $roleIcons = [
                                     </div>
                                 </div>
                             </div>
+
+                            <hr class="my-3 text-muted opacity-25">
+
+                            <div class="form-check form-switch p-0 d-flex align-items-start gap-3">
+                                <input class="form-check-input ms-0 mt-1" type="checkbox" role="switch" id="mostrar_informes" name="mostrar_informes" value="1" style="width:2.5rem;height:1.35rem;cursor:pointer;">
+                                <div>
+                                    <label class="form-check-label fw-bold text-dark mb-0" for="mostrar_informes" style="cursor:pointer;">
+                                        <i class="bi bi-graph-up-arrow text-primary me-1"></i>Permitir ver menú de Informes (usuarios tipo Cliente)
+                                    </label>
+                                    <div class="text-muted small mt-1">
+                                        Si está <strong>desactivado</strong> (por defecto), los usuarios con rol <strong>Cliente</strong> no verán el menú ni podrán acceder a los informes analíticos. Si lo <strong>activas</strong>, verá el menú de <strong>Informes</strong> (<em>Estatus de Órdenes</em>, <em>Efectividad por Región</em>, <em>Efectividad por Producto</em> y <em>Tendencia Semanal</em>) con los datos de sus propios pedidos.
+                                    </div>
+                                </div>
+                            </div>
                         </div>
                         <?php endif; ?>
 

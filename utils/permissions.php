@@ -1023,6 +1023,167 @@ function tieneAccesoDovExpress($userId = null): bool {
     }
 }
 
+/**
+ * Asegura que la columna `mostrar_informes` exista en la tabla `usuarios`
+ * con valor por defecto 0 (desactivado para usuarios tipo Cliente).
+ *
+ * @param \PDO $db
+ * @return void
+ */
+function ensureMostrarInformesColumn(\PDO $db): void {
+    static $checked = false;
+    if ($checked) {
+        return;
+    }
+    $checked = true;
+    try {
+        $stmt = $db->query("SHOW COLUMNS FROM usuarios LIKE 'mostrar_informes'");
+        if (!$stmt || !$stmt->fetch()) {
+            $db->exec("ALTER TABLE usuarios ADD COLUMN mostrar_informes TINYINT(1) NOT NULL DEFAULT 0 COMMENT '1 = usuario tipo Cliente puede ver el menú y los informes analíticos; 0 = oculto por defecto'");
+        }
+    } catch (\Throwable $e) {
+        // Silencioso en caso de permisos restringidos de DDL
+    }
+}
+
+/**
+ * Verifica si el usuario actual (o el indicado por $userId) puede ver el menú
+ * y acceder a los informes analíticos (/pedidos/informes/{estatus,region,producto,semana}).
+ *
+ * Nota sobre constantes históricas de roles (ver config/config.php):
+ * - ROL_ADMIN (1)     = 'Administrador' → siempre permitido.
+ * - ROL_PROVEEDOR (4) = 'Cliente' en BD → permitido solo si usuarios.mostrar_informes = 1.
+ * - ROL_CLIENTE (5)   = 'Proveedor' en BD → mantiene acceso actual (sin cambios).
+ * - Otros roles       → denegado.
+ *
+ * @param int|null $userId
+ * @param bool     $bypassCache
+ * @return bool
+ */
+function canViewInformes(?int $userId = null, bool $bypassCache = false): bool {
+    $currentUid = (int)getCurrentUserId();
+    $uid = (int)($userId ?: $currentUid);
+
+    if ($userId === null || $uid === $currentUid) {
+        if (isAdmin() || isSuperAdmin()) {
+            return true;
+        }
+    }
+
+    if ($uid <= 0) {
+        return false;
+    }
+
+    static $cacheInformes = [];
+    if (!$bypassCache && isset($cacheInformes[$uid])) {
+        return $cacheInformes[$uid];
+    }
+
+    try {
+        require_once __DIR__ . '/../modelo/conexion.php';
+        $db = (new Conexion())->conectar();
+        ensureMostrarInformesColumn($db);
+
+        $stmtRoles = $db->prepare("SELECT id_rol FROM usuarios_roles WHERE id_usuario = :id");
+        $stmtRoles->execute([':id' => $uid]);
+        $roleIds = array_map('intval', $stmtRoles->fetchAll(PDO::FETCH_COLUMN) ?: []);
+
+        if (empty($roleIds) && $uid === $currentUid) {
+            if (!empty($_SESSION['roles']) && is_array($_SESSION['roles'])) {
+                $roleIds = array_map('intval', $_SESSION['roles']);
+            } elseif (!empty($_SESSION['rol'])) {
+                $roleIds = [(int)$_SESSION['rol']];
+            }
+        }
+
+        $adminRoleId     = defined('ROL_ADMIN') ? (int)ROL_ADMIN : 1;
+        $clienteDbRoleId = defined('ROL_PROVEEDOR') ? (int)ROL_PROVEEDOR : 4; // 'Cliente' en BD
+        $provDbRoleId    = defined('ROL_CLIENTE') ? (int)ROL_CLIENTE : 5;     // 'Proveedor' en BD
+
+        $allowed = false;
+        if (in_array($adminRoleId, $roleIds, true)) {
+            $allowed = true;
+        } elseif (in_array($clienteDbRoleId, $roleIds, true)) {
+            $stmt = $db->prepare("SELECT mostrar_informes FROM usuarios WHERE id = :id LIMIT 1");
+            $stmt->execute([':id' => $uid]);
+            $val = $stmt->fetchColumn();
+            $allowed = ($val !== false && $val !== null && ((int)$val) === 1);
+            if ($uid === $currentUid && isset($_SESSION)) {
+                $_SESSION['mostrar_informes'] = $allowed ? 1 : 0;
+            }
+        } elseif (in_array($provDbRoleId, $roleIds, true)) {
+            $allowed = true;
+        }
+
+        $cacheInformes[$uid] = $allowed;
+        return $allowed;
+    } catch (\Throwable $e) {
+        error_log("canViewInformes error: " . $e->getMessage());
+        $cacheInformes[$uid] = false;
+        return false;
+    }
+}
+
+/**
+ * Aplica el filtro de propiedad (id_proveedor / id_cliente) en las consultas SQL
+ * de los informes analíticos de pedidos según el rol numérico en BD.
+ *
+ * @param \PDO  $db
+ * @param bool  $isAdmin
+ * @param bool  $isProveedorExt  true si tiene rol 5 ('Proveedor' en BD / ROL_CLIENTE) → p.id_proveedor
+ * @param bool  $isClienteExt    true si tiene rol 4 ('Cliente' en BD / ROL_PROVEEDOR) → p.id_cliente
+ * @param int   $currUserId
+ * @param int   $filterUserId    ID seleccionado por Admin en el filtro desplegable
+ * @param array $where
+ * @param array $params
+ * @return void
+ */
+function applyInformesOwnershipFilter(
+    \PDO $db,
+    bool $isAdmin,
+    bool $isProveedorExt,
+    bool $isClienteExt,
+    int $currUserId,
+    int $filterUserId,
+    array &$where,
+    array &$params
+): void {
+    $clienteDbRoleId = defined('ROL_PROVEEDOR') ? (int)ROL_PROVEEDOR : 4; // 'Cliente' en BD
+    $provDbRoleId    = defined('ROL_CLIENTE') ? (int)ROL_CLIENTE : 5;     // 'Proveedor' en BD
+
+    if ($isAdmin && $filterUserId > 0) {
+        $stmtRoles = $db->prepare("SELECT id_rol FROM usuarios_roles WHERE id_usuario = :id");
+        $stmtRoles->execute([':id' => $filterUserId]);
+        $targetRoles = array_map('intval', $stmtRoles->fetchAll(PDO::FETCH_COLUMN) ?: []);
+        $hasProv = in_array($provDbRoleId, $targetRoles, true);
+        $hasCli  = in_array($clienteDbRoleId, $targetRoles, true);
+
+        if ($hasProv && !$hasCli) {
+            $where[]                 = 'p.id_proveedor = :id_proveedor';
+            $params[':id_proveedor'] = $filterUserId;
+        } elseif ($hasCli && !$hasProv) {
+            $where[]               = 'p.id_cliente = :id_cliente';
+            $params[':id_cliente'] = $filterUserId;
+        } else {
+            $where[]                        = '(p.id_proveedor = :id_proveedor OR p.id_cliente = :id_cliente_filtro)';
+            $params[':id_proveedor']        = $filterUserId;
+            $params[':id_cliente_filtro']   = $filterUserId;
+        }
+    } elseif (!$isAdmin && $isProveedorExt && $isClienteExt) {
+        $where[]                 = '(p.id_proveedor = :id_proveedor OR p.id_cliente = :id_cliente)';
+        $params[':id_proveedor'] = $currUserId;
+        $params[':id_cliente']   = $currUserId;
+    } elseif (!$isAdmin && $isProveedorExt) {
+        $where[]                 = 'p.id_proveedor = :id_proveedor';
+        $params[':id_proveedor'] = $currUserId;
+    } elseif (!$isAdmin && $isClienteExt) {
+        $where[]               = 'p.id_cliente = :id_cliente';
+        $params[':id_cliente'] = $currUserId;
+    } elseif (!$isAdmin) {
+        $where[] = '1 = 0';
+    }
+}
+
 
 
 

@@ -31,9 +31,12 @@ class UsuarioModel {
         if (function_exists('ensurePuedeEditarPedidosColumn')) {
             ensurePuedeEditarPedidosColumn($db);
         }
+        if (function_exists('ensureMostrarInformesColumn')) {
+            ensureMostrarInformesColumn($db);
+        }
 
     // No dependas de usuarios.id_rol: los roles se obtienen exclusivamente desde usuarios_roles
-    $sql = "SELECT id, nombre, contrasena, mostrar_courier, alias_courier, mostrar_tracking, puede_editar_pedidos FROM usuarios WHERE email = :email";
+    $sql = "SELECT id, nombre, contrasena, mostrar_courier, alias_courier, mostrar_tracking, puede_editar_pedidos, mostrar_informes FROM usuarios WHERE email = :email";
         $stmt = $db->prepare($sql);
         $stmt->bindParam(':email', $email);
 
@@ -60,7 +63,8 @@ class UsuarioModel {
                 'mostrar_courier' => (int)($user['mostrar_courier'] ?? 0),
                 'alias_courier' => $user['alias_courier'] ?? null,
                 'mostrar_tracking' => (int)($user['mostrar_tracking'] ?? 0),
-                'puede_editar_pedidos' => (int)($user['puede_editar_pedidos'] ?? 0)
+                'puede_editar_pedidos' => (int)($user['puede_editar_pedidos'] ?? 0),
+                'mostrar_informes' => (int)($user['mostrar_informes'] ?? 0)
             ];
         }
 
@@ -106,7 +110,8 @@ class UsuarioModel {
                     'mostrar_courier' => (int)($user['mostrar_courier'] ?? 0),
                     'alias_courier' => $user['alias_courier'] ?? null,
                     'mostrar_tracking' => isset($user['mostrar_tracking']) ? (int)$user['mostrar_tracking'] : 1,
-                    'puede_editar_pedidos' => (int)($user['puede_editar_pedidos'] ?? 0)
+                    'puede_editar_pedidos' => (int)($user['puede_editar_pedidos'] ?? 0),
+                    'mostrar_informes' => (int)($user['mostrar_informes'] ?? 0)
                 ];
             }
         }
@@ -130,6 +135,9 @@ class UsuarioModel {
             if (function_exists('ensurePuedeEditarPedidosColumn')) {
                 ensurePuedeEditarPedidosColumn($db);
             }
+            if (function_exists('ensureMostrarInformesColumn')) {
+                ensureMostrarInformesColumn($db);
+            }
             $sql = "SELECT 
                         u.id,
                         u.nombre,
@@ -138,6 +146,7 @@ class UsuarioModel {
                         u.id_pais,
                         u.activo,
                         u.puede_editar_pedidos,
+                        u.mostrar_informes,
                         u.created_at,
                         p.nombre AS pais_nombre
                     FROM usuarios u
@@ -167,8 +176,11 @@ class UsuarioModel {
             if (function_exists('ensurePuedeEditarPedidosColumn')) {
                 ensurePuedeEditarPedidosColumn($db);
             }
+            if (function_exists('ensureMostrarInformesColumn')) {
+                ensureMostrarInformesColumn($db);
+            }
             // Evitar seleccionar u.id_rol: esquema migrado a pivot usuarios_roles
-            $stmt = $db->prepare('SELECT u.id, u.nombre, u.telefono, u.email, u.id_pais, u.activo, u.id_estado, u.mostrar_courier, u.alias_courier, u.mostrar_tracking, u.puede_editar_pedidos FROM usuarios u WHERE u.id = :id');
+            $stmt = $db->prepare('SELECT u.id, u.nombre, u.telefono, u.email, u.id_pais, u.activo, u.id_estado, u.mostrar_courier, u.alias_courier, u.mostrar_tracking, u.puede_editar_pedidos, u.mostrar_informes FROM usuarios u WHERE u.id = :id');
             $stmt->bindParam(':id', $id, PDO::PARAM_INT);
             $stmt->execute();
             return $stmt->fetch(PDO::FETCH_ASSOC) ?: null;
@@ -201,6 +213,9 @@ class UsuarioModel {
             }
             if (function_exists('ensurePuedeEditarPedidosColumn')) {
                 ensurePuedeEditarPedidosColumn($db);
+            }
+            if (function_exists('ensureMostrarInformesColumn')) {
+                ensureMostrarInformesColumn($db);
             }
 
             $fields = [];
@@ -270,6 +285,11 @@ class UsuarioModel {
             if (array_key_exists('puede_editar_pedidos', $data)) {
                 $fields[] = 'puede_editar_pedidos = :puede_editar_pedidos';
                 $params[':puede_editar_pedidos'] = [!empty($data['puede_editar_pedidos']) ? 1 : 0, PDO::PARAM_INT];
+            }
+
+            if (array_key_exists('mostrar_informes', $data)) {
+                $fields[] = 'mostrar_informes = :mostrar_informes';
+                $params[':mostrar_informes'] = [!empty($data['mostrar_informes']) ? 1 : 0, PDO::PARAM_INT];
             }
 
             if (!empty($data['contrasena'])) {
@@ -346,9 +366,12 @@ class UsuarioModel {
             if (function_exists('ensurePuedeEditarPedidosColumn')) {
                 ensurePuedeEditarPedidosColumn($db);
             }
+            if (function_exists('ensureMostrarInformesColumn')) {
+                ensureMostrarInformesColumn($db);
+            }
 
-            $sql = "INSERT INTO usuarios (nombre, email, contrasena, telefono, id_pais, activo, id_estado, mostrar_courier, alias_courier, mostrar_tracking, puede_editar_pedidos, created_at) 
-                    VALUES (:nombre, :email, :contrasena, :telefono, :id_pais, :activo, :id_estado, :mostrar_courier, :alias_courier, :mostrar_tracking, :puede_editar_pedidos, NOW())";
+            $sql = "INSERT INTO usuarios (nombre, email, contrasena, telefono, id_pais, activo, id_estado, mostrar_courier, alias_courier, mostrar_tracking, puede_editar_pedidos, mostrar_informes, created_at) 
+                    VALUES (:nombre, :email, :contrasena, :telefono, :id_pais, :activo, :id_estado, :mostrar_courier, :alias_courier, :mostrar_tracking, :puede_editar_pedidos, :mostrar_informes, NOW())";
             
             $stmt = $db->prepare($sql);
 
@@ -379,6 +402,9 @@ class UsuarioModel {
 
             $puedeEditarPedidos = isset($data['puede_editar_pedidos']) ? (int)$data['puede_editar_pedidos'] : 0;
             $stmt->bindValue(':puede_editar_pedidos', $puedeEditarPedidos, PDO::PARAM_INT);
+
+            $mostrarInformes = isset($data['mostrar_informes']) ? (int)$data['mostrar_informes'] : 0;
+            $stmt->bindValue(':mostrar_informes', $mostrarInformes, PDO::PARAM_INT);
 
             if ($stmt->execute()) {
                 $nuevoId = (int)$db->lastInsertId();

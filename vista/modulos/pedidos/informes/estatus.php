@@ -43,19 +43,59 @@ if ($isPublicLink) {
         exit;
     }
 
-    $stmtRol = $dbPub->prepare("SELECT id_rol FROM usuarios_roles WHERE id_usuario = :id LIMIT 1");
+    if (!canViewInformes($pubU)) {
+        echo '<!DOCTYPE html><html lang="es"><head><meta charset="UTF-8">
+        <meta name="viewport" content="width=device-width,initial-scale=1">
+        <title>Acceso Denegado</title>
+        <style>
+            body{margin:0;display:flex;align-items:center;justify-content:center;height:100vh;background:#0f172a;font-family:system-ui,sans-serif}
+            .card{background:#1e293b;padding:3rem 2.5rem;border-radius:16px;box-shadow:0 10px 30px rgba(0,0,0,.4);text-align:center;max-width:420px;width:90%;border-top:4px solid #ef4444}
+            h1{font-size:1.4rem;color:#f1f5f9;font-weight:700;margin-bottom:.5rem}
+            p{color:#94a3b8;font-size:.95rem;line-height:1.5}
+        </style></head><body>
+        <div class="card">
+            <div style="font-size:3rem;margin-bottom:1rem">🔒</div>
+            <h1>Acceso Denegado</h1>
+            <p>Este informe no está habilitado para esta cuenta.</p>
+        </div></body></html>';
+        exit;
+    }
+
+    $stmtRol = $dbPub->prepare("SELECT id_rol FROM usuarios_roles WHERE id_usuario = :id");
     $stmtRol->execute([':id' => $pubU]);
-    $pubRol = (int)$stmtRol->fetchColumn();
+    $pubRoles = array_map('intval', $stmtRol->fetchAll(PDO::FETCH_COLUMN) ?: []);
 
     $isAdmin        = false;
-    $isProveedorExt = ($pubRol == ROL_CLIENTE || $pubRol == ROL_PROVEEDOR);
+    $isProveedorExt = in_array(ROL_CLIENTE, $pubRoles, true);   // rol 5 ("Proveedor") → p.id_proveedor
+    $isClienteExt   = in_array(ROL_PROVEEDOR, $pubRoles, true); // rol 4 ("Cliente")   → p.id_cliente
     $currUserId     = $pubU;
     $db             = $dbPub;
 } else {
     require_login();
+    if (!canViewInformes()) {
+        set_flash('error', 'No tienes permisos para acceder al módulo de informes.');
+        while (ob_get_level() > 0) ob_end_clean();
+        $userRolesNames = $_SESSION['roles_nombres'] ?? [];
+        $sessionRolesFallback = array_map('intval', $_SESSION['roles'] ?? []);
+        if (empty($sessionRolesFallback) && !empty($_SESSION['rol'])) {
+            $sessionRolesFallback = [(int)$_SESSION['rol']];
+        }
+        if (in_array(ROL_NOMBRE_REPARTIDOR, $userRolesNames, true)) {
+            header('Location: ' . RUTA_URL . 'seguimiento/listar');
+        } elseif (in_array(ROL_PROVEEDOR, $sessionRolesFallback, true)) {
+            header('Location: ' . RUTA_URL . 'seguimiento/admin_tracking');
+        } else {
+            header('Location: ' . RUTA_URL . 'dashboard');
+        }
+        exit;
+    }
     $isAdmin        = isSuperAdmin();
-    $currRol        = $_SESSION['rol'] ?? 0;
-    $isProveedorExt = ($currRol == ROL_CLIENTE || $currRol == ROL_PROVEEDOR);
+    $sessionRoles   = array_map('intval', $_SESSION['roles'] ?? []);
+    if (empty($sessionRoles) && !empty($_SESSION['rol'])) {
+        $sessionRoles = [(int)$_SESSION['rol']];
+    }
+    $isProveedorExt = !$isAdmin && in_array(ROL_CLIENTE, $sessionRoles, true);   // rol 5 ("Proveedor") → p.id_proveedor
+    $isClienteExt   = !$isAdmin && in_array(ROL_PROVEEDOR, $sessionRoles, true); // rol 4 ("Cliente")   → p.id_cliente
     $currUserId     = getCurrentUserId();
     $db             = (new Conexion())->conectar();
 }
@@ -70,7 +110,7 @@ $currUserNombre     = $tokenRow['nombre'] ?? ($_SESSION['nombre'] ?? '');
 // ── Filtros ───────────────────────────────────────────────────────────────────
 $fechaDesde  = $_GET['fecha_desde'] ?? date('Y-m-01');
 $fechaHasta  = $_GET['fecha_hasta'] ?? date('Y-m-d');
-$idProveedor = (!$isAdmin && $isProveedorExt) ? $currUserId : (int)($_GET['id_proveedor'] ?? 0);
+$idProveedor = $isAdmin ? (int)($_GET['id_proveedor'] ?? 0) : 0;
 $export      = isset($_GET['export']) && $_GET['export'] === '1';
 
 // ── Catálogo de proveedores (solo Admin) ──────────────────────────────────────
@@ -89,15 +129,7 @@ if ($isAdmin) {
 $where  = ['p.fecha_ingreso BETWEEN :desde AND :hasta'];
 $params = [':desde' => $fechaDesde . ' 00:00:00', ':hasta' => $fechaHasta . ' 23:59:59'];
 
-if ($isAdmin && $idProveedor > 0) {
-    $where[]                 = 'p.id_proveedor = :id_proveedor';
-    $params[':id_proveedor'] = $idProveedor;
-} elseif ($isProveedorExt) {
-    $where[]                 = 'p.id_proveedor = :id_proveedor';
-    $params[':id_proveedor'] = $currUserId;
-} elseif (!$isAdmin) {
-    $where[] = '1 = 0';
-}
+applyInformesOwnershipFilter($db, $isAdmin, $isProveedorExt, $isClienteExt, (int)$currUserId, $idProveedor, $where, $params);
 
 $whereStr = 'WHERE ' . implode(' AND ', $where);
 
@@ -445,9 +477,9 @@ if ($export) {
 
                 <?php if ($isAdmin): ?>
                 <div class="col-md-3 col-12">
-                    <label class="form-label small fw-semibold mb-1"><i class="bi bi-person-badge"></i> Proveedor</label>
+                    <label class="form-label small fw-semibold mb-1"><i class="bi bi-person-badge"></i> Proveedor / Cliente</label>
                     <select name="id_proveedor" class="form-select form-select-sm">
-                        <option value="0">Todos los proveedores</option>
+                        <option value="0">Todos los proveedores / clientes</option>
                         <?php foreach ($proveedores as $prov): ?>
                         <option value="<?= $prov['id'] ?>" <?= $idProveedor == $prov['id'] ? 'selected' : '' ?>>
                             <?= htmlspecialchars($prov['nombre']) ?>
