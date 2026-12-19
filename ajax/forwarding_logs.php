@@ -12,6 +12,7 @@
 require_once __DIR__ . '/../config/config.php';
 require_once __DIR__ . '/../utils/session.php';
 require_once __DIR__ . '/../modelo/forwarding.php';
+require_once __DIR__ . '/../services/ForwardingScheduleService.php';
 
 start_secure_session();
 header('Content-Type: application/json');
@@ -28,8 +29,17 @@ if (!in_array(ROL_NOMBRE_ADMIN, $rolesNombres, true)) {
     exit;
 }
 
-// ── GET: descargar etiqueta o listar logs ─────────────────────────────────
+// ── GET: estado del scheduler, descargar etiqueta o listar logs ────────────
 if ($_SERVER['REQUEST_METHOD'] === 'GET') {
+    if (($_GET['action'] ?? '') === 'scheduler_status') {
+        $db = (new Conexion())->conectar();
+        echo json_encode([
+            'success' => true,
+            'status'  => ForwardingScheduleService::obtenerResumenEstado($db),
+        ]);
+        exit;
+    }
+
     if (($_GET['action'] ?? '') === 'descargar_etiqueta') {
         $logId = (int)($_GET['log_id'] ?? 0);
         if ($logId <= 0) {
@@ -99,13 +109,19 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET') {
     $logs  = ForwardingModel::obtenerLogs($filtros, $limit, $offset);
     $total = ForwardingModel::contarLogs($filtros);
 
-    echo json_encode([
+    $responsePayload = [
         'success' => true,
         'data'    => $logs,
         'total'   => $total,
         'limit'   => $limit,
         'offset'  => $offset,
-    ]);
+    ];
+    if (($_GET['include_status'] ?? '') === '1') {
+        $db = (new Conexion())->conectar();
+        $responsePayload['scheduler_status'] = ForwardingScheduleService::obtenerResumenEstado($db);
+    }
+
+    echo json_encode($responsePayload);
     exit;
 }
 
@@ -113,6 +129,120 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET') {
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $body   = json_decode(file_get_contents('php://input'), true) ?? [];
     $action = $body['action'] ?? $_POST['action'] ?? '';
+
+    // ── Estado del programador de cortes ───────────────────────────────────
+    if ($action === 'scheduler_status') {
+        $db = (new Conexion())->conectar();
+        echo json_encode([
+            'success' => true,
+            'status'  => ForwardingScheduleService::obtenerResumenEstado($db),
+        ]);
+        exit;
+    }
+
+    // ── Ejecutar cortes vencidos manualmente ahora ─────────────────────────
+    if ($action === 'run_scheduler_now') {
+        $db = (new Conexion())->conectar();
+        $idProvider = isset($body['id_provider']) && (int)$body['id_provider'] > 0 ? (int)$body['id_provider'] : null;
+        $summary = ForwardingScheduleService::procesarCortesVencidos($db, [
+            'limit'       => 100,
+            'id_provider' => $idProvider,
+        ]);
+        $summary['status'] = ForwardingScheduleService::obtenerResumenEstado($db);
+        echo json_encode($summary, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+        exit;
+    }
+
+    // ── Programar o reprogramar envíos a un corte específico ───────────────
+    if ($action === 'reschedule') {
+        $logIds = isset($body['ids']) ? (array)$body['ids'] : [];
+        if (empty($logIds) && !empty($body['id'])) {
+            $logIds = [(int)$body['id']];
+        }
+        $logIds = array_values(array_unique(array_filter(array_map('intval', $logIds), fn($v) => $v > 0)));
+        if (empty($logIds)) {
+            echo json_encode(['success' => false, 'message' => 'Selecciona al menos un envío válido.']);
+            exit;
+        }
+
+        $mode = ($body['mode'] ?? 'next_cutoff') === 'custom' ? 'custom' : 'next_cutoff';
+        $customLocal = trim((string)($body['scheduled_local'] ?? ''));
+        $customTz = trim((string)($body['timezone'] ?? ForwardingScheduleService::DEFAULT_TIMEZONE));
+
+        $customUtc = null;
+        if ($mode === 'custom') {
+            $customUtc = ForwardingScheduleService::parsearLocalAUtc($customLocal, $customTz);
+            if ($customUtc === null) {
+                echo json_encode(['success' => false, 'message' => 'Fecha/hora personalizada inválida.']);
+                exit;
+            }
+        }
+
+        try {
+            $db = (new Conexion())->conectar();
+            $placeholders = implode(',', array_fill(0, count($logIds), '?'));
+            $stmt = $db->prepare("
+                SELECT fl.id, fl.id_pedido, fl.id_rule, fl.status, fr.schedule_config
+                FROM forwarding_log fl
+                LEFT JOIN forwarding_rules fr ON fr.id = fl.id_rule
+                WHERE fl.id IN ($placeholders)
+                  AND fl.status IN ('scheduled', 'paused', 'failed', 'pending')
+            ");
+            $stmt->execute($logIds);
+            $rows = $stmt->fetchAll(PDO::FETCH_ASSOC) ?: [];
+
+            if (empty($rows)) {
+                echo json_encode(['success' => false, 'message' => 'Ninguno de los registros seleccionados puede reprogramarse (ya fueron enviados o cancelados).']);
+                exit;
+            }
+
+            require_once __DIR__ . '/../services/LogisticsQueueService.php';
+            $updated = 0;
+            $lastLabel = '';
+            $stUpd = $db->prepare("
+                UPDATE forwarding_log
+                SET status = 'scheduled',
+                    scheduled_dispatch_at = :utc,
+                    error_message = :motivo
+                WHERE id = :id
+            ");
+            $nowUtc = new DateTimeImmutable('now', new DateTimeZone('UTC'));
+
+            foreach ($rows as $r) {
+                LogisticsQueueService::cancelarTrabajosForwarding((int)$r['id_pedido']);
+                if ($mode === 'custom') {
+                    $utcTarget = $customUtc;
+                    $fmt = ForwardingScheduleService::formatearDesdeUtc($utcTarget, $customTz, $nowUtc);
+                    $lastLabel = $fmt['local_label'];
+                    $motivo = "Reprogramado manualmente para {$fmt['local_label']}";
+                } else {
+                    $corte = ForwardingScheduleService::calcularProximoCorte($r['schedule_config'] ?? null, $nowUtc);
+                    $utcTarget = $corte['utc'];
+                    $lastLabel = $corte['local_label'];
+                    $motivo = "Programado para próximo corte {$corte['cutoff_hhmm']} ({$corte['timezone']}) — {$corte['local_label']}";
+                }
+
+                $stUpd->execute([
+                    ':utc'    => $utcTarget,
+                    ':motivo' => $motivo,
+                    ':id'     => (int)$r['id'],
+                ]);
+                $updated += $stUpd->rowCount() >= 0 ? 1 : 0;
+            }
+
+            echo json_encode([
+                'success' => true,
+                'updated' => $updated,
+                'label'   => $lastLabel,
+                'message' => "{$updated} envío(s) programado(s)/reprogramado(s) para: {$lastLabel}",
+                'status'  => ForwardingScheduleService::obtenerResumenEstado($db),
+            ], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+            exit;
+        } catch (Throwable $e) {
+            echo json_encode(['success' => false, 'message' => 'Error al reprogramar: ' . $e->getMessage()]);
+            exit;
+        }
+    }
 
     // ── Despachar o Redirigir Courier en Caliente (Individual o Lote) ───────
     if ($action === 'redirect_or_dispatch') {

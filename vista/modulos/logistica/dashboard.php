@@ -121,10 +121,11 @@ if ($tieneC807) {
 $tieneMailAmericasSV = tieneAccesoMailAmericasSV((int)($userId ?? 0));
 
 // Verificar si el usuario actual trabaja con la integración DovExpress Costa Rica
-$tieneDovExpress         = false;
-$dovResumen              = ['total' => 0, 'failed' => 0, 'paused' => 0, 'never_sent' => 0];
-$idsPedidosDovPendientes = [];
-$idsPedidosDovExitosos   = [];
+$tieneDovExpress           = false;
+$dovResumen                = ['total' => 0, 'failed' => 0, 'paused' => 0, 'never_sent' => 0, 'scheduled' => 0];
+$idsPedidosDovPendientes   = [];
+$idsPedidosDovExitosos     = [];
+$idsPedidosDovProgramados  = [];
 try {
     require_once __DIR__ . '/../../../services/DovExpressPendingForwardingService.php';
     if (!isset($dbTmp)) {
@@ -147,8 +148,9 @@ try {
             array_column($historialCompleto ?: [], 'id')
         )));
         $dovMapa = DovExpressPendingForwardingService::obtenerMapaEstadoPorPedidos($dbTmp, $idsPagDash);
-        $idsPedidosDovPendientes = $dovMapa['pendientes'];
-        $idsPedidosDovExitosos   = $dovMapa['exitosos'];
+        $idsPedidosDovPendientes  = $dovMapa['pendientes'];
+        $idsPedidosDovExitosos    = $dovMapa['exitosos'];
+        $idsPedidosDovProgramados = $dovMapa['programados'] ?? [];
     }
 } catch (Throwable $eDov) {
     error_log("Error in dashboard DovExpress check: " . $eDov->getMessage());
@@ -446,6 +448,7 @@ include "vista/includes/header.php";
                             if ((int)$dovResumen['failed'] > 0) $partesDesglose[] = '<strong>' . (int)$dovResumen['failed'] . '</strong> con error de integración';
                             if ((int)$dovResumen['never_sent'] > 0) $partesDesglose[] = '<strong>' . (int)$dovResumen['never_sent'] . '</strong> sin intento de envío';
                             if ((int)$dovResumen['paused'] > 0) $partesDesglose[] = '<strong>' . (int)$dovResumen['paused'] . '</strong> retenido(s) en cola';
+                            if ((int)($dovResumen['scheduled'] ?? 0) > 0) $partesDesglose[] = '<strong>' . (int)$dovResumen['scheduled'] . '</strong> programado(s) para corte';
                             echo !empty($partesDesglose) ? implode(' · ', $partesDesglose) : 'Revisa los datos faltantes para completar el reenvío.';
                             ?>
                         </div>
@@ -767,6 +770,14 @@ include "vista/includes/header.php";
                                                     title="No enviado por reenvío a DovExpress — clic para corregir y reenviar">
                                                     <i class="bi bi-exclamation-triangle-fill me-1"></i>Sin enviar (DovExpress)
                                                 </button>
+                                            <?php elseif ($tieneDovExpress && isset($idsPedidosDovProgramados[(int)$p['id']])): ?>
+                                                <?php $dovProgInfo = $idsPedidosDovProgramados[(int)$p['id']]; ?>
+                                                <a href="<?= RUTA_URL ?>logistica/ver/<?= (int)$p['id'] ?>"
+                                                   class="badge text-decoration-none ms-1"
+                                                   style="background:#ede9fe;color:#5b21b6;border:1px solid #c4b5fd;font-size:0.72rem;"
+                                                   title="Envío programado a DovExpress<?= !empty($dovProgInfo['is_due']) ? ' (corte vencido, pendiente de corrida)' : '' ?>">
+                                                    <i class="bi bi-clock-fill me-1"></i>Corte: <?= htmlspecialchars((string)($dovProgInfo['scheduled_local_label'] ?? 'Programado')) ?>
+                                                </a>
                                             <?php elseif ($tieneDovExpress && in_array((int)$p['id'], $idsPedidosDovExitosos, true)): ?>
                                                 <span class="badge bg-success text-white ms-1" title="Enviado exitosamente a DovExpress">
                                                     <i class="bi bi-check-circle-fill me-1"></i>DovExpress
@@ -1099,6 +1110,14 @@ include "vista/includes/header.php";
                                                 title="No enviado por reenvío a DovExpress — clic para corregir y reenviar">
                                                 <i class="bi bi-exclamation-triangle-fill me-1"></i>Sin enviar
                                             </button>
+                                        <?php elseif ($tieneDovExpress && isset($idsPedidosDovProgramados[(int)$p['id']])): ?>
+                                            <?php $dovProgInfoH = $idsPedidosDovProgramados[(int)$p['id']]; ?>
+                                            <a href="<?= RUTA_URL ?>logistica/ver/<?= (int)$p['id'] ?>"
+                                               class="badge text-decoration-none ms-1"
+                                               style="background:#ede9fe;color:#5b21b6;border:1px solid #c4b5fd;font-size:0.7rem;"
+                                               title="Envío programado a DovExpress">
+                                                <i class="bi bi-clock-fill me-1"></i>Corte: <?= htmlspecialchars((string)($dovProgInfoH['scheduled_local_label'] ?? 'Programado')) ?>
+                                            </a>
                                         <?php elseif ($tieneDovExpress && in_array((int)$p['id'], $idsPedidosDovExitosos, true)): ?>
                                             <span class="badge bg-success text-white ms-1" style="font-size:0.7rem;" title="Enviado a DovExpress">
                                                 <i class="bi bi-check-circle-fill"></i> DovExpress
@@ -1416,28 +1435,34 @@ include "vista/includes/header.php";
                     <div class="card-body">
                         <!-- KPI Cards clicables -->
                         <div class="row g-2 mb-3">
-                            <div class="col-6 col-md-3">
+                            <div class="col-6 col-md">
                                 <div class="card p-2 text-center border dov-kpi-card border-primary shadow" style="cursor:pointer;" data-dov-tipo="todos" onclick="DovExpressReenvio.seleccionarTipo('todos')">
                                     <div class="fs-4 fw-bold text-dark" id="dovKpiTotal"><?= (int)$dovResumen['total'] ?></div>
                                     <div class="small text-muted">Todos sin enviar</div>
                                 </div>
                             </div>
-                            <div class="col-6 col-md-3">
+                            <div class="col-6 col-md">
                                 <div class="card p-2 text-center border dov-kpi-card" style="cursor:pointer;" data-dov-tipo="failed" onclick="DovExpressReenvio.seleccionarTipo('failed')">
                                     <div class="fs-4 fw-bold text-danger" id="dovKpiFailed"><?= (int)$dovResumen['failed'] ?></div>
                                     <div class="small text-muted">Con error de integración</div>
                                 </div>
                             </div>
-                            <div class="col-6 col-md-3">
+                            <div class="col-6 col-md">
                                 <div class="card p-2 text-center border dov-kpi-card" style="cursor:pointer;" data-dov-tipo="never_sent" onclick="DovExpressReenvio.seleccionarTipo('never_sent')">
                                     <div class="fs-4 fw-bold text-secondary" id="dovKpiNeverSent"><?= (int)$dovResumen['never_sent'] ?></div>
                                     <div class="small text-muted">Sin intento de envío</div>
                                 </div>
                             </div>
-                            <div class="col-6 col-md-3">
+                            <div class="col-6 col-md">
                                 <div class="card p-2 text-center border dov-kpi-card" style="cursor:pointer;" data-dov-tipo="paused" onclick="DovExpressReenvio.seleccionarTipo('paused')">
                                     <div class="fs-4 fw-bold text-warning" id="dovKpiPaused"><?= (int)$dovResumen['paused'] ?></div>
                                     <div class="small text-muted">En cola / Pendientes</div>
+                                </div>
+                            </div>
+                            <div class="col-6 col-md">
+                                <div class="card p-2 text-center border dov-kpi-card" style="cursor:pointer;border-color:#c4b5fd !important;background:#f5f3ff;" data-dov-tipo="scheduled" onclick="DovExpressReenvio.seleccionarTipo('scheduled')">
+                                    <div class="fs-4 fw-bold" style="color:#5b21b6;" id="dovKpiScheduled"><?= (int)($dovResumen['scheduled'] ?? 0) ?></div>
+                                    <div class="small fw-semibold" style="color:#6d28d9;"><i class="bi bi-clock-fill me-1"></i>Programados (Corte)</div>
                                 </div>
                             </div>
                         </div>

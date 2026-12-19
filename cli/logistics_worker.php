@@ -22,6 +22,7 @@ require_once __DIR__ . '/processors/ValidarDireccionProcessor.php';
 require_once __DIR__ . '/processors/NotificarEstadoProcessor.php';
 require_once __DIR__ . '/processors/ForwardingEvalProcessor.php';
 require_once __DIR__ . '/processors/ForwardingRetryProcessor.php';
+require_once __DIR__ . '/../services/ForwardingScheduleService.php';
 
 // Configuración
 $pollInterval = 3; // Segundos entre polls
@@ -42,7 +43,7 @@ $processors = [
 /**
  * Procesa una iteración del worker.
  */
-function processIteration($processors) {
+function processIteration($processors, $forceScheduler = false) {
     $timestamp = date('Y-m-d H:i:s');
     
     try {
@@ -52,67 +53,66 @@ function processIteration($processors) {
         
         if (empty($jobs)) {
             echo "[{$timestamp}] No pending jobs.\n";
-            return;
-        }
-        
-        $processed = 0;
-        $failed = 0;
-        $errors = [];
-        
-        foreach ($jobs as $job) {
-            try {
-                $jobType = $job['job_type'];
-                $jobId = $job['id'];
-                
-                echo "[{$timestamp}] Processing job #{$jobId} (type: {$jobType}, pedido: {$job['pedido_id']})...\n";
-                
-                // Verificar que exista un procesador para este tipo de trabajo
-                if (!isset($processors[$jobType])) {
-                    $error = "No processor found for job type: {$jobType}";
+        } else {
+            $processed = 0;
+            $failed = 0;
+            $errors = [];
+            
+            foreach ($jobs as $job) {
+                try {
+                    $jobType = $job['job_type'];
+                    $jobId = $job['id'];
+                    
+                    echo "[{$timestamp}] Processing job #{$jobId} (type: {$jobType}, pedido: {$job['pedido_id']})...\n";
+                    
+                    // Verificar que exista un procesador para este tipo de trabajo
+                    if (!isset($processors[$jobType])) {
+                        $error = "No processor found for job type: {$jobType}";
+                        error_log("[Logistics Worker] {$error}");
+                        LogisticsQueueService::incrementarIntento($jobId, $error);
+                        $failed++;
+                        $errors[] = $error;
+                        continue;
+                    }
+                    
+                    // Marcar como procesando
+                    LogisticsQueueService::marcarProcesando($jobId);
+                    
+                    // Procesar el trabajo
+                    $processor = $processors[$jobType];
+                    $result = $processor->process($job);
+                    
+                    if ($result['success']) {
+                        // Marcar como completado
+                        LogisticsQueueService::marcarCompletado($jobId);
+                        $processed++;
+                        echo "[{$timestamp}] ✓ Job #{$jobId} completed: {$result['message']}\n";
+                    } else {
+                        // Incrementar contador de intentos
+                        $isPermanent = !empty($result['is_permanent']);
+                        LogisticsQueueService::incrementarIntento($jobId, $result['message'], $isPermanent);
+                        $failed++;
+                        $errors[] = "Job #{$jobId}: {$result['message']}";
+                        echo "[{$timestamp}] ✗ Job #{$jobId} failed: {$result['message']}\n";
+                    }
+                    
+                } catch (Exception $e) {
+                    $error = "Exception processing job #{$job['id']}: " . $e->getMessage();
                     error_log("[Logistics Worker] {$error}");
-                    LogisticsQueueService::incrementarIntento($jobId, $error);
+                    LogisticsQueueService::incrementarIntento($job['id'], $error);
                     $failed++;
                     $errors[] = $error;
-                    continue;
+                    echo "[{$timestamp}] ✗ {$error}\n";
                 }
-                
-                // Marcar como procesando
-                LogisticsQueueService::marcarProcesando($jobId);
-                
-                // Procesar el trabajo
-                $processor = $processors[$jobType];
-                $result = $processor->process($job);
-                
-                if ($result['success']) {
-                    // Marcar como completado
-                    LogisticsQueueService::marcarCompletado($jobId);
-                    $processed++;
-                    echo "[{$timestamp}] ✓ Job #{$jobId} completed: {$result['message']}\n";
-                } else {
-                    // Incrementar contador de intentos
-                    $isPermanent = !empty($result['is_permanent']);
-                    LogisticsQueueService::incrementarIntento($jobId, $result['message'], $isPermanent);
-                    $failed++;
-                    $errors[] = "Job #{$jobId}: {$result['message']}";
-                    echo "[{$timestamp}] ✗ Job #{$jobId} failed: {$result['message']}\n";
-                }
-                
-            } catch (Exception $e) {
-                $error = "Exception processing job #{$job['id']}: " . $e->getMessage();
-                error_log("[Logistics Worker] {$error}");
-                LogisticsQueueService::incrementarIntento($job['id'], $error);
-                $failed++;
-                $errors[] = $error;
-                echo "[{$timestamp}] ✗ {$error}\n";
             }
-        }
-        
-        // Resumen de la iteración
-        echo "[{$timestamp}] Iteration complete: processed={$processed}, failed={$failed}\n";
-        
-        if (!empty($errors)) {
-            foreach ($errors as $error) {
-                error_log("[Logistics Worker] {$error}");
+            
+            // Resumen de la iteración
+            echo "[{$timestamp}] Iteration complete: processed={$processed}, failed={$failed}\n";
+            
+            if (!empty($errors)) {
+                foreach ($errors as $error) {
+                    error_log("[Logistics Worker] {$error}");
+                }
             }
         }
         
@@ -121,12 +121,28 @@ function processIteration($processors) {
         error_log("[Logistics Worker] {$error}");
         echo "[{$timestamp}] ERROR: {$error}\n";
     }
+
+    // Evaluar cortes programados de forwarding (máx. cada 30 s en --loop; siempre en --once)
+    static $lastScheduleCheck = 0;
+    $nowTs = time();
+    if ($forceScheduler || ($nowTs - $lastScheduleCheck) >= 30) {
+        $lastScheduleCheck = $nowTs;
+        try {
+            $schedSummary = ForwardingScheduleService::procesarCortesVencidos(null, ['limit' => 50]);
+            if (empty($schedSummary['locked']) && (int)($schedSummary['found'] ?? 0) > 0) {
+                echo "[{$timestamp}] [Scheduler] {$schedSummary['message']}\n";
+            }
+        } catch (Throwable $schedEx) {
+            error_log("[Logistics Worker] Error en programador de cortes: " . $schedEx->getMessage());
+            echo "[{$timestamp}] [Scheduler ERROR] {$schedEx->getMessage()}\n";
+        }
+    }
 }
 
 // Ejecutar según modo
 if ($mode === '--once') {
     echo "[" . date('Y-m-d H:i:s') . "] Logistics Worker: Single run mode\n";
-    processIteration($processors);
+    processIteration($processors, true);
     echo "[" . date('Y-m-d H:i:s') . "] Done.\n";
     exit(0);
 }

@@ -300,42 +300,83 @@ class ForwardingModel
     }
 
     /**
+     * Obtener una regla por ID.
+     * @param int $id
+     * @return array|null
+     */
+    public static function obtenerReglaPorId(int $id): ?array
+    {
+        try {
+            $db = (new Conexion())->conectar();
+            $stmt = $db->prepare("SELECT * FROM forwarding_rules WHERE id = :id LIMIT 1");
+            $stmt->execute([':id' => $id]);
+            $row = $stmt->fetch(PDO::FETCH_ASSOC);
+            return $row ?: null;
+        } catch (Exception $e) {
+            error_log("ForwardingModel::obtenerReglaPorId error: " . $e->getMessage());
+            return null;
+        }
+    }
+
+    /**
      * Crear una regla.
      * @param int $idCliente
      * @param int $idProvider
-     * @param string|null $configOverride JSON
-     * @param string $modoEnvio 'auto' | 'manual'
+     * @param string|array|null $configOverride JSON
+     * @param string $modoEnvio 'auto' | 'manual' | 'scheduled'
+     * @param string|array|null $scheduleConfig JSON de horarios de corte
      * @return int|false
      */
-    public static function crearRegla($idCliente, $idProvider, $configOverride = null, $modoEnvio = 'auto')
+    public static function crearRegla($idCliente, $idProvider, $configOverride = null, $modoEnvio = 'auto', $scheduleConfig = null)
     {
         try {
             $db = (new Conexion())->conectar();
             if (is_array($configOverride)) {
                 $configOverride = json_encode($configOverride, JSON_UNESCAPED_UNICODE);
             }
-            $modoEnvio = in_array($modoEnvio, ['auto', 'manual'], true) ? $modoEnvio : 'auto';
+            $modoEnvio = in_array($modoEnvio, ['auto', 'manual', 'scheduled'], true) ? $modoEnvio : 'auto';
+            if ($scheduleConfig !== null || $modoEnvio === 'scheduled') {
+                require_once __DIR__ . '/../services/ForwardingScheduleService.php';
+                $normSchedule = ForwardingScheduleService::normalizeConfig($scheduleConfig);
+                $scheduleConfigJson = json_encode($normSchedule, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+            } else {
+                $scheduleConfigJson = null;
+            }
             try {
                 $stmt = $db->prepare("
-                    INSERT INTO forwarding_rules (id_cliente, id_provider, activo, modo_envio, config_override)
-                    VALUES (:id_cliente, :id_provider, 1, :modo_envio, :config_override)
+                    INSERT INTO forwarding_rules (id_cliente, id_provider, activo, modo_envio, schedule_config, config_override)
+                    VALUES (:id_cliente, :id_provider, 1, :modo_envio, :schedule_config, :config_override)
                 ");
                 $stmt->execute([
                     ':id_cliente'      => $idCliente,
                     ':id_provider'     => $idProvider,
                     ':modo_envio'      => $modoEnvio,
+                    ':schedule_config' => $scheduleConfigJson,
                     ':config_override' => $configOverride,
                 ]);
             } catch (PDOException $pdoEx) {
-                $stmt = $db->prepare("
-                    INSERT INTO forwarding_rules (id_cliente, id_provider, activo, config_override)
-                    VALUES (:id_cliente, :id_provider, 1, :config_override)
-                ");
-                $stmt->execute([
-                    ':id_cliente'      => $idCliente,
-                    ':id_provider'     => $idProvider,
-                    ':config_override' => $configOverride,
-                ]);
+                try {
+                    $stmt = $db->prepare("
+                        INSERT INTO forwarding_rules (id_cliente, id_provider, activo, modo_envio, config_override)
+                        VALUES (:id_cliente, :id_provider, 1, :modo_envio, :config_override)
+                    ");
+                    $stmt->execute([
+                        ':id_cliente'      => $idCliente,
+                        ':id_provider'     => $idProvider,
+                        ':modo_envio'      => $modoEnvio === 'scheduled' ? 'manual' : $modoEnvio,
+                        ':config_override' => $configOverride,
+                    ]);
+                } catch (PDOException $pdoEx2) {
+                    $stmt = $db->prepare("
+                        INSERT INTO forwarding_rules (id_cliente, id_provider, activo, config_override)
+                        VALUES (:id_cliente, :id_provider, 1, :config_override)
+                    ");
+                    $stmt->execute([
+                        ':id_cliente'      => $idCliente,
+                        ':id_provider'     => $idProvider,
+                        ':config_override' => $configOverride,
+                    ]);
+                }
             }
             return (int) $db->lastInsertId();
         } catch (Exception $e) {
@@ -364,16 +405,45 @@ class ForwardingModel
     }
 
     /**
-     * Cambiar el modo de envío ('auto' | 'manual') de una regla.
+     * Cambiar el modo de envío ('auto' | 'manual' | 'scheduled') de una regla.
      * @param int $id
      * @param string $modoEnvio
+     * @param string|array|null $scheduleConfig
      * @return bool
      */
-    public static function cambiarModoRegla($id, $modoEnvio)
+    public static function cambiarModoRegla($id, $modoEnvio, $scheduleConfig = null)
     {
         try {
-            $modo = in_array($modoEnvio, ['auto', 'manual'], true) ? $modoEnvio : 'auto';
+            $modo = in_array($modoEnvio, ['auto', 'manual', 'scheduled'], true) ? $modoEnvio : 'auto';
             $db = (new Conexion())->conectar();
+
+            if ($modo === 'scheduled') {
+                require_once __DIR__ . '/../services/ForwardingScheduleService.php';
+                $scheduleToSave = null;
+                if ($scheduleConfig !== null) {
+                    $scheduleToSave = json_encode(
+                        ForwardingScheduleService::normalizeConfig($scheduleConfig),
+                        JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES
+                    );
+                } else {
+                    $stCur = $db->prepare("SELECT schedule_config FROM forwarding_rules WHERE id = :id LIMIT 1");
+                    $stCur->execute([':id' => (int)$id]);
+                    $curCfg = $stCur->fetchColumn();
+                    if (empty(trim((string)($curCfg ?? '')))) {
+                        $scheduleToSave = json_encode(
+                            ForwardingScheduleService::getDefaultConfig(),
+                            JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES
+                        );
+                    }
+                }
+
+                if ($scheduleToSave !== null) {
+                    $stmt = $db->prepare("UPDATE forwarding_rules SET modo_envio = :modo, schedule_config = :sc WHERE id = :id");
+                    $stmt->execute([':id' => (int)$id, ':modo' => $modo, ':sc' => $scheduleToSave]);
+                    return true;
+                }
+            }
+
             $stmt = $db->prepare("UPDATE forwarding_rules SET modo_envio = :modo WHERE id = :id");
             $stmt->execute([':id' => (int)$id, ':modo' => $modo]);
             return true;
@@ -402,9 +472,9 @@ class ForwardingModel
     }
 
     /**
-     * Actualizar una regla (cliente, proveedor, modo_envio y/o config_override).
+     * Actualizar una regla (cliente, proveedor, modo_envio, schedule_config y/o config_override).
      * @param int $id
-     * @param array $data  Claves permitidas: id_cliente, id_provider, modo_envio, activo, config_override
+     * @param array $data  Claves permitidas: id_cliente, id_provider, modo_envio, schedule_config, activo, config_override
      * @return bool
      */
     public static function actualizarRegla($id, array $data)
@@ -422,9 +492,34 @@ class ForwardingModel
                 $sets[]                 = 'id_provider = :id_provider';
                 $params[':id_provider'] = (int)$data['id_provider'];
             }
-            if (isset($data['modo_envio']) && in_array($data['modo_envio'], ['auto', 'manual'], true)) {
+            if (isset($data['modo_envio']) && in_array($data['modo_envio'], ['auto', 'manual', 'scheduled'], true)) {
                 $sets[]                = 'modo_envio = :modo_envio';
                 $params[':modo_envio'] = $data['modo_envio'];
+            }
+            if (array_key_exists('schedule_config', $data)) {
+                $sets[] = 'schedule_config = :schedule_config';
+                if ($data['schedule_config'] === null || $data['schedule_config'] === '') {
+                    $params[':schedule_config'] = null;
+                } else {
+                    require_once __DIR__ . '/../services/ForwardingScheduleService.php';
+                    $norm = ForwardingScheduleService::normalizeConfig($data['schedule_config']);
+                    $params[':schedule_config'] = json_encode($norm, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+                }
+            } elseif (($data['modo_envio'] ?? '') === 'scheduled') {
+                // Si se cambia a scheduled sin enviar schedule_config y la fila no tiene uno, inicializar default
+                try {
+                    $stCur = $db->prepare("SELECT schedule_config FROM forwarding_rules WHERE id = :id LIMIT 1");
+                    $stCur->execute([':id' => (int)$id]);
+                    $curCfg = $stCur->fetchColumn();
+                    if (empty(trim((string)($curCfg ?? '')))) {
+                        require_once __DIR__ . '/../services/ForwardingScheduleService.php';
+                        $sets[] = 'schedule_config = :schedule_config';
+                        $params[':schedule_config'] = json_encode(
+                            ForwardingScheduleService::getDefaultConfig(),
+                            JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES
+                        );
+                    }
+                } catch (PDOException $ignored) {}
             }
             if (isset($data['activo'])) {
                 $sets[]            = 'activo = :activo';
@@ -551,7 +646,7 @@ class ForwardingModel
                 SET status = 'cancelled',
                     error_message = CONCAT('Superado por envío exitoso (Log #', :exitoso, ')')
                 WHERE id_pedido = :id_pedido
-                  AND status IN ('failed', 'pending', 'paused')
+                  AND status IN ('failed', 'pending', 'paused', 'scheduled')
                   AND id != :exitoso_id
             ");
             $stmt->execute([
@@ -583,7 +678,7 @@ class ForwardingModel
             $stmtChk = $db->prepare("
                 SELECT id FROM forwarding_log
                 WHERE id_pedido = :id_pedido
-                  AND status IN ('paused', 'pending')
+                  AND status IN ('paused', 'pending', 'scheduled')
                 ORDER BY id DESC
                 LIMIT 1
             ");
@@ -592,25 +687,88 @@ class ForwardingModel
 
             if ($existingId) {
                 self::actualizarLog((int)$existingId, [
-                    'id_provider'   => $idProvider,
-                    'id_rule'       => $idRule,
-                    'status'        => 'paused',
-                    'error_message' => $motivo,
+                    'id_provider'           => $idProvider,
+                    'id_rule'               => $idRule,
+                    'status'                => 'paused',
+                    'scheduled_dispatch_at' => null,
+                    'error_message'         => $motivo,
                 ]);
                 return (int)$existingId;
             }
 
             return self::registrarLog([
-                'id_pedido'       => $idPedido,
-                'id_provider'     => $idProvider,
-                'id_rule'         => $idRule,
-                'status'          => 'paused',
-                'request_payload' => json_encode(['estado_cola' => 'En espera de decisión manual / despacho', 'motivo' => $motivo], JSON_UNESCAPED_UNICODE),
-                'error_message'   => $motivo,
-                'attempts'        => 0,
+                'id_pedido'             => $idPedido,
+                'id_provider'           => $idProvider,
+                'id_rule'               => $idRule,
+                'status'                => 'paused',
+                'scheduled_dispatch_at' => null,
+                'request_payload'       => json_encode(['estado_cola' => 'En espera de decisión manual / despacho', 'motivo' => $motivo], JSON_UNESCAPED_UNICODE),
+                'error_message'         => $motivo,
+                'attempts'              => 0,
             ]);
         } catch (Exception $e) {
             error_log("ForwardingModel::registrarOActualizarPausa error: " . $e->getMessage());
+            return false;
+        }
+    }
+
+    /**
+     * Registrar o actualizar un pedido en estado 'scheduled' (Envíos Programados por Corte)
+     * sin duplicar filas si ya existe un registro 'scheduled', 'paused' o 'pending'.
+     *
+     * @param int $idPedido
+     * @param int $idProvider
+     * @param int $idRule
+     * @param string $scheduledUtc Fecha/hora exacta de despacho en UTC ('Y-m-d H:i:s')
+     * @param string $motivo
+     * @param array|null $metaPayload
+     * @return int|false ID del log en forwarding_log
+     */
+    public static function registrarOActualizarProgramado(int $idPedido, int $idProvider, int $idRule, string $scheduledUtc, string $motivo, ?array $metaPayload = null)
+    {
+        try {
+            $db = (new Conexion())->conectar();
+            $stmtChk = $db->prepare("
+                SELECT id FROM forwarding_log
+                WHERE id_pedido = :id_pedido
+                  AND status IN ('scheduled', 'paused', 'pending')
+                ORDER BY id DESC
+                LIMIT 1
+            ");
+            $stmtChk->execute([':id_pedido' => $idPedido]);
+            $existingId = $stmtChk->fetchColumn();
+
+            $payloadJson = json_encode([
+                'estado_cola' => 'Programado para corte automático',
+                'motivo'      => $motivo,
+                'corte'       => $metaPayload,
+            ], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+
+            if ($existingId) {
+                self::actualizarLog((int)$existingId, [
+                    'id_provider'           => $idProvider,
+                    'id_rule'               => $idRule,
+                    'status'                => 'scheduled',
+                    'scheduled_dispatch_at' => $scheduledUtc,
+                    'request_payload'       => $payloadJson,
+                    'error_message'         => $motivo,
+                    'attempts'              => 0,
+                ]);
+                return (int)$existingId;
+            }
+
+            return self::registrarLog([
+                'id_pedido'             => $idPedido,
+                'id_provider'           => $idProvider,
+                'id_rule'               => $idRule,
+                'status'                => 'scheduled',
+                'scheduled_dispatch_at' => $scheduledUtc,
+                'request_payload'       => $payloadJson,
+                'error_message'         => $motivo,
+                'attempts'              => 0,
+            ]);
+        } catch (Exception $e) {
+            error_log("ForwardingModel::registrarOActualizarProgramado error: " . $e->getMessage());
             return false;
         }
     }
@@ -629,26 +787,50 @@ class ForwardingModel
     {
         try {
             $db = (new Conexion())->conectar();
-            $stmt = $db->prepare("
-                INSERT INTO forwarding_log 
-                    (id_pedido, id_provider, id_rule, request_payload, response_payload, 
-                     http_status, status, error_message, external_order_id, attempts)
-                VALUES 
-                    (:id_pedido, :id_provider, :id_rule, :request_payload, :response_payload,
-                     :http_status, :status, :error_message, :external_order_id, :attempts)
-            ");
-            $stmt->execute([
-                ':id_pedido'         => $data['id_pedido'],
-                ':id_provider'       => $data['id_provider'],
-                ':id_rule'           => $data['id_rule'] ?? 0,
-                ':request_payload'   => $data['request_payload'] ?? null,
-                ':response_payload'  => $data['response_payload'] ?? null,
-                ':http_status'       => $data['http_status'] ?? null,
-                ':status'            => $data['status'] ?? 'pending',
-                ':error_message'     => $data['error_message'] ?? null,
-                ':external_order_id' => $data['external_order_id'] ?? null,
-                ':attempts'          => $data['attempts'] ?? 1,
-            ]);
+            try {
+                $stmt = $db->prepare("
+                    INSERT INTO forwarding_log 
+                        (id_pedido, id_provider, id_rule, request_payload, response_payload, 
+                         http_status, status, error_message, external_order_id, attempts, scheduled_dispatch_at)
+                    VALUES 
+                        (:id_pedido, :id_provider, :id_rule, :request_payload, :response_payload,
+                         :http_status, :status, :error_message, :external_order_id, :attempts, :scheduled_dispatch_at)
+                ");
+                $stmt->execute([
+                    ':id_pedido'             => $data['id_pedido'],
+                    ':id_provider'           => $data['id_provider'],
+                    ':id_rule'               => $data['id_rule'] ?? 0,
+                    ':request_payload'       => $data['request_payload'] ?? null,
+                    ':response_payload'      => $data['response_payload'] ?? null,
+                    ':http_status'           => $data['http_status'] ?? null,
+                    ':status'                => $data['status'] ?? 'pending',
+                    ':error_message'         => $data['error_message'] ?? null,
+                    ':external_order_id'     => $data['external_order_id'] ?? null,
+                    ':attempts'              => $data['attempts'] ?? 1,
+                    ':scheduled_dispatch_at' => $data['scheduled_dispatch_at'] ?? null,
+                ]);
+            } catch (PDOException $pdoEx) {
+                $stmt = $db->prepare("
+                    INSERT INTO forwarding_log 
+                        (id_pedido, id_provider, id_rule, request_payload, response_payload, 
+                         http_status, status, error_message, external_order_id, attempts)
+                    VALUES 
+                        (:id_pedido, :id_provider, :id_rule, :request_payload, :response_payload,
+                         :http_status, :status, :error_message, :external_order_id, :attempts)
+                ");
+                $stmt->execute([
+                    ':id_pedido'         => $data['id_pedido'],
+                    ':id_provider'       => $data['id_provider'],
+                    ':id_rule'           => $data['id_rule'] ?? 0,
+                    ':request_payload'   => $data['request_payload'] ?? null,
+                    ':response_payload'  => $data['response_payload'] ?? null,
+                    ':http_status'       => $data['http_status'] ?? null,
+                    ':status'            => $data['status'] ?? 'pending',
+                    ':error_message'     => $data['error_message'] ?? null,
+                    ':external_order_id' => $data['external_order_id'] ?? null,
+                    ':attempts'          => $data['attempts'] ?? 1,
+                ]);
+            }
             return (int) $db->lastInsertId();
         } catch (Exception $e) {
             error_log("ForwardingModel::registrarLog error: " . $e->getMessage());
@@ -669,7 +851,7 @@ class ForwardingModel
             $sets = [];
             $params = [':id' => $id];
 
-            $fields = ['id_provider', 'id_rule', 'request_payload', 'response_payload', 'http_status', 'status', 'error_message', 'external_order_id', 'attempts'];
+            $fields = ['id_provider', 'id_rule', 'request_payload', 'response_payload', 'http_status', 'status', 'error_message', 'external_order_id', 'attempts', 'scheduled_dispatch_at'];
             foreach ($fields as $f) {
                 if (array_key_exists($f, $data)) {
                     $sets[] = "$f = :$f";
@@ -768,9 +950,11 @@ class ForwardingModel
                        pe.codigo_postal,
                        u_cli.nombre AS cliente_nombre,
                        COALESCE(NULLIF(dep.nombre, ''), pe.departmentName, '') AS departamento_nombre,
-                       COALESCE(NULLIF(mun.nombre, ''), pe.municipalitiesName, '') AS municipio_nombre
+                       COALESCE(NULLIF(mun.nombre, ''), pe.municipalitiesName, '') AS municipio_nombre,
+                       fr.schedule_config AS rule_schedule_config
                 FROM forwarding_log fl
                 LEFT JOIN forwarding_providers p ON p.id = fl.id_provider
+                LEFT JOIN forwarding_rules fr ON fr.id = fl.id_rule
                 LEFT JOIN pedidos pe ON pe.id = fl.id_pedido
                 LEFT JOIN usuarios u_cli ON u_cli.id = pe.id_cliente
                 LEFT JOIN departamentos dep ON dep.id = pe.id_departamento
@@ -781,7 +965,34 @@ class ForwardingModel
             ";
             $stmt = $db->prepare($sql);
             $stmt->execute($params);
-            return $stmt->fetchAll(PDO::FETCH_ASSOC);
+            $rows = $stmt->fetchAll(PDO::FETCH_ASSOC);
+
+            if (!empty($rows)) {
+                require_once __DIR__ . '/../services/ForwardingScheduleService.php';
+                $nowUtc = new DateTimeImmutable('now', new DateTimeZone('UTC'));
+                foreach ($rows as &$r) {
+                    if (!empty($r['scheduled_dispatch_at'])) {
+                        $tz = ForwardingScheduleService::DEFAULT_TIMEZONE;
+                        if (!empty($r['rule_schedule_config'])) {
+                            $cfgS = ForwardingScheduleService::normalizeConfig($r['rule_schedule_config']);
+                            $tz = $cfgS['timezone'];
+                        }
+                        $fmt = ForwardingScheduleService::formatearDesdeUtc((string)$r['scheduled_dispatch_at'], $tz, $nowUtc);
+                        $r['scheduled_timezone']    = $fmt['timezone'];
+                        $r['scheduled_local_label'] = $fmt['local_label'];
+                        $r['scheduled_local_iso']   = $fmt['local_iso'];
+                        $r['scheduled_is_due']      = $fmt['is_due'];
+                    } else {
+                        $r['scheduled_timezone']    = null;
+                        $r['scheduled_local_label'] = null;
+                        $r['scheduled_local_iso']   = null;
+                        $r['scheduled_is_due']      = false;
+                    }
+                }
+                unset($r);
+            }
+
+            return $rows;
         } catch (Exception $e) {
             error_log("ForwardingModel::obtenerLogs error: " . $e->getMessage());
             return [];
@@ -848,23 +1059,37 @@ class ForwardingModel
             $stmt = $db->query("SELECT COUNT(*) FROM forwarding_log WHERE status = 'paused'");
             $enCola = (int)$stmt->fetchColumn();
 
+            // Programados para corte (scheduled) y vencidos
+            $programados = 0;
+            $programadosVencidos = 0;
+            try {
+                $stmt = $db->query("SELECT COUNT(*) FROM forwarding_log WHERE status = 'scheduled'");
+                $programados = (int)$stmt->fetchColumn();
+                $stmt = $db->query("SELECT COUNT(*) FROM forwarding_log WHERE status = 'scheduled' AND scheduled_dispatch_at IS NOT NULL AND scheduled_dispatch_at <= UTC_TIMESTAMP()");
+                $programadosVencidos = (int)$stmt->fetchColumn();
+            } catch (PDOException $ignored) {}
+
             return [
-                'proveedores_activos' => $proveedoresActivos,
-                'reglas_activas'      => $reglasActivas,
-                'envios_hoy'          => $enviosHoy,
-                'fallos_hoy'          => $fallosHoy,
-                'exitos_hoy'          => $exitosHoy,
-                'en_cola'             => $enCola,
+                'proveedores_activos'  => $proveedoresActivos,
+                'reglas_activas'       => $reglasActivas,
+                'envios_hoy'           => $enviosHoy,
+                'fallos_hoy'           => $fallosHoy,
+                'exitos_hoy'           => $exitosHoy,
+                'en_cola'              => $enCola,
+                'programados'          => $programados,
+                'programados_vencidos' => $programadosVencidos,
             ];
         } catch (Exception $e) {
             error_log("ForwardingModel::obtenerEstadisticas error: " . $e->getMessage());
             return [
-                'proveedores_activos' => 0,
-                'reglas_activas'      => 0,
-                'envios_hoy'          => 0,
-                'fallos_hoy'          => 0,
-                'exitos_hoy'          => 0,
-                'en_cola'             => 0,
+                'proveedores_activos'  => 0,
+                'reglas_activas'       => 0,
+                'envios_hoy'           => 0,
+                'fallos_hoy'           => 0,
+                'exitos_hoy'           => 0,
+                'en_cola'              => 0,
+                'programados'          => 0,
+                'programados_vencidos' => 0,
             ];
         }
     }

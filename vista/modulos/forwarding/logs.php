@@ -30,6 +30,7 @@ $initialStatus  = isset($_GET['status']) ? htmlspecialchars($_GET['status']) : '
 .log-status.failed { background: #fee2e2; color: #991b1b; }
 .log-status.pending { background: #fef3c7; color: #92400e; }
 .log-status.paused { background: #dbeafe; color: #1e40af; border: 1px solid #93c5fd; }
+.log-status.scheduled { background: #ede9fe; color: #5b21b6; border: 1px solid #c4b5fd; }
 .log-status.cancelled { background: #e5e7eb; color: #4b5563; }
 .btn-retry { border-radius: 8px; width: 34px; height: 34px; display: inline-flex; align-items: center; justify-content: center; }
 .btn-retry:disabled { opacity: .5; cursor: not-allowed; }
@@ -66,6 +67,32 @@ $initialStatus  = isset($_GET['status']) ? htmlspecialchars($_GET['status']) : '
         </div>
 
         <div class="card-body p-4">
+            <!-- Estado del Programador de Cortes -->
+            <div id="schedulerStatusBanner" class="alert border-0 shadow-sm mb-3 d-flex flex-wrap align-items-center justify-content-between gap-2"
+                 style="background: linear-gradient(135deg, #f5f3ff 0%, #ede9fe 100%); border-left: 4px solid #6d28d9 !important; border-radius: 12px;">
+                <div class="d-flex align-items-center gap-3 flex-wrap">
+                    <div class="rounded-circle d-flex align-items-center justify-content-center text-white flex-shrink-0"
+                         style="width:38px;height:38px;background:#6d28d9;">
+                        <i class="bi bi-clock-history fs-5"></i>
+                    </div>
+                    <div class="small">
+                        <div class="fw-bold" style="color:#4c1d95;">
+                            Programador de Cortes Automáticos
+                            <span id="schedWorkerBadge" class="badge bg-secondary ms-1">Verificando...</span>
+                        </div>
+                        <div class="text-dark" id="schedStatusText">Cargando estado de envíos programados...</div>
+                    </div>
+                </div>
+                <div class="d-flex gap-2 flex-wrap">
+                    <button type="button" class="btn btn-sm btn-outline-primary" onclick="filterOnlyScheduled()">
+                        <i class="bi bi-clock me-1"></i>Ver programados
+                    </button>
+                    <button type="button" class="btn btn-sm fw-semibold text-white" style="background:#6d28d9;" id="btnRunSchedulerNow" onclick="runSchedulerNow()">
+                        <i class="bi bi-play-fill me-1"></i>Ejecutar cortes vencidos ahora
+                    </button>
+                </div>
+            </div>
+
             <!-- Filtros -->
             <div class="filter-card mb-4">
                 <div class="row g-2 align-items-end">
@@ -99,6 +126,7 @@ $initialStatus  = isset($_GET['status']) ? htmlspecialchars($_GET['status']) : '
                         <label class="form-label form-label-sm fw-semibold mb-1">Estado</label>
                         <select class="form-select form-select-sm" id="filterStatus">
                             <option value="">Todos</option>
+                            <option value="scheduled" <?= $initialStatus === 'scheduled' ? 'selected' : '' ?>>🕒 Programado (Corte)</option>
                             <option value="paused" <?= $initialStatus === 'paused' ? 'selected' : '' ?>>🟡 En Pausa / Cola</option>
                             <option value="success" <?= $initialStatus === 'success' ? 'selected' : '' ?>>🟢 Exitoso</option>
                             <option value="failed" <?= $initialStatus === 'failed' ? 'selected' : '' ?>>🔴 Fallido</option>
@@ -129,6 +157,9 @@ $initialStatus  = isset($_GET['status']) ? htmlspecialchars($_GET['status']) : '
                         </div>
                     </div>
                     <div class="col-md-8 d-flex gap-2 justify-content-end flex-wrap">
+                        <button class="btn btn-sm fw-semibold" style="background:#ede9fe;color:#5b21b6;border:1px solid #c4b5fd;" onclick="filterOnlyScheduled()" title="Ver envíos programados para corte automático">
+                            <i class="bi bi-clock-fill me-1"></i>Ver Programados
+                        </button>
                         <button class="btn btn-sm btn-outline-primary" onclick="filterOnlyPaused()" title="Ver solo pedidos retenidos en cola">
                             <i class="bi bi-pause-circle me-1"></i>Ver En Pausa / Cola
                         </button>
@@ -153,6 +184,9 @@ $initialStatus  = isset($_GET['status']) ? htmlspecialchars($_GET['status']) : '
                 <div class="d-flex gap-2 flex-wrap">
                     <button class="btn btn-sm btn-success d-inline-flex align-items-center gap-1 fw-semibold" onclick="bulkRetry()">
                         <i class="bi bi-send-check-fill"></i> Despachar al Courier asignado
+                    </button>
+                    <button class="btn btn-sm d-inline-flex align-items-center gap-1 fw-semibold text-white" style="background:#6d28d9;" onclick="bulkReschedule()">
+                        <i class="bi bi-clock-fill"></i> Reprogramar corte
                     </button>
                     <button class="btn btn-sm btn-primary d-inline-flex align-items-center gap-1 fw-semibold" onclick="openRedirectModalBulk()">
                         <i class="bi bi-arrow-left-right"></i> Cambiar Courier / Redirigir...
@@ -317,6 +351,7 @@ $initialStatus  = isset($_GET['status']) ? htmlspecialchars($_GET['status']) : '
                         <select class="form-select form-select-sm" id="redirectRuleModoFuturo">
                             <option value="auto">🟢 Automático (enviar directo al nuevo courier al entrar)</option>
                             <option value="manual">🟡 Mantener En Pausa / Cola Manual (seguir revisando en cola)</option>
+                            <option value="scheduled">🕒 Programado (Horarios de Corte)</option>
                         </select>
                     </div>
                 </div>
@@ -331,6 +366,61 @@ $initialStatus  = isset($_GET['status']) ? htmlspecialchars($_GET['status']) : '
     </div>
 </div>
 
+<!-- Modal Reprogramar Corte -->
+<div class="modal fade" id="modalReschedule" tabindex="-1">
+    <div class="modal-dialog">
+        <div class="modal-content" style="border:none;border-radius:16px;">
+            <div class="modal-header" style="background:linear-gradient(135deg,#6d28d9,#4c1d95);color:#fff;border-radius:16px 16px 0 0;">
+                <h5 class="modal-title"><i class="bi bi-clock-fill me-2"></i>Programar / Reprogramar Corte</h5>
+                <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal"></button>
+            </div>
+            <div class="modal-body p-4">
+                <div class="alert alert-light border mb-3 py-2 px-3 d-flex justify-content-between align-items-center">
+                    <span><i class="bi bi-box-seam me-1" style="color:#6d28d9;"></i>Envíos seleccionados:</span>
+                    <span class="badge fs-6 text-white" style="background:#6d28d9;" id="reschedSelectedBadge">0</span>
+                </div>
+                <div class="mb-3">
+                    <div class="form-check mb-2">
+                        <input class="form-check-input" type="radio" name="reschedMode" id="reschedModeNext" value="next_cutoff" checked onchange="onReschedModeChange()">
+                        <label class="form-check-label fw-semibold" for="reschedModeNext">
+                            Usar próximo corte automático configurado en la regla
+                        </label>
+                    </div>
+                    <div class="form-check">
+                        <input class="form-check-input" type="radio" name="reschedMode" id="reschedModeCustom" value="custom" onchange="onReschedModeChange()">
+                        <label class="form-check-label fw-semibold" for="reschedModeCustom">
+                            Elegir fecha y hora específica
+                        </label>
+                    </div>
+                </div>
+                <div id="reschedCustomWrap" style="display:none;" class="border rounded p-3 bg-light">
+                    <div class="mb-2">
+                        <label class="form-label small fw-semibold mb-1">Fecha y hora de salida</label>
+                        <input type="datetime-local" class="form-control form-control-sm" id="reschedDatetimeLocal">
+                    </div>
+                    <div>
+                        <label class="form-label small fw-semibold mb-1">Zona horaria</label>
+                        <select class="form-select form-select-sm" id="reschedTimezone">
+                            <option value="America/Costa_Rica">America/Costa_Rica (CR, UTC-6)</option>
+                            <option value="America/Managua">America/Managua (NI, UTC-6)</option>
+                            <option value="America/El_Salvador">America/El_Salvador (SV, UTC-6)</option>
+                            <option value="America/Guatemala">America/Guatemala (GT, UTC-6)</option>
+                            <option value="America/Mexico_City">America/Mexico_City (MX)</option>
+                            <option value="UTC">UTC</option>
+                        </select>
+                    </div>
+                </div>
+            </div>
+            <div class="modal-footer">
+                <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cancelar</button>
+                <button type="button" class="btn fw-semibold text-white" style="background:#6d28d9;" id="btnConfirmReschedule" onclick="confirmReschedule()">
+                    <i class="bi bi-clock-fill me-1"></i>Confirmar programación
+                </button>
+            </div>
+        </div>
+    </div>
+</div>
+
 <?php include("vista/includes/footer.php") ?>
 
 <script>
@@ -339,6 +429,37 @@ let currentOffset = 0;
 const PAGE_SIZE = 50;
 let allLogs = [];
 let redirectTargetLogIds = [];
+let rescheduleTargetLogIds = [];
+
+function renderSchedulerStatus(st) {
+    const badge = document.getElementById('schedWorkerBadge');
+    const txt = document.getElementById('schedStatusText');
+    if (!st || !badge || !txt) return;
+
+    if (st.worker_alive) {
+        badge.className = 'badge bg-success ms-1';
+        badge.innerHTML = '<i class="bi bi-activity me-1"></i>Worker/Cron activo';
+    } else {
+        badge.className = 'badge bg-warning text-dark ms-1';
+        badge.innerHTML = '<i class="bi bi-exclamation-circle me-1"></i>Sin latido reciente';
+    }
+
+    const parts = [
+        `<strong>${Number(st.total_scheduled || 0)}</strong> programado(s)`,
+        `<strong>${Number(st.due_now || 0)}</strong> listo(s)/vencido(s)`,
+        `<strong>${Number(st.rules_scheduled_count || 0)}</strong> regla(s) activa(s)`
+    ];
+    if (st.next_dispatch_local_label) {
+        parts.push(`Próximo corte: <strong style="color:#5b21b6;">${escHtml(st.next_dispatch_local_label)}</strong>`);
+    }
+    if (st.cr_now_label) {
+        parts.push(`Ahora CR: <strong>${escHtml(st.cr_now_label)}</strong>`);
+    }
+    if (st.last_heartbeat_cr_label) {
+        parts.push(`<span class="text-muted">Último latido: ${escHtml(st.last_heartbeat_cr_label)}</span>`);
+    }
+    txt.innerHTML = parts.join(' · ');
+}
 
 function loadLogs() {
     const params = new URLSearchParams();
@@ -358,6 +479,7 @@ function loadLogs() {
     if (hasta) params.set('fecha_hasta', hasta);
     params.set('limit', PAGE_SIZE);
     params.set('offset', currentOffset);
+    params.set('include_status', '1');
 
     document.getElementById('logsBody').innerHTML = '<tr><td colspan="11" class="text-center text-muted py-4"><i class="bi bi-arrow-repeat spin-icon me-2"></i>Cargando...</td></tr>';
 
@@ -366,6 +488,7 @@ function loadLogs() {
     .then(data => {
         if (!data.success) { Swal.fire({ icon: 'error', title: 'Error', text: data.message || 'No se pudo cargar los logs.' }); return; }
         allLogs = data.data;
+        if (data.scheduler_status) renderSchedulerStatus(data.scheduler_status);
         renderLogs(data.data, data.total);
     })
     .catch(err => {
@@ -391,11 +514,14 @@ function renderLogs(logs, total) {
         const ubicText = ubicParts.length > 0 ? escHtml(ubicParts.join(' / ')) : '<span class="text-muted">-</span>';
         const extraGeo = l.code_city ? `<span class="badge bg-warning text-dark ms-1" title="Code City HL">CC: ${escHtml(l.code_city)}</span>`
                        : (l.codigo_postal ? `<span class="badge bg-light text-secondary border ms-1">CP: ${escHtml(l.codigo_postal)}</span>` : '');
-        const canAct = (l.status === 'paused' || l.status === 'failed' || l.status === 'pending' || l.status === 'cancelled');
-        const canDispatch = (l.status === 'paused' || l.status === 'failed' || l.status === 'pending');
+        const canAct = (l.status === 'scheduled' || l.status === 'paused' || l.status === 'failed' || l.status === 'pending' || l.status === 'cancelled');
+        const canDispatch = (l.status === 'scheduled' || l.status === 'paused' || l.status === 'failed' || l.status === 'pending');
         const mlaMeta = extractMlaSvMeta(l);
         const isMlaSvSlug = ((l.provider_slug || '').toLowerCase().includes('mailamericas'));
         const isMlaSvSuccess = (isMlaSvSlug && l.status === 'success');
+        const schedInfoHtml = (l.status === 'scheduled' && l.scheduled_local_label)
+            ? `<div class="mt-1 fw-semibold" style="font-size:0.72rem;color:${l.scheduled_is_due ? '#b45309' : '#5b21b6'};">${l.scheduled_is_due ? '⚠️ Corte vencido — listo para salir' : '🕒 ' + escHtml(l.scheduled_local_label)}</div>`
+            : '';
 
         return `
         <tr>
@@ -413,7 +539,10 @@ function renderLogs(logs, total) {
                 <div>${extraGeo}</div>
             </td>
             <td><span class="badge bg-info text-dark">${escHtml(l.provider_nombre || '-')}</span></td>
-            <td><span class="log-status ${l.status}">${getStatusLabel(l.status)}</span></td>
+            <td>
+                <span class="log-status ${l.status}">${getStatusLabel(l.status)}</span>
+                ${schedInfoHtml}
+            </td>
             <td><code>${l.http_status || '-'}</code></td>
             <td><small>${escHtml(l.external_order_id || '-')}</small></td>
             <td class="text-center">${l.attempts}</td>
@@ -431,8 +560,12 @@ function renderLogs(logs, total) {
                         <i class="bi bi-clock-history"></i>
                     </button>` : ''}
                     ${canDispatch ? `
+                    <button class="btn btn-sm btn-retry" style="border:1px solid #8b5cf6;color:#5b21b6;background:#f5f3ff;"
+                            onclick="openRescheduleModal([${l.id}])" title="Programar / Reprogramar corte">
+                        <i class="bi bi-clock-fill"></i>
+                    </button>
                     <button class="btn btn-sm btn-outline-success btn-retry" id="btn-retry-${l.id}"
-                            onclick="retryLog(${l.id}, this)" title="Despachar ahora a ${escHtml(l.provider_nombre || 'este courier')}">
+                            onclick="retryLog(${l.id}, this)" title="${l.status === 'scheduled' ? 'Adelantar envío ahora' : 'Despachar ahora'} a ${escHtml(l.provider_nombre || 'este courier')}">
                         <i class="bi bi-send-check"></i>
                     </button>
                     <button class="btn btn-sm btn-outline-primary btn-retry"
@@ -458,6 +591,12 @@ function renderLogs(logs, total) {
     document.getElementById('logsPagInfo').textContent = `Mostrando ${currentOffset + 1}-${currentOffset + logs.length} de ${total}`;
     document.getElementById('btnPrev').disabled = currentOffset === 0;
     document.getElementById('btnNext').disabled = currentOffset + logs.length >= total;
+}
+
+function filterOnlyScheduled() {
+    document.getElementById('filterStatus').value = 'scheduled';
+    currentOffset = 0;
+    loadLogs();
 }
 
 function filterOnlyPaused() {
@@ -490,6 +629,7 @@ function prettyJson(s) { if (!s) return '-'; try { return JSON.stringify(JSON.pa
 
 function getStatusLabel(status) {
     const map = {
+        'scheduled': 'Programado',
         'paused': 'En Pausa / Cola',
         'success': 'Exitoso',
         'failed': 'Fallido',
@@ -990,7 +1130,7 @@ function showDetail(idx) {
         }
     }
 
-    const canDispatch = (l.status === 'paused' || l.status === 'failed' || l.status === 'pending');
+    const canDispatch = (l.status === 'scheduled' || l.status === 'paused' || l.status === 'failed' || l.status === 'pending');
     const btnRetry = document.getElementById('btnModalRetry');
     btnRetry.style.display = canDispatch ? 'inline-flex' : 'none';
     const btnRedirect = document.getElementById('btnModalRedirect');
@@ -1299,6 +1439,127 @@ function retryLog(logId, btn, fromModal = false) {
         btn.disabled = false;
         btn.innerHTML = origHtml;
         Swal.fire({ icon: 'error', title: 'Error de red', text: err.message });
+    });
+}
+
+function openRescheduleModal(ids) {
+    rescheduleTargetLogIds = ids.map(Number).filter(n => n > 0);
+    if (rescheduleTargetLogIds.length === 0) {
+        Swal.fire({ icon: 'warning', title: 'Atención', text: 'Selecciona al menos un envío apto para reprogramar.' });
+        return;
+    }
+    document.getElementById('reschedSelectedBadge').textContent = rescheduleTargetLogIds.length;
+    document.getElementById('reschedModeNext').checked = true;
+    document.getElementById('reschedCustomWrap').style.display = 'none';
+    const dtInput = document.getElementById('reschedDatetimeLocal');
+    if (dtInput && !dtInput.value) {
+        const refLog = allLogs.find(l => Number(l.id) === rescheduleTargetLogIds[0]);
+        if (refLog && refLog.scheduled_local_iso) {
+            dtInput.value = refLog.scheduled_local_iso;
+        }
+    }
+    new bootstrap.Modal(document.getElementById('modalReschedule')).show();
+}
+
+function bulkReschedule() {
+    const checkedBoxes = document.querySelectorAll('.log-checkbox:checked');
+    const ids = Array.from(checkedBoxes).map(chk => parseInt(chk.value, 10));
+    openRescheduleModal(ids);
+}
+
+function onReschedModeChange() {
+    const isCustom = !!document.getElementById('reschedModeCustom')?.checked;
+    document.getElementById('reschedCustomWrap').style.display = isCustom ? 'block' : 'none';
+}
+
+function confirmReschedule() {
+    const isCustom = !!document.getElementById('reschedModeCustom')?.checked;
+    const mode = isCustom ? 'custom' : 'next_cutoff';
+    const scheduledLocal = document.getElementById('reschedDatetimeLocal')?.value || '';
+    const timezone = document.getElementById('reschedTimezone')?.value || 'America/Costa_Rica';
+
+    if (isCustom && !scheduledLocal) {
+        Swal.fire({ icon: 'warning', title: 'Fecha requerida', text: 'Selecciona una fecha y hora válida.' });
+        return;
+    }
+
+    const btn = document.getElementById('btnConfirmReschedule');
+    const origHtml = btn.innerHTML;
+    btn.disabled = true;
+    btn.innerHTML = '<span class="spinner-border spinner-border-sm me-1"></span> Guardando...';
+
+    fetch(BASE + 'ajax/forwarding_logs.php', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+            action: 'reschedule',
+            ids: rescheduleTargetLogIds,
+            mode,
+            scheduled_local: scheduledLocal,
+            timezone
+        })
+    })
+    .then(r => r.json())
+    .then(data => {
+        btn.disabled = false;
+        btn.innerHTML = origHtml;
+        if (data.success) {
+            bootstrap.Modal.getInstance(document.getElementById('modalReschedule'))?.hide();
+            if (data.status) renderSchedulerStatus(data.status);
+            Swal.fire({ icon: 'success', title: 'Programación actualizada', text: data.message, timer: 2000, showConfirmButton: false })
+                .then(() => loadLogs());
+        } else {
+            Swal.fire({ icon: 'error', title: 'Error', text: data.message || 'No se pudo reprogramar.' });
+        }
+    })
+    .catch(err => {
+        btn.disabled = false;
+        btn.innerHTML = origHtml;
+        Swal.fire({ icon: 'error', title: 'Error de red', text: err.message });
+    });
+}
+
+function runSchedulerNow() {
+    const provider = document.getElementById('filterProvider')?.value || '';
+    Swal.fire({
+        title: '¿Ejecutar cortes vencidos ahora?',
+        text: 'Se procesarán los envíos programados cuya hora de corte ya llegó o ya venció.',
+        icon: 'question',
+        showCancelButton: true,
+        confirmButtonColor: '#6d28d9',
+        cancelButtonColor: '#6c757d',
+        confirmButtonText: 'Sí, ejecutar ahora',
+        cancelButtonText: 'Cancelar'
+    }).then(result => {
+        if (!result.isConfirmed) return;
+        const btn = document.getElementById('btnRunSchedulerNow');
+        const origHtml = btn.innerHTML;
+        btn.disabled = true;
+        btn.innerHTML = '<span class="spinner-border spinner-border-sm me-1"></span> Ejecutando...';
+
+        fetch(BASE + 'ajax/forwarding_logs.php', {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ action: 'run_scheduler_now', id_provider: provider ? parseInt(provider, 10) : null })
+        })
+        .then(r => r.json())
+        .then(data => {
+            btn.disabled = false;
+            btn.innerHTML = origHtml;
+            if (data.status) renderSchedulerStatus(data.status);
+            Swal.fire({
+                icon: data.success ? (data.failed > 0 ? 'warning' : 'success') : 'error',
+                title: data.locked ? 'En progreso' : 'Corrida completada',
+                text: data.message || 'Finalizado.'
+            }).then(() => loadLogs());
+        })
+        .catch(err => {
+            btn.disabled = false;
+            btn.innerHTML = origHtml;
+            Swal.fire({ icon: 'error', title: 'Error de red', text: err.message });
+        });
     });
 }
 

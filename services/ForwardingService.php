@@ -101,6 +101,32 @@ class ForwardingService
                 continue;
             }
 
+            // Si la regla está en modo 'scheduled' (Envíos Programados por Horarios de Corte) y no es un despacho forzado:
+            if (!$forceDispatch && ($regla['modo_envio'] ?? 'auto') === 'scheduled') {
+                require_once __DIR__ . '/ForwardingScheduleService.php';
+                $corte = ForwardingScheduleService::calcularProximoCorte($regla['schedule_config'] ?? null);
+                $motivoProg = "Programado para corte {$corte['cutoff_hhmm']} ({$corte['timezone']}) — {$corte['local_label']}";
+                $logProgId = ForwardingModel::registrarOActualizarProgramado(
+                    (int)$idPedido,
+                    (int)$regla['id_provider'],
+                    (int)$regla['id'],
+                    $corte['utc'],
+                    $motivoProg,
+                    $corte
+                );
+                $resultados[] = [
+                    'provider'              => $regla['slug'],
+                    'success'               => true,
+                    'scheduled'             => true,
+                    'skipped'               => true,
+                    'log_id'                => $logProgId,
+                    'scheduled_dispatch_at' => $corte['utc'],
+                    'scheduled_local_label' => $corte['local_label'],
+                    'message'               => $motivoProg,
+                ];
+                continue;
+            }
+
             // Skip limpio: HL Express requiere code_city para crear el envío.
             // Si todavía no está asignado, se registra en cola ('paused') para que sea visible y redirigible en caliente.
             if (($regla['slug'] ?? '') === 'hlexpress' && empty($pedido['code_city'])) {
@@ -188,6 +214,39 @@ class ForwardingService
                         'paused'   => true,
                         'count'    => $retenidos,
                         'message'  => "{$retenidos} pedidos retenidos en cola de Forwarding (Modo Manual).",
+                    ];
+                    continue;
+                }
+
+                // Si la regla está en modo 'scheduled', retener todo el lote para el próximo corte programado
+                if (($regla['modo_envio'] ?? 'auto') === 'scheduled') {
+                    require_once __DIR__ . '/ForwardingScheduleService.php';
+                    $corte = ForwardingScheduleService::calcularProximoCorte($regla['schedule_config'] ?? null);
+                    $motivoProg = "Programado para corte {$corte['cutoff_hhmm']} ({$corte['timezone']}) — {$corte['local_label']}";
+                    $programados = 0;
+                    foreach ($pedidosCliente as $ped) {
+                        $idPed = (int)($ped['id'] ?? 0);
+                        if ($idPed > 0 && !ForwardingModel::yaFueEnviadoExitosamente($idPed, (int)$regla['id'])) {
+                            ForwardingModel::registrarOActualizarProgramado(
+                                $idPed,
+                                (int)$regla['id_provider'],
+                                (int)$regla['id'],
+                                $corte['utc'],
+                                $motivoProg,
+                                $corte
+                            );
+                            $programados++;
+                        }
+                    }
+                    $resumenLote[] = [
+                        'provider'              => $slug,
+                        'mode'                  => 'scheduled',
+                        'success'               => true,
+                        'scheduled'             => true,
+                        'count'                 => $programados,
+                        'scheduled_dispatch_at' => $corte['utc'],
+                        'scheduled_local_label' => $corte['local_label'],
+                        'message'               => "{$programados} pedidos programados para corte {$corte['local_label']}.",
                     ];
                     continue;
                 }
@@ -298,7 +357,7 @@ class ForwardingService
                     if (!$existingLogId) {
                         try {
                             $dbChk = (new Conexion())->conectar();
-                            $stChk = $dbChk->prepare("SELECT id FROM forwarding_log WHERE id_pedido = :pid AND status = 'paused' ORDER BY id DESC LIMIT 1");
+                            $stChk = $dbChk->prepare("SELECT id FROM forwarding_log WHERE id_pedido = :pid AND status IN ('paused', 'scheduled') ORDER BY id DESC LIMIT 1");
                             $stChk->execute([':pid' => $idPedChunk]);
                             $existingLogId = (int)($stChk->fetchColumn() ?: 0) ?: null;
                         } catch (Exception $ignored) {}
@@ -471,12 +530,12 @@ class ForwardingService
                 $rowAtt = $stAtt->fetch(PDO::FETCH_ASSOC);
                 if ($rowAtt) {
                     $prevAtt = (int)($rowAtt['attempts'] ?? 0);
-                    $currentAttempts = ($rowAtt['status'] === 'paused' && $prevAtt === 0) ? 1 : max(1, $prevAtt) + 1;
+                    $currentAttempts = (in_array($rowAtt['status'], ['paused', 'scheduled'], true) && $prevAtt === 0) ? 1 : max(1, $prevAtt) + 1;
                     $logId = (int)$logIdToUpdate;
                 }
             } else {
-                // Si existe un log en estado 'paused' para este pedido, reutilizarlo en lugar de duplicar fila
-                $stPaused = $dbChk->prepare("SELECT id FROM forwarding_log WHERE id_pedido = :pid AND status = 'paused' ORDER BY id DESC LIMIT 1");
+                // Si existe un log en estado 'paused' o 'scheduled' para este pedido, reutilizarlo en lugar de duplicar fila
+                $stPaused = $dbChk->prepare("SELECT id FROM forwarding_log WHERE id_pedido = :pid AND status IN ('paused', 'scheduled') ORDER BY id DESC LIMIT 1");
                 $stPaused->execute([':pid' => (int)$pedido['id']]);
                 $pausedId = (int)($stPaused->fetchColumn() ?: 0);
                 if ($pausedId > 0) {
@@ -1041,6 +1100,7 @@ class ForwardingService
                 'id_provider'     => (int)$prov['id'],
                 'activo'          => $ruleRow ? (int)$ruleRow['activo'] : 1,
                 'modo_envio'      => $ruleRow['modo_envio'] ?? 'auto',
+                'schedule_config' => $ruleRow['schedule_config'] ?? null,
                 'config_override' => $ruleRow['config_override'] ?? null,
                 'provider_nombre' => $prov['nombre'],
                 'slug'            => $prov['slug'],
@@ -1168,7 +1228,7 @@ class ForwardingService
         // Si se solicitó aplicar el cambio de courier a la regla del cliente para futuros pedidos
         $reglaMsgExtra = '';
         if (!empty($options['aplicar_a_regla']) && $targetProviderId !== null && $targetProviderId > 0 && !empty($clientesInvolucrados)) {
-            $modoFuturo = in_array($options['modo_regla_futuro'] ?? 'auto', ['auto', 'manual'], true)
+            $modoFuturo = in_array($options['modo_regla_futuro'] ?? 'auto', ['auto', 'manual', 'scheduled'], true)
                 ? $options['modo_regla_futuro']
                 : 'auto';
 
@@ -1191,7 +1251,11 @@ class ForwardingService
                     ForwardingModel::crearRegla($cid, $targetProviderId, null, $modoFuturo);
                 }
             }
-            $modoLabel = $modoFuturo === 'manual' ? 'En Pausa / Cola Manual' : 'Automático';
+            $modoLabel = match ($modoFuturo) {
+                'manual'    => 'En Pausa / Cola Manual',
+                'scheduled' => 'Programado (Cortes)',
+                default     => 'Automático',
+            };
             $reglaMsgExtra = " Regla del cliente actualizada en caliente (Modo: {$modoLabel}).";
         }
 

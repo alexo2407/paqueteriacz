@@ -201,6 +201,13 @@ include("vista/includes/header.php");
                 <span class="badge bg-dark text-white fs-6 px-3 py-2 align-self-center">
                     <i class="bi bi-check-circle-fill me-1 text-success"></i> DovExpress
                 </span>
+            <?php elseif (($dovEstadoPedido['status'] ?? '') === 'scheduled' && $puedeGestionarDovVer): ?>
+                <button type="button" class="btn align-self-center fw-semibold"
+                        style="background:#ede9fe;color:#5b21b6;border:1px solid #c4b5fd;"
+                        onclick="if (window.DovExpressReenvio && window._dovPedidoDetalle) DovExpressReenvio.abrirModalEditar(window._dovPedidoDetalle);"
+                        title="Programado para corte automático">
+                    <i class="bi bi-clock-fill me-1"></i> Corte: <?= htmlspecialchars((string)($dovEstadoPedido['scheduled_local_label'] ?? 'Programado')) ?>
+                </button>
             <?php elseif (($dovEstadoPedido['status'] ?? '') === 'pending' && $puedeGestionarDovVer): ?>
                 <button type="button" class="btn btn-danger align-self-center"
                         onclick="if (window.DovExpressReenvio && window._dovPedidoDetalle) DovExpressReenvio.abrirModalEditar(window._dovPedidoDetalle);">
@@ -285,6 +292,49 @@ include("vista/includes/header.php");
                     <button type="button" class="btn btn-outline-success bg-white btn-sm fw-semibold"
                             onclick="if (window.DovExpressReenvio) DovExpressReenvio.reenviarUno(<?= (int)$pedido['id'] ?>, '<?= htmlspecialchars((string)$pedido['numero_orden'], ENT_QUOTES) ?>');">
                         <i class="bi bi-send-fill me-1"></i>Reintentar envío ahora
+                    </button>
+                </div>
+            </div>
+        </div>
+    <?php elseif (($dovEstadoPedido['status'] ?? '') === 'scheduled' && $puedeGestionarDovVer): ?>
+        <div class="alert border-0 shadow-sm mb-4" style="border-left: 5px solid #6d28d9 !important; background: linear-gradient(135deg, #f5f3ff 0%, #ede9fe 100%);">
+            <div class="d-flex flex-column flex-lg-row align-items-lg-center justify-content-between gap-3">
+                <div class="d-flex align-items-start gap-3">
+                    <div class="rounded-circle text-white d-flex align-items-center justify-content-center flex-shrink-0" style="width:42px;height:42px;background:#6d28d9;">
+                        <i class="bi bi-clock-fill fs-5"></i>
+                    </div>
+                    <div>
+                        <div class="d-flex flex-wrap align-items-center gap-2 mb-1">
+                            <h6 class="fw-bold mb-0" style="color:#4c1d95;">Envío programado para DovExpress</h6>
+                            <span class="badge" style="background:#6d28d9;color:#fff;">
+                                Corte: <?= htmlspecialchars((string)($dovEstadoPedido['scheduled_local_label'] ?? 'Programado')) ?>
+                            </span>
+                            <?php if (!empty($dovEstadoPedido['scheduled_is_due'])): ?>
+                                <span class="badge bg-warning text-dark">Corte vencido — listo para próxima corrida</span>
+                            <?php endif; ?>
+                        </div>
+                        <div class="small text-dark fw-semibold mb-1">
+                            Saldrá automáticamente en el corte: <?= htmlspecialchars((string)($dovEstadoPedido['scheduled_local_label'] ?? '—')) ?>.
+                            Puedes corregir los datos antes de esa hora sin crear la guía todavía.
+                        </div>
+                        <?php if (!empty($dovEstadoPedido['campos_sugeridos_labels'])): ?>
+                            <div class="d-flex flex-wrap gap-1 mt-1">
+                                <span class="small text-danger fw-semibold me-1">⚠️ Revisa antes del corte:</span>
+                                <?php foreach ($dovEstadoPedido['campos_sugeridos_labels'] as $lblSug): ?>
+                                    <span class="badge bg-warning text-dark"><?= htmlspecialchars((string)$lblSug) ?></span>
+                                <?php endforeach; ?>
+                            </div>
+                        <?php endif; ?>
+                    </div>
+                </div>
+                <div class="d-flex flex-wrap gap-2 flex-shrink-0">
+                    <button type="button" class="btn btn-sm fw-semibold text-white" style="background:#6d28d9;"
+                            onclick="if (window.DovExpressReenvio && window._dovPedidoDetalle) DovExpressReenvio.abrirModalEditar(window._dovPedidoDetalle);">
+                        <i class="bi bi-pencil-square me-1"></i>Corregir datos
+                    </button>
+                    <button type="button" class="btn btn-outline-success bg-white btn-sm fw-semibold"
+                            onclick="if (window.DovExpressReenvio) DovExpressReenvio.reenviarUno(<?= (int)$pedido['id'] ?>, '<?= htmlspecialchars((string)$pedido['numero_orden'], ENT_QUOTES) ?>');">
+                        <i class="bi bi-send-fill me-1"></i>Adelantar envío ahora
                     </button>
                 </div>
             </div>
@@ -1755,7 +1805,7 @@ function reintentarForwardingHL() {
 
 <?php include("vista/includes/footer.php"); ?>
 
-<?php if ($puedeGestionarDovVer && ($dovEstadoPedido['status'] ?? '') === 'pending'): ?>
+<?php if ($puedeGestionarDovVer && in_array(($dovEstadoPedido['status'] ?? ''), ['pending', 'scheduled'], true)): ?>
     <script>
         window._dovPedidoDetalle = <?= json_encode($dovEstadoPedido, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT) ?>;
     </script>

@@ -55,6 +55,7 @@ try {
 .log-status.failed { background: #fee2e2; color: #991b1b; }
 .log-status.pending { background: #fef3c7; color: #92400e; }
 .log-status.paused { background: #dbeafe; color: #1e40af; border: 1px solid #93c5fd; }
+.log-status.scheduled { background: #ede9fe; color: #5b21b6; border: 1px solid #c4b5fd; }
 .log-status.cancelled { background: #e5e7eb; color: #4b5563; }
 </style>
 
@@ -156,6 +157,26 @@ try {
             </a>
         </div>
         <div class="col-6 col-md-3">
+            <a href="<?= RUTA_URL ?>forwarding/logs?status=scheduled" class="text-decoration-none text-dark">
+                <div class="kpi-card">
+                    <div class="d-flex align-items-center gap-3">
+                        <div class="kpi-icon" style="background: #ede9fe; color: #5b21b6;">
+                            <i class="bi bi-clock-fill"></i>
+                        </div>
+                        <div>
+                            <div class="kpi-value" style="color:#5b21b6;"><?= (int)($stats['programados'] ?? 0) ?></div>
+                            <div class="kpi-label">
+                                Programados (Corte)
+                                <?php if ((int)($stats['programados_vencidos'] ?? 0) > 0): ?>
+                                    <span class="badge bg-warning text-dark ms-1"><?= (int)$stats['programados_vencidos'] ?> venc.</span>
+                                <?php endif; ?>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </a>
+        </div>
+        <div class="col-6 col-md-3">
             <div class="kpi-card">
                 <div class="d-flex align-items-center gap-3">
                     <div class="kpi-icon" style="background: #fff3e0; color: #e65100;">
@@ -246,7 +267,18 @@ try {
                                     <td><small><?= date('d/m H:i', strtotime($log['created_at'])) ?></small></td>
                                     <td><span class="badge bg-light text-dark border">#<?= htmlspecialchars($log['numero_orden'] ?? '-') ?></span></td>
                                     <td><?= htmlspecialchars($log['provider_nombre'] ?? '-') ?></td>
-                                    <td><span class="log-status <?= $log['status'] ?>"><?= ucfirst($log['status']) ?></span></td>
+                                    <?php
+                                    $stLblMap = [
+                                        'success'   => 'Exitoso',
+                                        'failed'    => 'Fallido',
+                                        'pending'   => 'Pendiente',
+                                        'paused'    => 'En Pausa',
+                                        'scheduled' => 'Programado',
+                                        'cancelled' => 'Cancelado',
+                                    ];
+                                    $stLbl = $stLblMap[$log['status']] ?? ucfirst($log['status']);
+                                    ?>
+                                    <td><span class="log-status <?= htmlspecialchars($log['status']) ?>"><?= htmlspecialchars($stLbl) ?></span></td>
                                 </tr>
                             <?php endforeach; ?>
                             </tbody>

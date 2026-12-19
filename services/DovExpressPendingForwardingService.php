@@ -16,6 +16,7 @@ require_once __DIR__ . '/../modelo/conexion.php';
 require_once __DIR__ . '/../modelo/forwarding.php';
 require_once __DIR__ . '/../modelo/auditoria.php';
 require_once __DIR__ . '/ForwardingService.php';
+require_once __DIR__ . '/ForwardingScheduleService.php';
 require_once __DIR__ . '/providers/DovExpressProvider.php';
 require_once __DIR__ . '/../vendor/autoload.php';
 
@@ -190,12 +191,18 @@ class DovExpressPendingForwardingService
         }
 
         $tipo = trim((string)($filtros['tipo'] ?? 'todos'));
+        $includeScheduled = !empty($filtros['_include_scheduled']);
         if ($tipo === 'failed') {
             $where[] = "fl_last.status = 'failed'";
         } elseif ($tipo === 'paused') {
             $where[] = "fl_last.status IN ('paused', 'pending')";
         } elseif ($tipo === 'never_sent') {
             $where[] = "fl_last.id IS NULL";
+        } elseif ($tipo === 'scheduled') {
+            $where[] = "fl_last.status = 'scheduled'";
+        } elseif (!$includeScheduled) {
+            // Excluir pedidos programados esperando su corte del conteo/listado de alertas rojas
+            $where[] = "(fl_last.status IS NULL OR fl_last.status != 'scheduled')";
         }
 
         if (!empty($filtros['fecha_desde'])) {
@@ -247,17 +254,19 @@ class DovExpressPendingForwardingService
 
     /**
      * Cuenta los pedidos pendientes de reenvío DovExpress por categoría.
+     * Los pedidos en estado 'scheduled' se devuelven por separado en `scheduled`
+     * y NO inflan `total` (para evitar falsas alarmas antes del corte).
      */
     public static function contarPendientes(PDO $db, int $userId, bool $isAdmin): array
     {
         try {
-            $q = self::buildPendingBaseQuery($userId, $isAdmin);
+            $q = self::buildPendingBaseQuery($userId, $isAdmin, ['_include_scheduled' => true]);
             $sql = "
                 SELECT
-                    COUNT(*) AS total,
                     COALESCE(SUM(CASE WHEN sub.estado_reenvio = 'failed' THEN 1 ELSE 0 END), 0) AS failed,
                     COALESCE(SUM(CASE WHEN sub.estado_reenvio = 'paused' THEN 1 ELSE 0 END), 0) AS paused,
-                    COALESCE(SUM(CASE WHEN sub.estado_reenvio = 'never_sent' THEN 1 ELSE 0 END), 0) AS never_sent
+                    COALESCE(SUM(CASE WHEN sub.estado_reenvio = 'never_sent' THEN 1 ELSE 0 END), 0) AS never_sent,
+                    COALESCE(SUM(CASE WHEN sub.estado_reenvio = 'scheduled' THEN 1 ELSE 0 END), 0) AS scheduled
                 FROM (
                     SELECT
                         p.id,
@@ -265,6 +274,7 @@ class DovExpressPendingForwardingService
                         CASE
                             WHEN MAX(fl_last.id) IS NULL THEN 'never_sent'
                             WHEN MAX(CASE WHEN fl_last.status = 'failed' THEN 1 ELSE 0 END) = 1 THEN 'failed'
+                            WHEN MAX(CASE WHEN fl_last.status = 'scheduled' THEN 1 ELSE 0 END) = 1 THEN 'scheduled'
                             WHEN MAX(CASE WHEN fl_last.status IN ('paused', 'pending') THEN 1 ELSE 0 END) = 1 THEN 'paused'
                             ELSE 'never_sent'
                         END AS estado_reenvio
@@ -277,33 +287,40 @@ class DovExpressPendingForwardingService
             $stmt->execute($q['params']);
             $row = $stmt->fetch(PDO::FETCH_ASSOC) ?: [];
 
+            $failed    = (int)($row['failed'] ?? 0);
+            $paused    = (int)($row['paused'] ?? 0);
+            $neverSent = (int)($row['never_sent'] ?? 0);
+            $scheduled = (int)($row['scheduled'] ?? 0);
+
             return [
-                'total'      => (int)($row['total'] ?? 0),
-                'failed'     => (int)($row['failed'] ?? 0),
-                'paused'     => (int)($row['paused'] ?? 0),
-                'never_sent' => (int)($row['never_sent'] ?? 0),
+                'total'      => $failed + $paused + $neverSent,
+                'failed'     => $failed,
+                'paused'     => $paused,
+                'never_sent' => $neverSent,
+                'scheduled'  => $scheduled,
             ];
         } catch (Throwable $e) {
             error_log('DovExpressPendingForwardingService::contarPendientes error: ' . $e->getMessage());
-            return ['total' => 0, 'failed' => 0, 'paused' => 0, 'never_sent' => 0];
+            return ['total' => 0, 'failed' => 0, 'paused' => 0, 'never_sent' => 0, 'scheduled' => 0];
         }
     }
 
     /**
      * Devuelve los IDs de pedidos (del conjunto visible en página) que están
-     * pendientes de reenvío o ya enviados exitosamente a DovExpress.
+     * pendientes de reenvío, programados para corte o ya enviados exitosamente a DovExpress.
      */
     public static function obtenerMapaEstadoPorPedidos(PDO $db, array $pedidoIds): array
     {
         $ids = array_values(array_unique(array_filter(array_map('intval', $pedidoIds), fn($v) => $v > 0)));
         if (empty($ids)) {
-            return ['pendientes' => [], 'exitosos' => []];
+            return ['pendientes' => [], 'exitosos' => [], 'programados' => []];
         }
 
         $placeholders = implode(',', array_fill(0, count($ids), '?'));
         $terminalList = implode(',', self::TERMINAL_STATES);
         $exitosos = [];
         $pendientes = [];
+        $programados = [];
 
         try {
             $stOk = $db->prepare("
@@ -350,7 +367,7 @@ class DovExpressPendingForwardingService
                       SELECT 1 FROM forwarding_guias fg
                       WHERE fg.id_pedido = p.id AND fg.id_provider = fp.id
                   )
-                  AND (fl_last.status IS NULL OR fl_last.status != 'cancelled')
+                  AND (fl_last.status IS NULL OR fl_last.status NOT IN ('cancelled', 'scheduled'))
             ");
             $stPend->execute($ids);
             $pendientes = array_map('intval', $stPend->fetchAll(PDO::FETCH_COLUMN) ?: []);
@@ -358,14 +375,57 @@ class DovExpressPendingForwardingService
             error_log('DovExpressPendingForwardingService::obtenerMapaEstadoPorPedidos pend error: ' . $e->getMessage());
         }
 
+        try {
+            $stProg = $db->prepare("
+                SELECT p.id, fl_last.scheduled_dispatch_at, fr.schedule_config
+                FROM pedidos p
+                INNER JOIN forwarding_rules fr ON fr.id_cliente = p.id_cliente AND fr.activo = 1
+                INNER JOIN forwarding_providers fp ON fp.id = fr.id_provider AND fp.activo = 1
+                    AND (fp.slug = 'dovexpress' OR fp.slug LIKE '%dovexpress%')
+                INNER JOIN forwarding_log fl_last ON fl_last.id = (
+                    SELECT fl2.id FROM forwarding_log fl2
+                    WHERE fl2.id_pedido = p.id AND fl2.id_provider = fp.id
+                    ORDER BY fl2.id DESC LIMIT 1
+                )
+                WHERE p.id IN ({$placeholders})
+                  AND (p.id_estado IS NULL OR p.id_estado NOT IN ({$terminalList}))
+                  AND fl_last.status = 'scheduled'
+                  AND NOT EXISTS (
+                      SELECT 1 FROM forwarding_log fl_ok
+                      WHERE fl_ok.id_pedido = p.id AND fl_ok.id_provider = fp.id AND fl_ok.status = 'success'
+                  )
+                  AND NOT EXISTS (
+                      SELECT 1 FROM forwarding_guias fg
+                      WHERE fg.id_pedido = p.id AND fg.id_provider = fp.id
+                  )
+            ");
+            $stProg->execute($ids);
+            $progRows = $stProg->fetchAll(PDO::FETCH_ASSOC) ?: [];
+            $nowUtc = new DateTimeImmutable('now', new DateTimeZone('UTC'));
+            foreach ($progRows as $pr) {
+                $pid = (int)$pr['id'];
+                $cfgS = ForwardingScheduleService::normalizeConfig($pr['schedule_config'] ?? null);
+                $fmt = ForwardingScheduleService::formatearDesdeUtc($pr['scheduled_dispatch_at'] ?? null, $cfgS['timezone'], $nowUtc);
+                $programados[$pid] = [
+                    'scheduled_dispatch_at' => $pr['scheduled_dispatch_at'] ?? null,
+                    'scheduled_local_label' => $fmt['local_label'],
+                    'is_due'                => $fmt['is_due'],
+                ];
+            }
+        } catch (Throwable $e) {
+            error_log('DovExpressPendingForwardingService::obtenerMapaEstadoPorPedidos prog error: ' . $e->getMessage());
+        }
+
         return [
-            'pendientes' => $pendientes,
-            'exitosos'   => $exitosos,
+            'pendientes'  => $pendientes,
+            'exitosos'    => $exitosos,
+            'programados' => $programados,
         ];
     }
 
     /**
-     * Lista los pedidos pendientes de reenvío DovExpress con su diagnóstico completo.
+     * Lista los pedidos pendientes (o programados, si `filtros['tipo'] === 'scheduled'`)
+     * de reenvío DovExpress con su diagnóstico completo.
      */
     public static function listarPendientes(PDO $db, int $userId, bool $isAdmin, array $filtros = []): array
     {
@@ -410,6 +470,7 @@ class DovExpressPendingForwardingService
                 fp.default_config AS provider_config,
                 fr.id AS id_rule,
                 fr.modo_envio,
+                fr.schedule_config AS rule_schedule_config,
                 fr.config_override AS rule_config_override,
                 fl_last.id AS last_log_id,
                 fl_last.status AS last_log_status,
@@ -417,10 +478,12 @@ class DovExpressPendingForwardingService
                 fl_last.error_message,
                 fl_last.response_payload,
                 fl_last.attempts,
+                fl_last.scheduled_dispatch_at,
                 fl_last.created_at AS last_attempt_at,
                 CASE
                     WHEN fl_last.id IS NULL THEN 'never_sent'
                     WHEN fl_last.status = 'failed' THEN 'failed'
+                    WHEN fl_last.status = 'scheduled' THEN 'scheduled'
                     WHEN fl_last.status IN ('paused', 'pending') THEN 'paused'
                     ELSE 'never_sent'
                 END AS estado_reenvio
@@ -431,7 +494,7 @@ class DovExpressPendingForwardingService
             LEFT JOIN municipios mun ON mun.id = p.id_municipio
             LEFT JOIN barrios bar ON bar.id = p.id_barrio
             {$q['where']}
-            ORDER BY COALESCE(fl_last.created_at, p.fecha_ingreso) DESC, p.id DESC
+            ORDER BY COALESCE(fl_last.scheduled_dispatch_at, fl_last.created_at, p.fecha_ingreso) ASC, p.id DESC
             LIMIT {$limit}
         ";
 
@@ -439,6 +502,7 @@ class DovExpressPendingForwardingService
         $stmt->execute($q['params']);
         $rows = $stmt->fetchAll(PDO::FETCH_ASSOC) ?: [];
 
+        $nowUtc = new DateTimeImmutable('now', new DateTimeZone('UTC'));
         $items = [];
         $vistos = [];
         foreach ($rows as $row) {
@@ -454,45 +518,59 @@ class DovExpressPendingForwardingService
 
             $diag = self::diagnosticarPedido($row, $cfg);
 
+            $schedFmt = null;
+            if ((string)$row['estado_reenvio'] === 'scheduled' && !empty($row['scheduled_dispatch_at'])) {
+                $schedCfg = ForwardingScheduleService::normalizeConfig($row['rule_schedule_config'] ?? null);
+                $schedFmt = ForwardingScheduleService::formatearDesdeUtc((string)$row['scheduled_dispatch_at'], $schedCfg['timezone'], $nowUtc);
+                if (!empty($diag['campos_sugeridos_labels'])) {
+                    $diag['motivo_resumen'] = 'Corte ' . $schedFmt['local_label'] . ' — ⚠️ Revisa antes del corte: ' . implode(', ', $diag['campos_sugeridos_labels']) . '.';
+                } else {
+                    $diag['motivo_resumen'] = 'Programado para envío automático en corte: ' . $schedFmt['local_label'];
+                }
+            }
+
             $cpEfectivo = self::firstNonEmpty([
                 $row['codigo_postal'] ?? '',
                 $row['postalCode'] ?? '',
             ]);
 
             $items[] = [
-                'id'                   => (int)$row['id'],
-                'numero_orden'         => (string)$row['numero_orden'],
-                'destinatario'         => (string)($row['destinatario'] ?? ''),
-                'telefono'             => (string)($row['telefono'] ?? ''),
-                'direccion'            => (string)($row['direccion'] ?? ''),
-                'codigo_postal'        => $cpEfectivo,
-                'departamento'         => (string)($row['departamento_efectivo'] ?? ''),
-                'municipio'            => (string)($row['municipio_efectivo'] ?? ''),
-                'ubicacion'            => (string)($row['ubicacion_efectiva'] ?? ''),
-                'entre_calles'         => (string)($row['betweenStreets'] ?? ''),
-                'comentario'           => (string)($row['comentario'] ?? ''),
-                'zona'                 => (string)($row['zona'] ?? ''),
-                'peso'                 => $row['peso'] !== null ? (string)$row['peso'] : '',
-                'precio_total_local'   => $row['precio_total_local'],
-                'fecha_ingreso'        => $row['fecha_ingreso'],
-                'id_estado'            => $row['id_estado'] !== null ? (int)$row['id_estado'] : null,
-                'nombre_estado'        => (string)$row['nombre_estado'],
-                'cliente_nombre'       => (string)$row['cliente_nombre'],
-                'id_provider'          => (int)$row['id_provider'],
-                'provider_nombre'      => (string)$row['provider_nombre'],
-                'id_rule'              => (int)$row['id_rule'],
-                'modo_envio'           => (string)($row['modo_envio'] ?? 'auto'),
-                'estado_reenvio'       => (string)$row['estado_reenvio'],
-                'estado_reenvio_label' => self::labelEstadoReenvio((string)$row['estado_reenvio']),
-                'last_log_id'          => $row['last_log_id'] ? (int)$row['last_log_id'] : null,
-                'http_status'          => $row['http_status'] !== null ? (int)$row['http_status'] : null,
-                'attempts'             => (int)($row['attempts'] ?? 0),
-                'last_attempt_at'      => $row['last_attempt_at'],
-                'motivo_resumen'       => $diag['motivo_resumen'],
-                'respuesta_integracion'=> $diag['respuesta_integracion'],
-                'campos_sugeridos'     => $diag['campos_sugeridos'],
+                'id'                      => (int)$row['id'],
+                'numero_orden'            => (string)$row['numero_orden'],
+                'destinatario'            => (string)($row['destinatario'] ?? ''),
+                'telefono'                => (string)($row['telefono'] ?? ''),
+                'direccion'               => (string)($row['direccion'] ?? ''),
+                'codigo_postal'           => $cpEfectivo,
+                'departamento'            => (string)($row['departamento_efectivo'] ?? ''),
+                'municipio'               => (string)($row['municipio_efectivo'] ?? ''),
+                'ubicacion'               => (string)($row['ubicacion_efectiva'] ?? ''),
+                'entre_calles'            => (string)($row['betweenStreets'] ?? ''),
+                'comentario'              => (string)($row['comentario'] ?? ''),
+                'zona'                    => (string)($row['zona'] ?? ''),
+                'peso'                    => $row['peso'] !== null ? (string)$row['peso'] : '',
+                'precio_total_local'      => $row['precio_total_local'],
+                'fecha_ingreso'           => $row['fecha_ingreso'],
+                'id_estado'               => $row['id_estado'] !== null ? (int)$row['id_estado'] : null,
+                'nombre_estado'           => (string)$row['nombre_estado'],
+                'cliente_nombre'          => (string)$row['cliente_nombre'],
+                'id_provider'             => (int)$row['id_provider'],
+                'provider_nombre'         => (string)$row['provider_nombre'],
+                'id_rule'                 => (int)$row['id_rule'],
+                'modo_envio'              => (string)($row['modo_envio'] ?? 'auto'),
+                'estado_reenvio'          => (string)$row['estado_reenvio'],
+                'estado_reenvio_label'    => self::labelEstadoReenvio((string)$row['estado_reenvio']),
+                'scheduled_dispatch_at'   => $schedFmt ? $schedFmt['utc'] : null,
+                'scheduled_local_label'   => $schedFmt ? $schedFmt['local_label'] : null,
+                'scheduled_is_due'        => $schedFmt ? $schedFmt['is_due'] : false,
+                'last_log_id'             => $row['last_log_id'] ? (int)$row['last_log_id'] : null,
+                'http_status'             => $row['http_status'] !== null ? (int)$row['http_status'] : null,
+                'attempts'                => (int)($row['attempts'] ?? 0),
+                'last_attempt_at'         => $row['last_attempt_at'],
+                'motivo_resumen'          => $diag['motivo_resumen'],
+                'respuesta_integracion'   => $diag['respuesta_integracion'],
+                'campos_sugeridos'        => $diag['campos_sugeridos'],
                 'campos_sugeridos_labels' => $diag['campos_sugeridos_labels'],
-                'listo_para_reenvio'   => $diag['listo_para_reenvio'],
+                'listo_para_reenvio'      => $diag['listo_para_reenvio'],
             ];
         }
 
@@ -601,7 +679,7 @@ class DovExpressPendingForwardingService
 
             // 2. Consultar último log DovExpress
             $stLast = $db->prepare("
-                SELECT id, status, http_status, error_message, response_payload, attempts, created_at
+                SELECT id, status, http_status, error_message, response_payload, attempts, scheduled_dispatch_at, created_at
                 FROM forwarding_log
                 WHERE id_pedido = :pid AND id_provider = :prov
                 ORDER BY id DESC LIMIT 1
@@ -617,6 +695,7 @@ class DovExpressPendingForwardingService
                 return ['status' => 'terminal', 'provider_nombre' => $row['provider_nombre']];
             }
 
+            $isScheduled = (($lastLog['status'] ?? '') === 'scheduled');
             $rowMerged = array_merge($row, [
                 'error_message'    => $lastLog['error_message'] ?? null,
                 'response_payload' => $lastLog['response_payload'] ?? null,
@@ -624,7 +703,7 @@ class DovExpressPendingForwardingService
                 'last_log_status'  => $lastLog['status'] ?? null,
                 'estado_reenvio'   => empty($lastLog)
                     ? 'never_sent'
-                    : ($lastLog['status'] === 'failed' ? 'failed' : 'paused'),
+                    : ($isScheduled ? 'scheduled' : ($lastLog['status'] === 'failed' ? 'failed' : 'paused')),
             ]);
 
             $provCfg = json_decode((string)($row['provider_config'] ?? '{}'), true) ?: [];
@@ -636,13 +715,33 @@ class DovExpressPendingForwardingService
                 $row['postalCode'] ?? '',
             ]);
 
+            $schedFmt = null;
+            if ($isScheduled && !empty($lastLog['scheduled_dispatch_at'])) {
+                $schedCfgRow = null;
+                try {
+                    $stSc = $db->prepare("SELECT schedule_config FROM forwarding_rules WHERE id = :rid LIMIT 1");
+                    $stSc->execute([':rid' => (int)$row['id_rule']]);
+                    $schedCfgRow = $stSc->fetchColumn();
+                } catch (Throwable $ignored) {}
+                $schedCfg = ForwardingScheduleService::normalizeConfig($schedCfgRow);
+                $schedFmt = ForwardingScheduleService::formatearDesdeUtc((string)$lastLog['scheduled_dispatch_at'], $schedCfg['timezone']);
+                if (!empty($diag['campos_sugeridos_labels'])) {
+                    $diag['motivo_resumen'] = 'Programado para ' . $schedFmt['local_label'] . ' — ⚠️ Revisa antes del corte: ' . implode(', ', $diag['campos_sugeridos_labels']) . '.';
+                } else {
+                    $diag['motivo_resumen'] = 'Programado para envío automático en corte: ' . $schedFmt['local_label'];
+                }
+            }
+
             return [
-                'status'                  => 'pending',
+                'status'                  => $isScheduled ? 'scheduled' : 'pending',
                 'id_pedido'               => (int)$row['id'],
                 'numero_orden'            => (string)$row['numero_orden'],
                 'provider_nombre'         => (string)$row['provider_nombre'],
                 'estado_reenvio'          => $rowMerged['estado_reenvio'],
                 'estado_reenvio_label'    => self::labelEstadoReenvio($rowMerged['estado_reenvio']),
+                'scheduled_dispatch_at'   => $schedFmt ? $schedFmt['utc'] : null,
+                'scheduled_local_label'   => $schedFmt ? $schedFmt['local_label'] : null,
+                'scheduled_is_due'        => $schedFmt ? $schedFmt['is_due'] : false,
                 'http_status'             => isset($lastLog['http_status']) ? (int)$lastLog['http_status'] : null,
                 'attempts'                => (int)($lastLog['attempts'] ?? 0),
                 'last_attempt_at'         => $lastLog['created_at'] ?? null,
@@ -999,7 +1098,7 @@ class DovExpressPendingForwardingService
             SELECT id FROM forwarding_log
             WHERE id_pedido = :pid
               AND id_provider = :prov
-              AND status IN ('failed', 'paused', 'pending')
+              AND status IN ('failed', 'paused', 'pending', 'scheduled')
             ORDER BY id DESC
             LIMIT 1
         ");
@@ -2235,6 +2334,7 @@ class DovExpressPendingForwardingService
     {
         return match ($estado) {
             'failed'     => 'Error de integración',
+            'scheduled'  => 'Programado para corte',
             'paused'     => 'En cola / Pendiente',
             'never_sent' => 'Sin enviar',
             default      => 'Pendiente',

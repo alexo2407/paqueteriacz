@@ -356,6 +356,7 @@ $dovBaseUrl   = defined('RUTA_URL') ? RUTA_URL : '/';
         const failed = Number(resumen.failed || 0);
         const neverSent = Number(resumen.never_sent || 0);
         const paused = Number(resumen.paused || 0);
+        const scheduled = Number(resumen.scheduled || 0);
 
         // Banner superior
         const banner = document.getElementById('dovExpressAlertBanner');
@@ -371,6 +372,7 @@ $dovBaseUrl   = defined('RUTA_URL') ? RUTA_URL : '/';
                 if (failed > 0)    partes.push('<strong>' + failed + '</strong> con error de integración');
                 if (neverSent > 0) partes.push('<strong>' + neverSent + '</strong> sin intento de envío');
                 if (paused > 0)    partes.push('<strong>' + paused + '</strong> retenido(s) en cola');
+                if (scheduled > 0) partes.push('<strong>' + scheduled + '</strong> programado(s) para corte');
                 desg.innerHTML = partes.length
                     ? partes.join(' · ')
                     : 'Todos los pedidos elegibles ya fueron enviados a DovExpress.';
@@ -394,6 +396,7 @@ $dovBaseUrl   = defined('RUTA_URL') ? RUTA_URL : '/';
         setTxt('dovKpiFailed', failed);
         setTxt('dovKpiNeverSent', neverSent);
         setTxt('dovKpiPaused', paused);
+        setTxt('dovKpiScheduled', scheduled);
         setTxt('dovHeaderCount', total);
     }
 
@@ -405,16 +408,22 @@ $dovBaseUrl   = defined('RUTA_URL') ? RUTA_URL : '/';
         actualizarContadorSeleccion();
 
         if (!_items.length) {
-            tbody.innerHTML = '<tr><td colspan="6" class="text-center py-5 text-muted"><i class="bi bi-check-circle-fill text-success fs-3 d-block mb-2"></i>¡Excelente! No hay pedidos pendientes de reenvío a DovExpress con este filtro.</td></tr>';
+            const msgEmpty = _tipoFiltro === 'scheduled'
+                ? 'No hay pedidos programados esperando corte en este momento.'
+                : '¡Excelente! No hay pedidos pendientes de reenvío a DovExpress con este filtro.';
+            tbody.innerHTML = '<tr><td colspan="6" class="text-center py-5 text-muted"><i class="bi bi-check-circle-fill text-success fs-3 d-block mb-2"></i>' + msgEmpty + '</td></tr>';
             return;
         }
 
         tbody.innerHTML = _items.map(it => {
             const badgeEstado = it.estado_reenvio === 'failed'
                 ? '<span class="badge bg-danger"><i class="bi bi-x-circle-fill me-1"></i>Error HTTP ' + escDov(it.http_status || '—') + '</span>'
-                : (it.estado_reenvio === 'paused'
-                    ? '<span class="badge bg-warning text-dark"><i class="bi bi-pause-circle-fill me-1"></i>En cola / Pendiente</span>'
-                    : '<span class="badge bg-secondary"><i class="bi bi-clock-history me-1"></i>Sin enviar</span>');
+                : (it.estado_reenvio === 'scheduled'
+                    ? '<span class="badge" style="background:#ede9fe;color:#5b21b6;border:1px solid #c4b5fd;"><i class="bi bi-clock-fill me-1"></i>Programado</span>'
+                      + (it.scheduled_local_label ? '<div class="small fw-semibold mt-1" style="color:#5b21b6;">' + (it.scheduled_is_due ? '⚠️ Corte vencido: ' : 'Sale: ') + escDov(it.scheduled_local_label) + '</div>' : '')
+                    : (it.estado_reenvio === 'paused'
+                        ? '<span class="badge bg-warning text-dark"><i class="bi bi-pause-circle-fill me-1"></i>En cola / Pendiente</span>'
+                        : '<span class="badge bg-secondary"><i class="bi bi-clock-history me-1"></i>Sin enviar</span>'));
 
             const cpHtml = it.codigo_postal
                 ? '<span class="badge bg-light text-dark border font-monospace">CP: ' + escDov(it.codigo_postal) + '</span>'
@@ -427,6 +436,12 @@ $dovBaseUrl   = defined('RUTA_URL') ? RUTA_URL : '/';
             ).join('');
 
             const tieneDetalle = it.respuesta_integracion && it.respuesta_integracion !== it.motivo_resumen;
+            const motivoCls = (it.estado_reenvio === 'scheduled' && !(it.campos_sugeridos_labels || []).length)
+                ? 'small fw-semibold'
+                : 'small text-danger fw-semibold';
+            const motivoStyle = (it.estado_reenvio === 'scheduled' && !(it.campos_sugeridos_labels || []).length)
+                ? 'style="color:#5b21b6;"'
+                : '';
 
             return `
                 <tr>
@@ -454,7 +469,7 @@ $dovBaseUrl   = defined('RUTA_URL') ? RUTA_URL : '/';
                         </div>
                     </td>
                     <td style="max-width:340px;">
-                        <div class="small text-danger fw-semibold">${escDov(it.motivo_resumen)}</div>
+                        <div class="${motivoCls}" ${motivoStyle}>${escDov(it.motivo_resumen)}</div>
                         ${chipsSugeridos ? `<div class="mt-1">${chipsSugeridos}</div>` : ''}
                         ${tieneDetalle ? `
                             <div class="mt-1">
@@ -466,10 +481,10 @@ $dovBaseUrl   = defined('RUTA_URL') ? RUTA_URL : '/';
                     </td>
                     <td class="text-end">
                         <div class="d-flex justify-content-end gap-1 flex-wrap">
-                            <button type="button" class="btn btn-sm btn-primary" onclick="DovExpressReenvio.editarPorId(${it.id})" title="Corregir datos y reenviar">
-                                <i class="bi bi-pencil-square me-1"></i>Editar y Reenviar
+                            <button type="button" class="btn btn-sm btn-primary" onclick="DovExpressReenvio.editarPorId(${it.id})" title="${it.estado_reenvio === 'scheduled' ? 'Corregir datos (guardar o adelantar envío)' : 'Corregir datos y reenviar'}">
+                                <i class="bi bi-pencil-square me-1"></i>${it.estado_reenvio === 'scheduled' ? 'Corregir datos' : 'Editar y Reenviar'}
                             </button>
-                            <button type="button" class="btn btn-sm btn-outline-success" onclick="DovExpressReenvio.reenviarUno(${it.id}, '${escDov(it.numero_orden)}')" title="Reintentar envío con los datos actuales">
+                            <button type="button" class="btn btn-sm btn-outline-success" onclick="DovExpressReenvio.reenviarUno(${it.id}, '${escDov(it.numero_orden)}')" title="${it.estado_reenvio === 'scheduled' ? 'Adelantar envío ahora' : 'Reintentar envío con los datos actuales'}">
                                 <i class="bi bi-send-fill"></i>
                             </button>
                         </div>
@@ -494,6 +509,12 @@ $dovBaseUrl   = defined('RUTA_URL') ? RUTA_URL : '/';
             (item.estado_reenvio_label || 'Pendiente') + (item.cliente_nombre ? (' · ' + item.cliente_nombre) : '');
 
         document.getElementById('dovEditMotivoResumen').textContent = item.motivo_resumen || 'Pendiente de envío a DovExpress.';
+        const fbBox = document.getElementById('dovEditFeedbackBox');
+        if (fbBox) {
+            const esProgOk = (item.estado_reenvio === 'scheduled' && !(item.campos_sugeridos_labels || []).length);
+            fbBox.classList.toggle('alert-danger', !esProgOk);
+            fbBox.classList.toggle('alert-info', esProgOk);
+        }
 
         const respWrap = document.getElementById('dovEditRespuestaDetalleWrap');
         const respPre  = document.getElementById('dovEditRespuestaDetalle');
