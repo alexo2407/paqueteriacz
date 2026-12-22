@@ -283,6 +283,15 @@ $roleColors = [
                                         <i class="bi bi-graph-up-arrow me-1"></i>Informes
                                     </span>
                                 <?php endif; ?>
+                                <?php if (!empty($usuario['puede_seleccionar_proveedor'])): ?>
+                                    <span class="badge bg-primary-subtle text-primary border border-primary-subtle badge-role me-1" title="Puede ver y seleccionar proveedores autorizados">
+                                        <i class="bi bi-building-check me-1"></i>Proveedores (<?= (int)($usuario['total_proveedores_permitidos'] ?? 0) ?>)
+                                    </span>
+                                <?php elseif (!empty($usuario['id_proveedor_fijo'])): ?>
+                                    <span class="badge bg-secondary-subtle text-secondary border border-secondary-subtle badge-role me-1" title="Proveedor fijo oculto: <?= htmlspecialchars($usuario['proveedor_fijo_nombre'] ?? ('#' . $usuario['id_proveedor_fijo'])) ?>">
+                                        <i class="bi bi-lock-fill me-1"></i>Prov. fijo
+                                    </span>
+                                <?php endif; ?>
                             </td>
                             <td>
                                 <?php if ($activo): ?>

@@ -328,7 +328,7 @@ class PedidosModel
                                 break;
                             case 'id_proveedor':
                                 $val = $row['id_proveedor'] ?? ($defaultValues['proveedor'] ?? null);
-                                $params[':id_proveedor'] = ($val === '') ? null : $val;
+                                $params[':id_proveedor'] = ($val === '' || $val === 0 || $val === '0') ? null : $val;
                                 break;
                             case 'id_cliente':
                                 $val = $row['id_cliente'] ?? ($defaultValues['id_cliente'] ?? null);

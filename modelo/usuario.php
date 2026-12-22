@@ -34,9 +34,12 @@ class UsuarioModel {
         if (function_exists('ensureMostrarInformesColumn')) {
             ensureMostrarInformesColumn($db);
         }
+        if (function_exists('ensureProveedorSelectionSchema')) {
+            ensureProveedorSelectionSchema($db);
+        }
 
     // No dependas de usuarios.id_rol: los roles se obtienen exclusivamente desde usuarios_roles
-    $sql = "SELECT id, nombre, contrasena, mostrar_courier, alias_courier, mostrar_tracking, puede_editar_pedidos, mostrar_informes FROM usuarios WHERE email = :email";
+    $sql = "SELECT id, nombre, contrasena, mostrar_courier, alias_courier, mostrar_tracking, puede_editar_pedidos, mostrar_informes, puede_seleccionar_proveedor, id_proveedor_fijo FROM usuarios WHERE email = :email";
         $stmt = $db->prepare($sql);
         $stmt->bindParam(':email', $email);
 
@@ -64,7 +67,9 @@ class UsuarioModel {
                 'alias_courier' => $user['alias_courier'] ?? null,
                 'mostrar_tracking' => (int)($user['mostrar_tracking'] ?? 0),
                 'puede_editar_pedidos' => (int)($user['puede_editar_pedidos'] ?? 0),
-                'mostrar_informes' => (int)($user['mostrar_informes'] ?? 0)
+                'mostrar_informes' => (int)($user['mostrar_informes'] ?? 0),
+                'puede_seleccionar_proveedor' => (int)($user['puede_seleccionar_proveedor'] ?? 0),
+                'id_proveedor_fijo' => !empty($user['id_proveedor_fijo']) ? (int)$user['id_proveedor_fijo'] : null
             ];
         }
 
@@ -111,7 +116,9 @@ class UsuarioModel {
                     'alias_courier' => $user['alias_courier'] ?? null,
                     'mostrar_tracking' => isset($user['mostrar_tracking']) ? (int)$user['mostrar_tracking'] : 1,
                     'puede_editar_pedidos' => (int)($user['puede_editar_pedidos'] ?? 0),
-                    'mostrar_informes' => (int)($user['mostrar_informes'] ?? 0)
+                    'mostrar_informes' => (int)($user['mostrar_informes'] ?? 0),
+                    'puede_seleccionar_proveedor' => (int)($user['puede_seleccionar_proveedor'] ?? 0),
+                    'id_proveedor_fijo' => !empty($user['id_proveedor_fijo']) ? (int)$user['id_proveedor_fijo'] : null
                 ];
             }
         }
@@ -138,6 +145,9 @@ class UsuarioModel {
             if (function_exists('ensureMostrarInformesColumn')) {
                 ensureMostrarInformesColumn($db);
             }
+            if (function_exists('ensureProveedorSelectionSchema')) {
+                ensureProveedorSelectionSchema($db);
+            }
             $sql = "SELECT 
                         u.id,
                         u.nombre,
@@ -147,10 +157,15 @@ class UsuarioModel {
                         u.activo,
                         u.puede_editar_pedidos,
                         u.mostrar_informes,
+                        u.puede_seleccionar_proveedor,
+                        u.id_proveedor_fijo,
+                        pf.nombre AS proveedor_fijo_nombre,
+                        (SELECT COUNT(*) FROM usuario_proveedores_permitidos upp WHERE upp.id_usuario = u.id) AS total_proveedores_permitidos,
                         u.created_at,
                         p.nombre AS pais_nombre
                     FROM usuarios u
-                    LEFT JOIN paises p ON p.id = u.id_pais";
+                    LEFT JOIN paises p ON p.id = u.id_pais
+                    LEFT JOIN usuarios pf ON pf.id = u.id_proveedor_fijo";
             $stmt = $db->prepare($sql);
             $stmt->execute();
             return $stmt->fetchAll(PDO::FETCH_ASSOC);
@@ -179,8 +194,11 @@ class UsuarioModel {
             if (function_exists('ensureMostrarInformesColumn')) {
                 ensureMostrarInformesColumn($db);
             }
+            if (function_exists('ensureProveedorSelectionSchema')) {
+                ensureProveedorSelectionSchema($db);
+            }
             // Evitar seleccionar u.id_rol: esquema migrado a pivot usuarios_roles
-            $stmt = $db->prepare('SELECT u.id, u.nombre, u.telefono, u.email, u.id_pais, u.activo, u.id_estado, u.mostrar_courier, u.alias_courier, u.mostrar_tracking, u.puede_editar_pedidos, u.mostrar_informes FROM usuarios u WHERE u.id = :id');
+            $stmt = $db->prepare('SELECT u.id, u.nombre, u.telefono, u.email, u.id_pais, u.activo, u.id_estado, u.mostrar_courier, u.alias_courier, u.mostrar_tracking, u.puede_editar_pedidos, u.mostrar_informes, u.puede_seleccionar_proveedor, u.id_proveedor_fijo FROM usuarios u WHERE u.id = :id');
             $stmt->bindParam(':id', $id, PDO::PARAM_INT);
             $stmt->execute();
             return $stmt->fetch(PDO::FETCH_ASSOC) ?: null;
@@ -216,6 +234,9 @@ class UsuarioModel {
             }
             if (function_exists('ensureMostrarInformesColumn')) {
                 ensureMostrarInformesColumn($db);
+            }
+            if (function_exists('ensureProveedorSelectionSchema')) {
+                ensureProveedorSelectionSchema($db);
             }
 
             $fields = [];
@@ -290,6 +311,20 @@ class UsuarioModel {
             if (array_key_exists('mostrar_informes', $data)) {
                 $fields[] = 'mostrar_informes = :mostrar_informes';
                 $params[':mostrar_informes'] = [!empty($data['mostrar_informes']) ? 1 : 0, PDO::PARAM_INT];
+            }
+
+            if (array_key_exists('puede_seleccionar_proveedor', $data)) {
+                $fields[] = 'puede_seleccionar_proveedor = :puede_seleccionar_proveedor';
+                $params[':puede_seleccionar_proveedor'] = [!empty($data['puede_seleccionar_proveedor']) ? 1 : 0, PDO::PARAM_INT];
+            }
+
+            if (array_key_exists('id_proveedor_fijo', $data)) {
+                $fields[] = 'id_proveedor_fijo = :id_proveedor_fijo';
+                if ($data['id_proveedor_fijo'] === null || $data['id_proveedor_fijo'] === '' || (int)$data['id_proveedor_fijo'] <= 0) {
+                    $params[':id_proveedor_fijo'] = [null, PDO::PARAM_NULL];
+                } else {
+                    $params[':id_proveedor_fijo'] = [(int)$data['id_proveedor_fijo'], PDO::PARAM_INT];
+                }
             }
 
             if (!empty($data['contrasena'])) {
@@ -369,9 +404,12 @@ class UsuarioModel {
             if (function_exists('ensureMostrarInformesColumn')) {
                 ensureMostrarInformesColumn($db);
             }
+            if (function_exists('ensureProveedorSelectionSchema')) {
+                ensureProveedorSelectionSchema($db);
+            }
 
-            $sql = "INSERT INTO usuarios (nombre, email, contrasena, telefono, id_pais, activo, id_estado, mostrar_courier, alias_courier, mostrar_tracking, puede_editar_pedidos, mostrar_informes, created_at) 
-                    VALUES (:nombre, :email, :contrasena, :telefono, :id_pais, :activo, :id_estado, :mostrar_courier, :alias_courier, :mostrar_tracking, :puede_editar_pedidos, :mostrar_informes, NOW())";
+            $sql = "INSERT INTO usuarios (nombre, email, contrasena, telefono, id_pais, activo, id_estado, mostrar_courier, alias_courier, mostrar_tracking, puede_editar_pedidos, mostrar_informes, puede_seleccionar_proveedor, id_proveedor_fijo, created_at) 
+                    VALUES (:nombre, :email, :contrasena, :telefono, :id_pais, :activo, :id_estado, :mostrar_courier, :alias_courier, :mostrar_tracking, :puede_editar_pedidos, :mostrar_informes, :puede_seleccionar_proveedor, :id_proveedor_fijo, NOW())";
             
             $stmt = $db->prepare($sql);
 
@@ -405,6 +443,12 @@ class UsuarioModel {
 
             $mostrarInformes = isset($data['mostrar_informes']) ? (int)$data['mostrar_informes'] : 0;
             $stmt->bindValue(':mostrar_informes', $mostrarInformes, PDO::PARAM_INT);
+
+            $puedeSelProv = isset($data['puede_seleccionar_proveedor']) ? (int)$data['puede_seleccionar_proveedor'] : 0;
+            $stmt->bindValue(':puede_seleccionar_proveedor', $puedeSelProv, PDO::PARAM_INT);
+
+            $idProvFijo = !empty($data['id_proveedor_fijo']) ? (int)$data['id_proveedor_fijo'] : null;
+            $stmt->bindValue(':id_proveedor_fijo', $idProvFijo, $idProvFijo !== null ? PDO::PARAM_INT : PDO::PARAM_NULL);
 
             if ($stmt->execute()) {
                 $nuevoId = (int)$db->lastInsertId();
@@ -592,6 +636,108 @@ class UsuarioModel {
         } catch (PDOException $e) {
             error_log('Error al listar clientes: ' . $e->getMessage(), 3, __DIR__ . '/../logs/errors.log');
             return [];
+        }
+    }
+
+    /**
+     * Obtiene los IDs de proveedores autorizados para un usuario desde la tabla pivote.
+     *
+     * @param int $userId
+     * @return int[]
+     */
+    public function obtenerProveedoresPermitidosDeUsuario(int $userId): array
+    {
+        if ($userId <= 0) {
+            return [];
+        }
+        try {
+            $db = (new Conexion())->conectar();
+            require_once __DIR__ . '/../utils/permissions.php';
+            if (function_exists('ensureProveedorSelectionSchema')) {
+                ensureProveedorSelectionSchema($db);
+            }
+            $stmt = $db->prepare('SELECT id_proveedor FROM usuario_proveedores_permitidos WHERE id_usuario = :uid ORDER BY id_proveedor ASC');
+            $stmt->bindValue(':uid', $userId, PDO::PARAM_INT);
+            $stmt->execute();
+            $rows = $stmt->fetchAll(PDO::FETCH_COLUMN) ?: [];
+            return array_values(array_unique(array_filter(array_map('intval', $rows), static function ($v) {
+                return $v > 0;
+            })));
+        } catch (PDOException $e) {
+            error_log('Error obtenerProveedoresPermitidosDeUsuario: ' . $e->getMessage(), 3, __DIR__ . '/../logs/errors.log');
+            return [];
+        }
+    }
+
+    /**
+     * Reemplaza los proveedores autorizados de un usuario en `usuario_proveedores_permitidos`.
+     *
+     * @param int   $userId
+     * @param int[] $proveedorIds
+     * @return array{success:bool, changed?:bool, count?:int, message?:string}
+     */
+    public function setProveedoresPermitidosForUser(int $userId, array $proveedorIds): array
+    {
+        if ($userId <= 0) {
+            return ['success' => false, 'message' => 'Usuario inválido.'];
+        }
+        try {
+            $db = (new Conexion())->conectar();
+            require_once __DIR__ . '/../utils/permissions.php';
+            if (function_exists('ensureProveedorSelectionSchema')) {
+                ensureProveedorSelectionSchema($db);
+            }
+
+            $unique = array_values(array_unique(array_filter(array_map('intval', $proveedorIds), static function ($v) {
+                return $v > 0;
+            })));
+            sort($unique);
+
+            $stmtOld = $db->prepare('SELECT id_proveedor FROM usuario_proveedores_permitidos WHERE id_usuario = :uid ORDER BY id_proveedor ASC');
+            $stmtOld->bindValue(':uid', $userId, PDO::PARAM_INT);
+            $stmtOld->execute();
+            $anteriores = array_values(array_unique(array_filter(array_map('intval', $stmtOld->fetchAll(PDO::FETCH_COLUMN) ?: []), static function ($v) {
+                return $v > 0;
+            })));
+            sort($anteriores);
+
+            if ($anteriores === $unique) {
+                return ['success' => true, 'changed' => false, 'count' => count($unique)];
+            }
+
+            $db->beginTransaction();
+
+            $del = $db->prepare('DELETE FROM usuario_proveedores_permitidos WHERE id_usuario = :uid');
+            $del->bindValue(':uid', $userId, PDO::PARAM_INT);
+            $del->execute();
+
+            if (!empty($unique)) {
+                $ins = $db->prepare('INSERT INTO usuario_proveedores_permitidos (id_usuario, id_proveedor) VALUES (:uid, :pid)');
+                foreach ($unique as $pid) {
+                    $ins->bindValue(':uid', $userId, PDO::PARAM_INT);
+                    $ins->bindValue(':pid', $pid, PDO::PARAM_INT);
+                    $ins->execute();
+                }
+            }
+
+            $db->commit();
+
+            AuditoriaModel::registrar(
+                'usuario_proveedores_permitidos',
+                $userId,
+                'actualizar',
+                AuditoriaModel::getIdUsuarioActual(),
+                ['proveedores_permitidos' => $anteriores],
+                ['proveedores_permitidos' => $unique]
+            );
+
+            return ['success' => true, 'changed' => true, 'count' => count($unique)];
+        } catch (PDOException $e) {
+            if (isset($db) && $db->inTransaction()) {
+                $db->rollBack();
+            }
+            error_log('Error setProveedoresPermitidosForUser: ' . $e->getMessage(), 3, __DIR__ . '/../logs/errors.log');
+            return ['success' => false, 'message' => 'No fue posible actualizar los proveedores permitidos del usuario.'];
         }
     }
 }

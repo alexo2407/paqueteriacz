@@ -28,12 +28,25 @@ class CSVPedidoValidator
     private $vendedoresCache = [];
     private $clientesC807 = [];
     private $usuariosMailAmericasSV = [];
+    private ?array $allowedProveedorIds = null;
+    private bool $allowEmptyProveedor = false;
+    private bool $hideProviderCatalog = false;
     
     /**
      * Constructor - Pre-carga caches para optimizar validaciones
+     *
+     * @param array $options Opciones de control de proveedores:
+     *   - allowedProveedorIds (int[]|null): null = todos permitidos
+     *   - allowEmptyProveedor (bool): true = permite omitir id_proveedor en el CSV
+     *   - hideProviderCatalog (bool): true = no expone IDs de proveedores en mensajes de error
      */
-    public function __construct()
+    public function __construct(array $options = [])
     {
+        if (array_key_exists('allowedProveedorIds', $options) && is_array($options['allowedProveedorIds'])) {
+            $this->allowedProveedorIds = array_values(array_unique(array_map('intval', $options['allowedProveedorIds'])));
+        }
+        $this->allowEmptyProveedor = !empty($options['allowEmptyProveedor']);
+        $this->hideProviderCatalog = !empty($options['hideProviderCatalog']);
         $this->cargarCaches();
     }
     
@@ -413,20 +426,39 @@ class CSVPedidoValidator
             }
         }
         
-        // Validar id_proveedor o proveedor_nombre (REQUERIDO)
+        // Validar id_proveedor o proveedor_nombre según permisos configurados
         if (!empty($row['id_proveedor'])) {
             $idProveedor = (int)$row['id_proveedor'];
             if (!isset($this->proveedoresCache[$idProveedor])) {
-                $proveedoresDisponibles = implode(', ', array_filter(array_keys($this->proveedoresCache), 'is_int'));
-                $errores[] = "id_proveedor {$idProveedor} no existe. IDs disponibles: {$proveedoresDisponibles}";
+                if ($this->allowedProveedorIds !== null) {
+                    $errores[] = "id_proveedor {$idProveedor} no existe o no está autorizado para tu cuenta.";
+                } elseif ($this->hideProviderCatalog) {
+                    $errores[] = "id_proveedor {$idProveedor} no existe.";
+                } else {
+                    $proveedoresDisponibles = implode(', ', array_filter(array_keys($this->proveedoresCache), 'is_int'));
+                    $errores[] = "id_proveedor {$idProveedor} no existe. IDs disponibles: {$proveedoresDisponibles}";
+                }
+            } elseif ($this->allowedProveedorIds !== null && !in_array($idProveedor, $this->allowedProveedorIds, true)) {
+                $errores[] = "No tienes autorización para asignar el proveedor ID {$idProveedor}.";
             }
         } elseif (!empty($row['proveedor_nombre'])) {
             $nombreBuscado = mb_strtolower(trim($row['proveedor_nombre']));
             if (!isset($this->proveedoresCache['nombre:' . $nombreBuscado])) {
-                $errores[] = "proveedor_nombre '{$row['proveedor_nombre']}' no encontrado. Ver referencia de valores.";
+                $errores[] = $this->hideProviderCatalog
+                    ? "proveedor_nombre '{$row['proveedor_nombre']}' no encontrado."
+                    : "proveedor_nombre '{$row['proveedor_nombre']}' no encontrado. Ver referencia de valores.";
+            } else {
+                $resolvedId = (int)$this->proveedoresCache['nombre:' . $nombreBuscado]['id'];
+                if ($this->allowedProveedorIds !== null && !in_array($resolvedId, $this->allowedProveedorIds, true)) {
+                    $errores[] = "No tienes autorización para asignar el proveedor '{$row['proveedor_nombre']}'.";
+                }
             }
-        } else {
-            $errores[] = "id_proveedor es obligatorio. Especifica el ID del proveedor de mensajería en la columna S (ver 'Ver IDs disponibles').";
+        } elseif (!$this->allowEmptyProveedor) {
+            if ($this->allowedProveedorIds !== null) {
+                $errores[] = "id_proveedor es obligatorio. Selecciona un proveedor autorizado en Opciones Avanzadas o indícalo en la columna S.";
+            } else {
+                $errores[] = "id_proveedor es obligatorio. Especifica el ID del proveedor de mensajería en la columna S (ver 'Ver IDs disponibles').";
+            }
         }
         
         // Validar id_moneda o moneda/moneda_codigo (el XLSX usa columna 'moneda' con código de texto)

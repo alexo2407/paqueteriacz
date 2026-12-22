@@ -17,8 +17,12 @@ include "vista/includes/header.php";
 // require_once __DIR__ . '/../../../modelo/conexion.php'; // Ya incluido en index.php
 
 try {
+    require_once __DIR__ . '/../../../utils/permissions.php';
     $ctrl = new PedidosController();
     $db = (new Conexion())->conectar();
+
+    // Control de visibilidad de proveedores por usuario
+    $puedeSeleccionarProveedor = canSelectProveedor();
 
     // Detectar si el usuario SOLO tiene rol Cliente (sin roles admin/vendedor)
     $rolesSession = $_SESSION['roles_nombres'] ?? [];
@@ -113,12 +117,14 @@ try {
                     <i class="bi bi-tag"></i> Estados
                 </button>
             </li>
-            <?php if (!$esCliente): ?>
+            <?php if ($puedeSeleccionarProveedor): ?>
             <li class="nav-item" role="presentation">
                 <button class="nav-link" id="pills-proveedores-tab" data-bs-toggle="pill" data-bs-target="#pills-proveedores" type="button" role="tab">
                     <i class="bi bi-building"></i> Proveedores
                 </button>
             </li>
+            <?php endif; ?>
+            <?php if (!$esCliente): ?>
             <li class="nav-item" role="presentation">
                 <button class="nav-link" id="pills-clientes-tab" data-bs-toggle="pill" data-bs-target="#pills-clientes" type="button" role="tab">
                     <i class="bi bi-people"></i> Clientes
@@ -201,7 +207,7 @@ try {
                 </div>
             </div>
 
-            <?php if (!$esCliente): ?>
+            <?php if ($puedeSeleccionarProveedor): ?>
             <!-- PROVEEDORES -->
             <div class="tab-pane fade" id="pills-proveedores" role="tabpanel">
                 <div class="card shadow-sm border-0">
@@ -216,15 +222,14 @@ try {
                             </thead>
                             <tbody>
                                 <?php
-                                $stmt = $db->query("SELECT u.id, u.nombre FROM usuarios u INNER JOIN usuarios_roles ur ON u.id = ur.id_usuario WHERE ur.id_rol = 5 AND u.activo = 1 ORDER BY u.nombre");
-                                $proveedores = $stmt->fetchAll();
+                                $proveedores = getAllowedProveedoresForCurrentUser();
                                 foreach ($proveedores as $p):
                                 ?>
                                 <tr class="searchable-row">
-                                    <td><span class="badge bg-secondary badge-id"><?= $p['id'] ?></span></td>
+                                    <td><span class="badge bg-secondary badge-id"><?= (int)$p['id'] ?></span></td>
                                     <td class="fw-medium"><?= htmlspecialchars($p['nombre']) ?></td>
                                     <td class="text-end no-print">
-                                        <button class="btn btn-sm btn-light copy-btn text-muted" onclick="copyToClipboard('<?= $p['id'] ?>', this)" title="Copiar ID">
+                                        <button class="btn btn-sm btn-light copy-btn text-muted" onclick="copyToClipboard('<?= (int)$p['id'] ?>', this)" title="Copiar ID">
                                             <i class="bi bi-hash"></i>
                                         </button>
                                         <button class="btn btn-sm btn-light copy-btn text-success" onclick="copyToClipboard('<?= htmlspecialchars($p['nombre'], ENT_QUOTES) ?>', this)" title="Copiar Nombre">
@@ -238,7 +243,9 @@ try {
                     </div>
                 </div>
             </div>
+            <?php endif; ?>
 
+            <?php if (!$esCliente): ?>
             <!-- CLIENTES -->
             <div class="tab-pane fade" id="pills-clientes" role="tabpanel">
                 <div class="card shadow-sm border-0">

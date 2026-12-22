@@ -112,8 +112,10 @@ try {
 }
 
 try {
-    $proveedores = $pedidoController->obtenerProveedores();
+    $puedeSeleccionarProveedor = canSelectProveedor();
+    $proveedores = $puedeSeleccionarProveedor ? getAllowedProveedoresForCurrentUser() : [];
 } catch (Exception $e) {
+    $puedeSeleccionarProveedor = false;
     $proveedores = [];
 }
 
@@ -211,8 +213,8 @@ if ($old_edit) {
     }
 }
 
-// Si no tiene proveedor, asignar el primero por defecto para que se seleccione
-if (empty($pedido['id_proveedor']) && !empty($proveedores)) {
+// Si no tiene proveedor, asignar el primero por defecto solo para Admin
+if ($isAdminUser && empty($pedido['id_proveedor']) && !empty($proveedores)) {
     $pedido['id_proveedor'] = $proveedores[0]['id'];
 }
 // Si no tiene moneda, preferir la moneda local del usuario, o el primero por defecto
@@ -954,18 +956,38 @@ if ($monedaLabel === '' && !empty($pedido['id_moneda']) && !empty($monedas)) {
 
                                     <div class="col-md-6 mb-3">
                                         <label for="proveedor" class="form-label fw-bold">Proveedor de Servicio</label>
-                                        <?php if (canSelectAnyProveedor()): ?>
+                                        <?php if ($puedeSeleccionarProveedor): ?>
                                             <select class="form-control select2-searchable" id="proveedor" name="proveedor" required>
                                                 <option value="">Selecciona un proveedor</option>
-                                                <?php foreach ($proveedores as $prov): ?>
-                                                    <option value="<?= (int)$prov['id'] ?>" <?= ((int)$pedido['id_proveedor'] === (int)$prov['id']) ? 'selected' : '' ?>>
+                                                <?php
+                                                $provActualEnLista = false;
+                                                foreach ($proveedores as $prov):
+                                                    $isSelProv = ((int)$pedido['id_proveedor'] === (int)$prov['id']);
+                                                    if ($isSelProv) $provActualEnLista = true;
+                                                ?>
+                                                    <option value="<?= (int)$prov['id'] ?>" <?= $isSelProv ? 'selected' : '' ?>>
                                                         <?= htmlspecialchars($prov['nombre']) ?><?= isset($prov['email']) && $prov['email'] ? ' — ' . htmlspecialchars($prov['email']) : '' ?>
                                                     </option>
                                                 <?php endforeach; ?>
+                                                <?php if (!$provActualEnLista && !empty($pedido['id_proveedor'])): ?>
+                                                    <option value="<?= (int)$pedido['id_proveedor'] ?>" selected>
+                                                        <?= ($isAdminUser || canViewCourier()) ? htmlspecialchars($pedido['proveedor_nombre'] ?? ('Proveedor #' . $pedido['id_proveedor'])) : 'Proveedor actual (mantener)' ?>
+                                                    </option>
+                                                <?php endif; ?>
                                             </select>
                                         <?php else: ?>
-                                            <input type="hidden" id="proveedor" name="proveedor" value="<?= $pedido['id_proveedor'] ?>">
-                                            <input type="text" class="form-control" value="<?= htmlspecialchars($pedido['proveedor_nombre'] ?? 'Mi usuario') ?>" disabled>
+                                            <?php
+                                            $provDisplayTxt = '';
+                                            if (empty($pedido['id_proveedor'])) {
+                                                $provDisplayTxt = 'Sin proveedor asignado';
+                                            } elseif (canViewCourier()) {
+                                                $provDisplayTxt = $pedido['proveedor_nombre'] ?? 'Asignado por administración';
+                                            } else {
+                                                $provDisplayTxt = 'Asignado por administración';
+                                            }
+                                            ?>
+                                            <input type="hidden" id="proveedor" name="proveedor" value="<?= htmlspecialchars((string)($pedido['id_proveedor'] ?? '')) ?>">
+                                            <input type="text" class="form-control" value="<?= htmlspecialchars($provDisplayTxt) ?>" disabled>
                                         <?php endif; ?>
                                     </div>
 
@@ -1002,6 +1024,41 @@ if ($monedaLabel === '' && !empty($pedido['id_moneda']) && !empty($monedas)) {
                                                 </option>
                                             <?php endforeach; ?>
                                         </select>
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+                        <?php endif; ?>
+
+                        <?php if ($esModoClienteEditor && $puedeSeleccionarProveedor): ?>
+                        <!-- CARD PROVEEDOR (MODO CLIENTE CON PERMISO) -->
+                        <div class="card mb-4 edit-section-card">
+                            <div class="card-header bg-white border-bottom py-3">
+                                <h6 class="mb-0 fw-bold text-primary"><i class="bi bi-building-check me-2"></i>Proveedor de Mensajería</h6>
+                            </div>
+                            <div class="card-body p-4">
+                                <div class="row">
+                                    <div class="col-md-8">
+                                        <label for="proveedor" class="form-label fw-bold">Proveedor asignado</label>
+                                        <select class="form-control select2-searchable" id="proveedor" name="proveedor" data-placeholder="Mantener proveedor actual...">
+                                            <option value="">-- Mantener actual --</option>
+                                            <?php
+                                            $provActualClienteEnLista = false;
+                                            foreach ($proveedores as $prov):
+                                                $isSelProvCli = ((int)($pedido['id_proveedor'] ?? 0) === (int)$prov['id']);
+                                                if ($isSelProvCli) $provActualClienteEnLista = true;
+                                            ?>
+                                                <option value="<?= (int)$prov['id'] ?>" <?= $isSelProvCli ? 'selected' : '' ?>>
+                                                    <?= htmlspecialchars($prov['nombre']) ?><?= !empty($prov['email']) ? ' — ' . htmlspecialchars($prov['email']) : '' ?>
+                                                </option>
+                                            <?php endforeach; ?>
+                                            <?php if (!$provActualClienteEnLista && !empty($pedido['id_proveedor'])): ?>
+                                                <option value="" selected>
+                                                    <?= canViewCourier() ? htmlspecialchars(($pedido['proveedor_nombre'] ?? ('Proveedor #' . $pedido['id_proveedor'])) . ' (actual)') : 'Proveedor actual (mantener)' ?>
+                                                </option>
+                                            <?php endif; ?>
+                                        </select>
+                                        <div class="form-text">Solo puedes seleccionar proveedores autorizados para tu cuenta.</div>
                                     </div>
                                 </div>
                             </div>

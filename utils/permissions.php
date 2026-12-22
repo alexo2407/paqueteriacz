@@ -1184,6 +1184,262 @@ function applyInformesOwnershipFilter(
     }
 }
 
+/**
+ * Asegura que el esquema para el control de selección y visibilidad de proveedores
+ * exista en la base de datos:
+ * - usuarios.puede_seleccionar_proveedor (TINYINT(1), default 0)
+ * - usuarios.id_proveedor_fijo (INT(11), nullable)
+ * - tabla usuario_proveedores_permitidos (id_usuario, id_proveedor)
+ *
+ * @param \PDO $db
+ * @return void
+ */
+function ensureProveedorSelectionSchema(\PDO $db): void {
+    static $checked = false;
+    if ($checked) {
+        return;
+    }
+    $checked = true;
+    try {
+        $stmtSel = $db->query("SHOW COLUMNS FROM usuarios LIKE 'puede_seleccionar_proveedor'");
+        if (!$stmtSel || !$stmtSel->fetch()) {
+            $db->exec("ALTER TABLE usuarios ADD COLUMN puede_seleccionar_proveedor TINYINT(1) NOT NULL DEFAULT 0 COMMENT '1 = puede ver y seleccionar proveedores autorizados; 0 = desactivado por defecto'");
+        }
+        $stmtFijo = $db->query("SHOW COLUMNS FROM usuarios LIKE 'id_proveedor_fijo'");
+        if (!$stmtFijo || !$stmtFijo->fetch()) {
+            $db->exec("ALTER TABLE usuarios ADD COLUMN id_proveedor_fijo INT(11) NULL DEFAULT NULL COMMENT 'Proveedor fijo oculto aplicado automaticamente cuando puede_seleccionar_proveedor = 0 (opcional)'");
+        }
+        $db->exec("
+            CREATE TABLE IF NOT EXISTS usuario_proveedores_permitidos (
+                id_usuario INT(11) NOT NULL,
+                id_proveedor INT(11) NOT NULL,
+                created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                PRIMARY KEY (id_usuario, id_proveedor),
+                KEY idx_upp_proveedor (id_proveedor)
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+        ");
+    } catch (\Throwable $e) {
+        // Silencioso en caso de permisos restringidos de DDL
+    }
+}
+
+/**
+ * Helper interno: determina si un usuario es Administrador por ID.
+ *
+ * @param \PDO $db
+ * @param int  $uid
+ * @param int  $currentUid
+ * @return bool
+ */
+function _isUserAdminById(\PDO $db, int $uid, int $currentUid): bool {
+    if ($uid === $currentUid && (isAdmin() || isSuperAdmin())) {
+        return true;
+    }
+    if ($uid <= 0) {
+        return false;
+    }
+    $adminRoleId = defined('ROL_ADMIN') ? (int)ROL_ADMIN : 1;
+    $stmt = $db->prepare("SELECT 1 FROM usuarios_roles WHERE id_usuario = :id AND id_rol = :adminRol LIMIT 1");
+    $stmt->execute([':id' => $uid, ':adminRol' => $adminRoleId]);
+    return (bool)$stmt->fetchColumn();
+}
+
+/**
+ * Obtiene la lista de IDs de proveedores autorizados para un usuario.
+ *
+ * Valores de retorno:
+ * - null   => Administrador: puede ver y seleccionar TODOS los proveedores.
+ * - int[]  => Usuario con puede_seleccionar_proveedor = 1: lista estricta de IDs permitidos.
+ * - []     => Desactivado (default) o sin proveedores asignados en la tabla pivote.
+ *
+ * @param int|null $userId
+ * @param bool     $bypassCache
+ * @return int[]|null
+ */
+function getAllowedProveedorIds(?int $userId = null, bool $bypassCache = false): ?array {
+    $currentUid = (int)getCurrentUserId();
+    $uid = (int)($userId ?: $currentUid);
+
+    if ($userId === null || $uid === $currentUid) {
+        if (isAdmin() || isSuperAdmin()) {
+            return null;
+        }
+    }
+
+    if ($uid <= 0) {
+        return [];
+    }
+
+    static $cacheAllowedProv = [];
+    if (!$bypassCache && array_key_exists($uid, $cacheAllowedProv)) {
+        return $cacheAllowedProv[$uid];
+    }
+
+    try {
+        require_once __DIR__ . '/../modelo/conexion.php';
+        $db = (new Conexion())->conectar();
+        ensureProveedorSelectionSchema($db);
+
+        if (_isUserAdminById($db, $uid, $currentUid)) {
+            $cacheAllowedProv[$uid] = null;
+            return null;
+        }
+
+        $stmt = $db->prepare("SELECT puede_seleccionar_proveedor FROM usuarios WHERE id = :id LIMIT 1");
+        $stmt->execute([':id' => $uid]);
+        $flag = $stmt->fetchColumn();
+
+        if ($flag === false || $flag === null || ((int)$flag) !== 1) {
+            if ($uid === $currentUid && isset($_SESSION)) {
+                $_SESSION['puede_seleccionar_proveedor'] = 0;
+            }
+            $cacheAllowedProv[$uid] = [];
+            return [];
+        }
+
+        $stmtProv = $db->prepare("SELECT id_proveedor FROM usuario_proveedores_permitidos WHERE id_usuario = :id ORDER BY id_proveedor ASC");
+        $stmtProv->execute([':id' => $uid]);
+        $rawIds = $stmtProv->fetchAll(PDO::FETCH_COLUMN) ?: [];
+        $ids = array_values(array_unique(array_filter(array_map('intval', $rawIds), static function ($v) {
+            return $v > 0;
+        })));
+
+        if ($uid === $currentUid && isset($_SESSION)) {
+            $_SESSION['puede_seleccionar_proveedor'] = 1;
+        }
+
+        $cacheAllowedProv[$uid] = $ids;
+        return $ids;
+    } catch (\Throwable $e) {
+        error_log("getAllowedProveedorIds error: " . $e->getMessage());
+        $cacheAllowedProv[$uid] = [];
+        return [];
+    }
+}
+
+/**
+ * Indica si el usuario puede ver y seleccionar proveedores logísticos.
+ * - Admin: SIEMPRE true.
+ * - Otros: true únicamente si puede_seleccionar_proveedor = 1 Y tiene al menos 1 proveedor autorizado.
+ *
+ * @param int|null $userId
+ * @param bool     $bypassCache
+ * @return bool
+ */
+function canSelectProveedor(?int $userId = null, bool $bypassCache = false): bool {
+    $allowed = getAllowedProveedorIds($userId, $bypassCache);
+    return $allowed === null || count($allowed) > 0;
+}
+
+/**
+ * Obtiene el proveedor fijo oculto configurado para un usuario cuando
+ * puede_seleccionar_proveedor = 0.
+ *
+ * @param int|null $userId
+ * @param bool     $bypassCache
+ * @return int|null
+ */
+function getFixedProveedorIdForUser(?int $userId = null, bool $bypassCache = false): ?int {
+    $currentUid = (int)getCurrentUserId();
+    $uid = (int)($userId ?: $currentUid);
+
+    if ($uid <= 0) {
+        return null;
+    }
+
+    if (($userId === null || $uid === $currentUid) && (isAdmin() || isSuperAdmin())) {
+        return null;
+    }
+
+    static $cacheFixedProv = [];
+    if (!$bypassCache && array_key_exists($uid, $cacheFixedProv)) {
+        return $cacheFixedProv[$uid];
+    }
+
+    try {
+        require_once __DIR__ . '/../modelo/conexion.php';
+        $db = (new Conexion())->conectar();
+        ensureProveedorSelectionSchema($db);
+
+        if (_isUserAdminById($db, $uid, $currentUid)) {
+            $cacheFixedProv[$uid] = null;
+            return null;
+        }
+
+        $stmt = $db->prepare("SELECT puede_seleccionar_proveedor, id_proveedor_fijo FROM usuarios WHERE id = :id LIMIT 1");
+        $stmt->execute([':id' => $uid]);
+        $row = $stmt->fetch(PDO::FETCH_ASSOC);
+
+        if (!$row || ((int)($row['puede_seleccionar_proveedor'] ?? 0)) === 1) {
+            $cacheFixedProv[$uid] = null;
+            return null;
+        }
+
+        $fixedId = !empty($row['id_proveedor_fijo']) ? (int)$row['id_proveedor_fijo'] : null;
+        if ($fixedId !== null && $fixedId > 0) {
+            require_once __DIR__ . '/../modelo/pedido.php';
+            if (!PedidosModel::esProveedor($fixedId)) {
+                $fixedId = null;
+            }
+        } else {
+            $fixedId = null;
+        }
+
+        if ($uid === $currentUid && isset($_SESSION)) {
+            $_SESSION['id_proveedor_fijo'] = $fixedId;
+        }
+
+        $cacheFixedProv[$uid] = $fixedId;
+        return $fixedId;
+    } catch (\Throwable $e) {
+        error_log("getFixedProveedorIdForUser error: " . $e->getMessage());
+        $cacheFixedProv[$uid] = null;
+        return null;
+    }
+}
+
+/**
+ * Retorna la lista de proveedores (filas completas) que el usuario actual (o $userId)
+ * tiene permitido ver y seleccionar.
+ *
+ * @param int|null $userId
+ * @param bool     $bypassCache
+ * @return array
+ */
+function getAllowedProveedoresForCurrentUser(?int $userId = null, bool $bypassCache = false): array {
+    require_once __DIR__ . '/../modelo/pedido.php';
+    $allowedIds = getAllowedProveedorIds($userId, $bypassCache);
+    if ($allowedIds === null) {
+        return PedidosModel::obtenerProveedores();
+    }
+    if (empty($allowedIds)) {
+        return [];
+    }
+    $todos = PedidosModel::obtenerProveedores();
+    return array_values(array_filter($todos, static function ($p) use ($allowedIds) {
+        return isset($p['id']) && in_array((int)$p['id'], $allowedIds, true);
+    }));
+}
+
+/**
+ * Verifica si un usuario tiene permitido asignar un ID de proveedor específico.
+ *
+ * @param int      $idProveedor
+ * @param int|null $userId
+ * @param bool     $bypassCache
+ * @return bool
+ */
+function isProveedorAllowedForUser(int $idProveedor, ?int $userId = null, bool $bypassCache = false): bool {
+    if ($idProveedor <= 0) {
+        return false;
+    }
+    $allowedIds = getAllowedProveedorIds($userId, $bypassCache);
+    if ($allowedIds === null) {
+        return true;
+    }
+    return in_array($idProveedor, $allowedIds, true);
+}
+
 
 
 

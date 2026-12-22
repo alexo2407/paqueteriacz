@@ -57,8 +57,11 @@ try {
 }
 
 try {
-    $proveedores = $pedidoController->obtenerProveedores();
+    require_once __DIR__ . '/../../../utils/permissions.php';
+    $puedeSeleccionarProveedor = canSelectProveedor();
+    $proveedores = $puedeSeleccionarProveedor ? getAllowedProveedoresForCurrentUser() : [];
 } catch (Exception $e) {
+    $puedeSeleccionarProveedor = false;
     $proveedores = [];
 }
 
@@ -350,18 +353,38 @@ $selectDisabledClient = $esCliente ? 'disabled' : ''; // Selects disabled are no
                                     
                                     <div class="col-md-6 mb-4">
                                         <label for="proveedor" class="form-label fw-bold">Proveedor (Logística)</label>
-                                        <?php if (canSelectAnyProveedor() && !$esCliente): ?>
+                                        <?php if ($puedeSeleccionarProveedor && !$esCliente): ?>
                                             <select class="form-control select2-searchable" id="proveedor" name="proveedor" required>
                                                 <option value="">Selecciona un proveedor</option>
-                                                <?php foreach ($proveedores as $proveedor): ?>
-                                                    <option value="<?= $proveedor['id'] ?>" <?= ((int)$pedido['id_proveedor'] === (int)$proveedor['id']) ? 'selected' : '' ?> >
+                                                <?php
+                                                $provActualEnLista = false;
+                                                foreach ($proveedores as $proveedor):
+                                                    $isSelProv = ((int)$pedido['id_proveedor'] === (int)$proveedor['id']);
+                                                    if ($isSelProv) $provActualEnLista = true;
+                                                ?>
+                                                    <option value="<?= (int)$proveedor['id'] ?>" <?= $isSelProv ? 'selected' : '' ?> >
                                                         <?= htmlspecialchars($proveedor['nombre']) ?><?= isset($proveedor['email']) && $proveedor['email'] ? ' — ' . htmlspecialchars($proveedor['email']) : '' ?>
                                                     </option>
                                                 <?php endforeach; ?>
+                                                <?php if (!$provActualEnLista && !empty($pedido['id_proveedor'])): ?>
+                                                    <option value="<?= (int)$pedido['id_proveedor'] ?>" selected>
+                                                        <?= canViewCourier() ? htmlspecialchars($pedido['proveedor_nombre'] ?? ('Proveedor #' . $pedido['id_proveedor'])) : 'Proveedor actual (mantener)' ?>
+                                                    </option>
+                                                <?php endif; ?>
                                             </select>
                                         <?php else: ?>
-                                            <input type="hidden" id="proveedor" name="proveedor" value="<?= $pedido['id_proveedor'] ?>">
-                                            <input type="text" class="form-control" value="<?= htmlspecialchars($pedido['proveedor_nombre'] ?? 'Mi usuario') ?>" disabled>
+                                            <?php
+                                            $provDisplayTxt = '';
+                                            if (empty($pedido['id_proveedor'])) {
+                                                $provDisplayTxt = 'Sin proveedor asignado';
+                                            } elseif (canViewCourier() || (int)$pedido['id_proveedor'] === (int)getCurrentUserId()) {
+                                                $provDisplayTxt = $pedido['proveedor_nombre'] ?? 'Mi usuario';
+                                            } else {
+                                                $provDisplayTxt = 'Asignado por administración';
+                                            }
+                                            ?>
+                                            <input type="hidden" id="proveedor" name="proveedor" value="<?= htmlspecialchars((string)($pedido['id_proveedor'] ?? '')) ?>">
+                                            <input type="text" class="form-control" value="<?= htmlspecialchars($provDisplayTxt) ?>" disabled>
                                         <?php endif; ?>
                                     </div>
 

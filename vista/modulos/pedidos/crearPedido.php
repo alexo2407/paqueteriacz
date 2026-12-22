@@ -1,6 +1,7 @@
 <?php include("vista/includes/header.php"); ?>
 
 <?php
+require_once __DIR__ . '/../../../utils/permissions.php';
 $pedidosController = new PedidosController();
 
 try {
@@ -28,8 +29,10 @@ try {
 }
 
 try {
-    $proveedores = $pedidosController->obtenerProveedores();
+    $puedeSeleccionarProveedor = canSelectProveedor();
+    $proveedores = $puedeSeleccionarProveedor ? getAllowedProveedoresForCurrentUser() : [];
 } catch (Exception $e) {
+    $puedeSeleccionarProveedor = false;
     $proveedores = [];
 }
 try {
@@ -362,30 +365,37 @@ try {
                                             <div class="invalid-feedback">Por favor, selecciona un cliente.</div>
                                         </div>
                                     </div>
+                                    <?php if ($puedeSeleccionarProveedor): ?>
                                     <div class="col-md-4">
                                         <div class="mb-3">
                                             <label for="proveedor" class="form-label">Proveedor de Mensajería (Opcional)</label>
                                             <?php
                                             // PRE-SELECCIÓN (Sin Bloqueo)
-                                            // Si es Proveedor estricto, pre-seleccionar su usuario.
-                                            
+                                            // Si es Proveedor estricto, pre-seleccionar su usuario (si está permitido).
+                                            // Si solo tiene 1 proveedor autorizado y no es Admin, pre-seleccionarlo.
                                             $isStrictProvider = isProveedor() && !isSuperAdmin() && !isVendedor();
                                             $prevProviderId = $old_posted['proveedor'] ?? '';
-                                            
-                                            // Pre-seleccionar si es proveedor estricto y no hay valor previo
-                                            $selectedProvider = ($isStrictProvider && !$prevProviderId) ? $_SESSION['user_id'] : $prevProviderId;
+                                            $selectedProvider = $prevProviderId;
+                                            if (!$selectedProvider) {
+                                                if ($isStrictProvider) {
+                                                    $selectedProvider = $_SESSION['user_id'] ?? '';
+                                                } elseif (!isSuperAdmin() && count($proveedores) === 1) {
+                                                    $selectedProvider = $proveedores[0]['id'];
+                                                }
+                                            }
                                             ?>
 
                                             <select class="form-select select2-searchable" id="proveedor" name="proveedor" data-placeholder="Buscar proveedor...">
                                                 <option value="" <?= !$selectedProvider ? 'selected' : '' ?>>Sin Proveedor asignado</option>
                                                 <?php foreach ($proveedores as $prov): ?>
-                                                    <option value="<?= $prov['id']; ?>" <?= ((int)$selectedProvider === (int)$prov['id']) ? 'selected' : '' ?> >
+                                                    <option value="<?= (int)$prov['id']; ?>" <?= ((int)$selectedProvider === (int)$prov['id']) ? 'selected' : '' ?> >
                                                         <?= htmlspecialchars($prov['nombre']); ?><?= isset($prov['email']) && $prov['email'] ? ' — ' . htmlspecialchars($prov['email']) : '' ?>
                                                     </option>
                                                 <?php endforeach; ?>
                                             </select>
                                         </div>
                                     </div>
+                                    <?php endif; ?>
                                     <div class="col-md-4">
                                         <div class="mb-3">
                                             <label for="estado" class="form-label">Estado Inicial</label>

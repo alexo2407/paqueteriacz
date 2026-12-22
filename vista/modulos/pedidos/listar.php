@@ -5,6 +5,8 @@ require_once "utils/permissions.php";
 require_role([ROL_NOMBRE_ADMIN, ROL_NOMBRE_PROVEEDOR, ROL_NOMBRE_REPARTIDOR]);
 $puedeVerCourier = canViewCourier();
 $puedeVerTracking = canViewTracking();
+$puedeSeleccionarProveedor = canSelectProveedor();
+$proveedoresPermitidosUI = $puedeSeleccionarProveedor ? getAllowedProveedoresForCurrentUser() : [];
 
 include("vista/includes/header.php");
 ?>
@@ -84,18 +86,17 @@ endif;
                                             <div class="form-text">Se aplicará si la fila no especifica estado</div>
                                         </div>
 
+                                        <?php if ($puedeSeleccionarProveedor): ?>
                                         <div class="col-md-6 mb-3">
                                             <label for="default_proveedor" class="form-label">Proveedor por defecto</label>
                                             <select name="default_proveedor" id="default_proveedor" class="form-select select2-searchable" data-placeholder="Buscar proveedor...">
                                                 <option value="">-- No especificar --</option>
-                                                <?php
-                                                $proveedores = $ctrl->obtenerProveedores();
-                                                foreach ($proveedores as $p):
-                                                ?>
-                                                    <option value="<?= $p['id'] ?>"><?= htmlspecialchars($p['nombre']) ?></option>
+                                                <?php foreach ($proveedoresPermitidosUI as $p): ?>
+                                                    <option value="<?= (int)$p['id'] ?>"><?= htmlspecialchars($p['nombre']) ?></option>
                                                 <?php endforeach; ?>
                                             </select>
                                         </div>
+                                        <?php endif; ?>
 
                                         <div class="col-md-6 mb-3">
                                             <label for="default_moneda" class="form-label">Moneda por defecto</label>
@@ -397,11 +398,18 @@ endif;
                                         <td class="text-muted">entero</td>
                                         <td>ID del cliente. La plantilla lo pre-rellena con tu sesión.</td>
                                     </tr>
-                                    <tr class="table-danger bg-opacity-25">
+                                    <tr class="<?= $puedeSeleccionarProveedor ? 'table-danger' : 'table-warning' ?> bg-opacity-25">
                                         <td class="text-muted text-center fw-bold">S</td>
-                                        <td><code>id_proveedor</code> <span class="badge bg-danger">REQ</span></td>
+                                        <td>
+                                            <code>id_proveedor</code>
+                                            <?php if ($puedeSeleccionarProveedor): ?>
+                                                <span class="badge bg-danger">REQ</span>
+                                            <?php else: ?>
+                                                <span class="badge bg-warning text-dark">OPT</span>
+                                            <?php endif; ?>
+                                        </td>
                                         <td class="text-muted">entero</td>
-                                        <td>ID del proveedor de mensajería.</td>
+                                        <td><?= $puedeSeleccionarProveedor ? 'ID del proveedor de mensajería.' : 'Opcional (administrado por el sistema si aplica).' ?></td>
                                     </tr>
                                     <tr class="table-danger bg-opacity-25">
                                         <td class="text-muted text-center fw-bold">T</td>
@@ -572,6 +580,7 @@ endif;
 </div>
 
 
+<?php if ($puedeSeleccionarProveedor): ?>
 <!-- ============================================================
      Modal: Reasignar Proveedor en Pedidos
      Modo A: proveedor único  + Excel con solo numero_orden
@@ -631,11 +640,8 @@ endif;
                             </label>
                             <select name="id_proveedor_global" id="reasignar_proveedor_global" class="form-select select2-searchable" data-placeholder="Buscar proveedor...">
                                 <option value="">-- Seleccionar proveedor --</option>
-                                <?php
-                                $proveedoresReasignar = (new PedidosController())->obtenerProveedores();
-                                foreach ($proveedoresReasignar as $pR):
-                                ?>
-                                    <option value="<?= $pR['id'] ?>"><?= htmlspecialchars($pR['nombre']) ?></option>
+                                <?php foreach ($proveedoresPermitidosUI as $pR): ?>
+                                    <option value="<?= (int)$pR['id'] ?>"><?= htmlspecialchars($pR['nombre']) ?></option>
                                 <?php endforeach; ?>
                             </select>
                             <div class="form-text">Este proveedor se asignará a <strong>todos</strong> los pedidos del archivo.</div>
@@ -751,6 +757,7 @@ endif;
         </div>
     </div>
 </div>
+<?php endif; ?>
 
 
 
@@ -1026,9 +1033,11 @@ require_once __DIR__ . '/../../../utils/permissions.php';
                     <a href="<?= RUTA_URL ?>Pedidos/referencia" class="btn btn-outline-info">
                         <i class="bi bi-book me-1"></i> Referencia
                     </a>
+                    <?php if ($puedeSeleccionarProveedor): ?>
                     <button type="button" class="btn btn-reasignar" data-bs-toggle="modal" data-bs-target="#modalReasignarPedido">
                         <i class="bi bi-arrow-repeat me-1"></i> Reasignar Pedido
                     </button>
+                    <?php endif; ?>
                 </div>
                 <a href="<?= RUTA_URL ?>pedidos/crearPedido" class="btn btn-new-order">
                     <i class="bi bi-plus-circle me-2"></i>Nuevo Pedido
@@ -1647,7 +1656,7 @@ document.addEventListener('DOMContentLoaded', function(){
         
         // Obtener nombres de los defaults seleccionados en el formulario
         const defaultEstado    = $('#default_estado').val()    ? $('#default_estado option:selected').text().trim()    : null;
-        const defaultProveedor = $('#default_proveedor').val() ? $('#default_proveedor option:selected').text().trim() : null;
+        const defaultProveedor = ($('#default_proveedor').length && $('#default_proveedor').val()) ? $('#default_proveedor option:selected').text().trim() : null;
         const defaultMoneda    = $('#default_moneda').val()    ? $('#default_moneda option:selected').text().trim()    : null;
         const defaultVendedor  = $('#default_vendedor').val()  ? $('#default_vendedor option:selected').text().trim()  : null;
         const defaultDepto     = $('#default_departamento').val() ? $('#default_departamento option:selected').text().trim() : null;
@@ -2005,7 +2014,9 @@ function switchModoReasignar(modo) {
 document.addEventListener('DOMContentLoaded', function () {
 
     // Procesar reasignación
-    document.getElementById('btnProcesarReasignar').addEventListener('click', function () {
+    const btnProcesarReasignar = document.getElementById('btnProcesarReasignar');
+    if (btnProcesarReasignar) {
+    btnProcesarReasignar.addEventListener('click', function () {
         const modo     = document.getElementById('reasignar_modo_input').value;
         const fileInp  = document.getElementById('reasignar_file');
         const progress = document.getElementById('reasignarProgress');
@@ -2137,13 +2148,17 @@ document.addEventListener('DOMContentLoaded', function () {
             console.error('[Reasignar]', err);
         });
     });
+    }
 
     // Reset al cerrar modal
-    document.getElementById('modalReasignarPedido').addEventListener('hidden.bs.modal', function () {
-        document.getElementById('formReasignar').reset();
-        document.getElementById('reasignarResultados').classList.add('d-none');
-        document.getElementById('reasignarProgress').classList.add('d-none');
-        switchModoReasignar('A');
-    });
+    const modalReasignarEl = document.getElementById('modalReasignarPedido');
+    if (modalReasignarEl) {
+        modalReasignarEl.addEventListener('hidden.bs.modal', function () {
+            document.getElementById('formReasignar').reset();
+            document.getElementById('reasignarResultados').classList.add('d-none');
+            document.getElementById('reasignarProgress').classList.add('d-none');
+            switchModoReasignar('A');
+        });
+    }
 });
 </script>

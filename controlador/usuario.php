@@ -67,11 +67,13 @@ class UsuariosController
         require_once __DIR__ . '/../modelo/usuario.php';
         $model = new UsuarioModel();
 
-        // Separar campos de usuario de roles
+        // Separar campos de usuario de roles y proveedores permitidos
         $roles = isset($data['roles']) && is_array($data['roles']) ? $data['roles'] : [];
+        $hasProvPerm = array_key_exists('proveedores_permitidos', $data);
+        $proveedoresPermitidos = ($hasProvPerm && is_array($data['proveedores_permitidos'])) ? $data['proveedores_permitidos'] : [];
 
         $userFields = $data;
-        unset($userFields['roles']);
+        unset($userFields['roles'], $userFields['proveedores_permitidos']);
 
         $resUser = $model->actualizarUsuario($id, $userFields);
         if (empty($resUser['success'])) {
@@ -86,6 +88,16 @@ class UsuariosController
                 return $resRoles; // devolver error de roles si falló
             }
             $changed = true;
+        }
+
+        if ($hasProvPerm) {
+            $resProv = $model->setProveedoresPermitidosForUser((int)$id, $proveedoresPermitidos);
+            if (empty($resProv['success'])) {
+                return $resProv;
+            }
+            if (!empty($resProv['changed'])) {
+                $changed = true;
+            }
         }
 
         return [
@@ -118,6 +130,53 @@ class UsuariosController
                 return;
             }
 
+            require_once __DIR__ . '/../modelo/pedido.php';
+            $proveedoresValidos = PedidosModel::obtenerProveedores();
+            $validProvIds = array_map('intval', array_column($proveedoresValidos, 'id'));
+
+            $puedeSelProv = isset($_POST['puede_seleccionar_proveedor']) ? 1 : 0;
+            $rawProvPermitidos = isset($_POST['proveedores_permitidos']) && is_array($_POST['proveedores_permitidos'])
+                ? $_POST['proveedores_permitidos']
+                : [];
+            $provPermitidos = array_values(array_unique(array_filter(array_map('intval', $rawProvPermitidos), static function ($v) use ($validProvIds) {
+                return $v > 0 && in_array($v, $validProvIds, true);
+            })));
+            $idProvFijo = ($puedeSelProv === 0 && !empty($_POST['id_proveedor_fijo']) && is_numeric($_POST['id_proveedor_fijo']))
+                ? (int)$_POST['id_proveedor_fijo']
+                : null;
+
+            if ($puedeSelProv === 1 && empty($provPermitidos)) {
+                echo '<script>
+                    if (window.history.replaceState) {
+                        window.history.replaceState(null, null, window.location.href);
+                    }
+                    Swal.fire({
+                        icon: "error",
+                        title: "Proveedores requeridos",
+                        text: "Debes seleccionar al menos un proveedor autorizado cuando activas la selección de proveedor.",
+                        showConfirmButton: true,
+                        confirmButtonText: "Cerrar"
+                    });
+                </script>';
+                return;
+            }
+
+            if ($idProvFijo !== null && !in_array($idProvFijo, $validProvIds, true)) {
+                echo '<script>
+                    if (window.history.replaceState) {
+                        window.history.replaceState(null, null, window.location.href);
+                    }
+                    Swal.fire({
+                        icon: "error",
+                        title: "Proveedor fijo inválido",
+                        text: "El proveedor fijo seleccionado no es válido.",
+                        showConfirmButton: true,
+                        confirmButtonText: "Cerrar"
+                    });
+                </script>';
+                return;
+            }
+
             $data = [
                 'nombre' => $_POST['nombre'],
                 'email' => $_POST['email'],
@@ -130,7 +189,9 @@ class UsuariosController
                 'alias_courier' => !empty($_POST['alias_courier']) ? trim($_POST['alias_courier']) : null,
                 'mostrar_tracking' => isset($_POST['mostrar_tracking']) ? 1 : 0,
                 'puede_editar_pedidos' => isset($_POST['puede_editar_pedidos']) ? 1 : 0,
-                'mostrar_informes' => isset($_POST['mostrar_informes']) ? 1 : 0
+                'mostrar_informes' => isset($_POST['mostrar_informes']) ? 1 : 0,
+                'puede_seleccionar_proveedor' => $puedeSelProv,
+                'id_proveedor_fijo' => $idProvFijo
             ];
 
             require_once __DIR__ . '/../modelo/usuario.php';
@@ -147,6 +208,11 @@ class UsuariosController
                 } elseif (!empty($_POST['rol'])) {
                     // Fallback para compatibilidad si viniera como 'rol' simple
                     $model->setRolesForUser($newId, [(int)$_POST['rol']]);
+                }
+
+                // Guardar proveedores autorizados si el selector está activado
+                if ($puedeSelProv === 1) {
+                    $model->setProveedoresPermitidosForUser($newId, $provPermitidos);
                 }
 
                 echo '<script>
@@ -319,6 +385,8 @@ class UsuariosController
             $_SESSION['mostrar_tracking'] = (int)($user['mostrar_tracking'] ?? 0);
             $_SESSION['puede_editar_pedidos'] = (int)($user['puede_editar_pedidos'] ?? 0);
             $_SESSION['mostrar_informes'] = (int)($user['mostrar_informes'] ?? 0);
+            $_SESSION['puede_seleccionar_proveedor'] = (int)($user['puede_seleccionar_proveedor'] ?? 0);
+            $_SESSION['id_proveedor_fijo'] = !empty($user['id_proveedor_fijo']) ? (int)$user['id_proveedor_fijo'] : null;
 
             // Guardar también el nombre del rol para facilitar comprobaciones por vista
             try {

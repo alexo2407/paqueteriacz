@@ -19,6 +19,11 @@ require_once __DIR__ . '/../../../controlador/pais.php';
 $paisesCtrl = new PaisesController();
 $paises = $paisesCtrl->listar();
 
+// Cargar proveedores activos y proveedores autorizados actuales del usuario
+require_once __DIR__ . '/../../../modelo/pedido.php';
+$todosProveedores = PedidosModel::obtenerProveedores();
+$proveedoresPermitidosIds = $idUsuario > 0 ? $um->obtenerProveedoresPermitidosDeUsuario($idUsuario) : [];
+
 // Colores e iconos para los roles
 $roleColors = [
     'Administrador' => 'danger',
@@ -371,6 +376,62 @@ $fechaRegistro = isset($usuario['created_at']) ? date('d/m/Y H:i', strtotime($us
                                     </div>
                                 </div>
                             </div>
+
+                            <hr class="my-3 text-muted opacity-25">
+
+                            <?php $puedeSelProvChecked = !empty($usuario['puede_seleccionar_proveedor']); ?>
+                            <div class="form-check form-switch p-0 d-flex align-items-start gap-3">
+                                <input class="form-check-input ms-0 mt-1" type="checkbox" role="switch" id="puede_seleccionar_proveedor" name="puede_seleccionar_proveedor" value="1" style="width:2.5rem;height:1.35rem;cursor:pointer;" <?= $puedeSelProvChecked ? 'checked' : '' ?>>
+                                <div>
+                                    <label class="form-check-label fw-bold text-dark mb-0" for="puede_seleccionar_proveedor" style="cursor:pointer;">
+                                        <i class="bi bi-building-check text-primary me-1"></i>Permitir ver y seleccionar Proveedor
+                                    </label>
+                                    <div class="text-muted small mt-1">
+                                        Si está <strong>desactivado</strong> (por defecto), el usuario no verá ningún selector de proveedor ni la pestaña de Proveedores en Referencia (los Administradores siempre ven todos). Si lo <strong>activas</strong>, deberás marcar obligatoriamente qué proveedores puede ver y elegir.
+                                    </div>
+                                </div>
+                            </div>
+
+                            <!-- Proveedores permitidos (visible solo cuando el switch está ON) -->
+                            <div id="wrapper_proveedores_permitidos" class="mt-3 ps-md-4" style="<?= $puedeSelProvChecked ? '' : 'display:none;' ?>">
+                                <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-1">
+                                    <label class="form-label small fw-bold text-dark mb-0" for="proveedores_permitidos">
+                                        <i class="bi bi-list-check text-primary me-1"></i>Proveedores que este usuario puede ver y seleccionar <span class="text-danger">*</span>
+                                    </label>
+                                    <div class="btn-group btn-group-sm" role="group">
+                                        <button type="button" class="btn btn-outline-primary py-0 px-2" id="btnSelectAllProveedores">Seleccionar todos</button>
+                                        <button type="button" class="btn btn-outline-secondary py-0 px-2" id="btnClearProveedores">Limpiar</button>
+                                    </div>
+                                </div>
+                                <select class="form-select select2-searchable" id="proveedores_permitidos" name="proveedores_permitidos[]" multiple="multiple" style="width:100%;" data-placeholder="Buscar y seleccionar uno o más proveedores...">
+                                    <?php foreach ($todosProveedores as $prov): ?>
+                                        <option value="<?= (int)$prov['id'] ?>" <?= in_array((int)$prov['id'], $proveedoresPermitidosIds, true) ? 'selected' : '' ?>>
+                                            <?= htmlspecialchars($prov['nombre']) ?><?= !empty($prov['email']) ? ' — ' . htmlspecialchars($prov['email']) : '' ?>
+                                        </option>
+                                    <?php endforeach; ?>
+                                </select>
+                                <div class="form-text small text-muted mt-1">
+                                    Lista blanca estricta: mientras este permiso esté activo, es <strong>obligatorio</strong> elegir al menos un proveedor. El usuario solo verá y podrá asignar los proveedores marcados aquí.
+                                </div>
+                            </div>
+
+                            <!-- Proveedor fijo oculto (visible solo cuando el switch está OFF) -->
+                            <div id="wrapper_proveedor_fijo" class="mt-3 ps-md-4" style="<?= $puedeSelProvChecked ? 'display:none;' : '' ?>">
+                                <label class="form-label small fw-bold text-dark mb-1" for="id_proveedor_fijo">
+                                    <i class="bi bi-lock-fill text-secondary me-1"></i>Proveedor fijo oculto (Opcional)
+                                </label>
+                                <select class="form-select select2-searchable" id="id_proveedor_fijo" name="id_proveedor_fijo" style="width:100%;" data-placeholder="Sin proveedor fijo...">
+                                    <option value="">-- Sin proveedor fijo (quedar sin proveedor o usar el del CSV) --</option>
+                                    <?php foreach ($todosProveedores as $prov): ?>
+                                        <option value="<?= (int)$prov['id'] ?>" <?= ((int)($usuario['id_proveedor_fijo'] ?? 0) === (int)$prov['id']) ? 'selected' : '' ?>>
+                                            <?= htmlspecialchars($prov['nombre']) ?><?= !empty($prov['email']) ? ' — ' . htmlspecialchars($prov['email']) : '' ?>
+                                        </option>
+                                    <?php endforeach; ?>
+                                </select>
+                                <div class="form-text small text-muted mt-1">
+                                    Invisible para el usuario. Si seleccionas uno, se aplicará automáticamente en la importación CSV y al crear pedidos manuales mientras el selector permanezca desactivado.
+                                </div>
+                            </div>
                         </div>
                         <?php endif; ?>
                         
@@ -435,5 +496,70 @@ if (switchCourier && wrapperAlias) {
             wrapperAlias.style.display = 'none';
         }
     });
+}
+
+// Toggle proveedores permitidos / proveedor fijo según switch
+const switchSelProv = document.getElementById('puede_seleccionar_proveedor');
+const wrapperProvPerm = document.getElementById('wrapper_proveedores_permitidos');
+const wrapperProvFijo = document.getElementById('wrapper_proveedor_fijo');
+const selectProvPerm = document.getElementById('proveedores_permitidos');
+const btnSelAllProv = document.getElementById('btnSelectAllProveedores');
+const btnClearProv = document.getElementById('btnClearProveedores');
+
+if (switchSelProv && wrapperProvPerm && wrapperProvFijo) {
+    switchSelProv.addEventListener('change', function() {
+        if (this.checked) {
+            wrapperProvPerm.style.display = 'block';
+            wrapperProvFijo.style.display = 'none';
+        } else {
+            wrapperProvPerm.style.display = 'none';
+            wrapperProvFijo.style.display = 'block';
+        }
+    });
+}
+
+if (btnSelAllProv && selectProvPerm) {
+    btnSelAllProv.addEventListener('click', function() {
+        const allVals = Array.from(selectProvPerm.options).map(o => o.value).filter(Boolean);
+        if (typeof $ !== 'undefined' && $.fn.select2) {
+            $(selectProvPerm).val(allVals).trigger('change');
+        } else {
+            Array.from(selectProvPerm.options).forEach(o => { o.selected = !!o.value; });
+        }
+    });
+}
+
+if (btnClearProv && selectProvPerm) {
+    btnClearProv.addEventListener('click', function() {
+        if (typeof $ !== 'undefined' && $.fn.select2) {
+            $(selectProvPerm).val([]).trigger('change');
+        } else {
+            Array.from(selectProvPerm.options).forEach(o => { o.selected = false; });
+        }
+    });
+}
+
+if (switchSelProv && selectProvPerm) {
+    const formEditar = switchSelProv.closest('form');
+    if (formEditar) {
+        formEditar.addEventListener('submit', function(e) {
+            if (!switchSelProv.checked) return;
+            const selected = (typeof $ !== 'undefined' && $.fn.select2)
+                ? ($(selectProvPerm).val() || [])
+                : Array.from(selectProvPerm.selectedOptions).map(o => o.value);
+            if (!selected || selected.length === 0) {
+                e.preventDefault();
+                if (typeof Swal !== 'undefined') {
+                    Swal.fire({
+                        icon: 'warning',
+                        title: 'Proveedores requeridos',
+                        text: 'Debes seleccionar al menos un proveedor autorizado cuando activas "Permitir ver y seleccionar Proveedor".'
+                    });
+                } else {
+                    alert('Debes seleccionar al menos un proveedor autorizado.');
+                }
+            }
+        });
+    }
 }
 </script>

@@ -722,31 +722,41 @@ class PedidosController
             }
         }
 
-        // 2. Validar ID Proveedor
-        if ($proveedor) {
-            // Si viene un ID, solo validar que sea un Proveedor válido
-            if (!PedidosModel::esProveedor($proveedor)) {
-                $errores[] = "El usuario seleccionado como Proveedor no tiene el rol adecuado.";
+        // 2. Validar / resolver ID Proveedor según control de permisos
+        $esAdminCreate          = isAdmin();
+        $puedeSelProvCreate     = canSelectProveedor();
+        $requireProveedorCreate = true;
+
+        if ($esAdminCreate) {
+            if ($proveedor) {
+                if (!PedidosModel::esProveedor($proveedor)) {
+                    $errores[] = "El usuario seleccionado como Proveedor no tiene el rol adecuado.";
+                }
+            }
+        } elseif ($puedeSelProvCreate) {
+            if ($proveedor) {
+                if (!PedidosModel::esProveedor($proveedor)) {
+                    $errores[] = "El usuario seleccionado como Proveedor no tiene el rol adecuado.";
+                } elseif (!isProveedorAllowedForUser($proveedor)) {
+                    $errores[] = "No tienes autorización para seleccionar ese proveedor.";
+                }
             }
         } else {
-            // Si no viene proveedor...
-            // Antes auto-asignábamos forzosamente. Ahora permitimos que venga vacío.
-            // PERO si el usuario QUIERE auto-asignarse (porque el front lo pre-seleccionó), vendrá en el POST.
-            // Si viene vacío, asumimos que no quiere proveedor (o no seleccionó).
-
-            // Opcional: Si es proveedor estricto y no mandó nada, ¿lo forzamos?
-            // El usuario dijo "evitar auto asignación". Así que si lo deja vacío, es vacío.
+            // Switch desactivado: ignorar cualquier valor enviado desde el cliente
+            $fixedProvCreate = getFixedProveedorIdForUser();
+            if ($fixedProvCreate !== null && $fixedProvCreate > 0 && PedidosModel::esProveedor($fixedProvCreate)) {
+                $proveedor = $fixedProvCreate;
+                $requireProveedorCreate = true;
+            } else {
+                $proveedor = null;
+                $requireProveedorCreate = false;
+            }
         }
 
         // Regla de Negocio: Cliente no puede ser Proveedor de su propio pedido (generalmente)
         // (Mantenemos esta validación lógica)
         if ($idCliente && $proveedor && $idCliente == $proveedor) {
             $errores[] = "El Cliente y el Proveedor no pueden ser el mismo usuario.";
-        }
-
-        // Validar que haya un proveedor (antes del swap)
-        if ($proveedor === null || $proveedor === false) {
-            $errores[] = 'Selecciona un proveedor válido.';
         }
 
         $moneda = $parse_positive_int($data, 'moneda');
@@ -838,7 +848,7 @@ class PedidosController
         }
 
         // Estado y vendedor ahora son opcionales
-        if ($proveedor === null || $proveedor === false) {
+        if ($requireProveedorCreate && ($proveedor === null || $proveedor === false)) {
             $errores[] = 'Selecciona un proveedor válido.';
         }
         if ($moneda === null || $moneda === false) {
@@ -1180,6 +1190,10 @@ class PedidosController
                     'recoleccion_direccion', 'recoleccion_contacto',
                     'recoleccion_telefono', 'recoleccion_referencia',
                 ];
+                if (canSelectProveedor($sessionUserId)) {
+                    $allowedWebKeys[] = 'proveedor';
+                    $allowedWebKeys[] = 'id_proveedor';
+                }
                 $data = array_intersect_key($data, array_flip($allowedWebKeys));
             }
 
@@ -1293,6 +1307,33 @@ class PedidosController
                 $codeCityAntes = trim($pedidoAntes['code_city'] ?? '');
             } catch (Throwable $e) {
                 // Silently continue — no bloquear la edición por esto
+            }
+
+            // Control de selección y autorización de proveedor en edición
+            if (!$isAdminUser) {
+                $hasProvSubmitted = (isset($data['id_proveedor']) && $data['id_proveedor'] !== '') ||
+                                    (isset($data['proveedor']) && $data['proveedor'] !== '');
+                $submittedProv = !empty($data['id_proveedor'])
+                    ? (int)$data['id_proveedor']
+                    : (!empty($data['proveedor']) ? (int)$data['proveedor'] : 0);
+                $prevProv = (int)($pedidoAntes['id_proveedor'] ?? 0);
+
+                if (!canSelectProveedor($sessionUserId)) {
+                    unset($data['proveedor'], $data['id_proveedor']);
+                } elseif ($hasProvSubmitted && $submittedProv > 0 && $submittedProv !== $prevProv) {
+                    if (!isProveedorAllowedForUser($submittedProv, $sessionUserId) || !PedidosModel::esProveedor($submittedProv)) {
+                        $resp = ['success' => false, 'message' => 'No tienes autorización para asignar el proveedor seleccionado.'];
+                        if ($isAjax) {
+                            $sendJson($resp, 403);
+                        }
+                        $persistOldEdit($data);
+                        set_flash('error', $resp['message']);
+                        header('Location: ' . RUTA_URL . 'pedidos/editar/' . $data['id_pedido']);
+                        exit;
+                    }
+                } elseif (!$hasProvSubmitted) {
+                    unset($data['proveedor'], $data['id_proveedor']);
+                }
             }
 
             // Si aplica regla activa de MailAmericas SV y codigo_postal viene vacío, resolverlo automáticamente
@@ -1842,14 +1883,49 @@ class PedidosController
             }
             unset($fila);
 
+            // Control de selección y visibilidad de proveedores
+            require_once __DIR__ . '/../utils/permissions.php';
+            $esAdminImport        = isAdmin();
+            $puedeSelProvImport   = canSelectProveedor();
+            $allowedProvIdsImport = getAllowedProveedorIds();
+            $fixedProvIdImport    = (!$esAdminImport && !$puedeSelProvImport) ? getFixedProveedorIdForUser() : null;
+
             // Obtener valores por defecto desde POST
             $defaultValues = [];
             if (!empty($_POST['default_estado']))       $defaultValues['estado']       = (int)$_POST['default_estado'];
-            if (!empty($_POST['default_proveedor']))    $defaultValues['proveedor']    = (int)$_POST['default_proveedor'];
             if (!empty($_POST['default_moneda']))       $defaultValues['moneda']       = (int)$_POST['default_moneda'];
             if (!empty($_POST['default_vendedor']))     $defaultValues['vendedor']     = (int)$_POST['default_vendedor'];
             if (!empty($_POST['default_departamento'])) $defaultValues['departamento'] = trim($_POST['default_departamento']);
             if (!empty($_POST['default_municipio']))    $defaultValues['municipio']    = trim($_POST['default_municipio']);
+
+            // Proveedor por defecto según permisos del usuario
+            if ($esAdminImport) {
+                if (!empty($_POST['default_proveedor'])) {
+                    $defaultValues['proveedor'] = (int)$_POST['default_proveedor'];
+                }
+            } elseif ($puedeSelProvImport) {
+                if (!empty($_POST['default_proveedor'])) {
+                    $reqProv = (int)$_POST['default_proveedor'];
+                    if (!isProveedorAllowedForUser($reqProv)) {
+                        $msgProvErr = 'No tienes autorización para asignar el proveedor seleccionado.';
+                        if ($isAjax) {
+                            http_response_code(403);
+                            $sendJson(['success' => false, 'message' => $msgProvErr]);
+                        }
+                        if (ob_get_level()) ob_end_clean();
+                        set_flash('error', $msgProvErr);
+                        header('Location: ' . RUTA_URL . 'pedidos/listar');
+                        exit;
+                    }
+                    $defaultValues['proveedor'] = $reqProv;
+                }
+            } else {
+                // Switch desactivado: ignorar siempre $_POST['default_proveedor']
+                if ($fixedProvIdImport !== null && $fixedProvIdImport > 0) {
+                    $defaultValues['proveedor'] = $fixedProvIdImport;
+                }
+            }
+
             // Checkbox es_combo: solo viene en POST cuando está marcado (value="1").
             // Guardamos null = no forzar (respetar CSV o 0 por defecto del modelo).
             $defaultValues['es_combo'] = isset($_POST['default_es_combo']) ? 1 : null;
@@ -1861,6 +1937,7 @@ class PedidosController
             $autoCreateProducts = false;
 
             $forzarUbicacion = !empty($_POST['forzar_default_ubicacion']);
+            $forzarProveedorFijo = (!$esAdminImport && !$puedeSelProvImport && $fixedProvIdImport !== null && $fixedProvIdImport > 0);
 
             // Pre-aplicar valores por defecto a TODAS las filas ANTES de validar.
             // Así el validador ve el dato completo (ej: si el usuario eligió un
@@ -1882,8 +1959,12 @@ class PedidosController
                         $filaPreDefault['id_estado'] = $defaultValues['estado'];
                     }
 
-                    // Proveedor: default si no hay id_proveedor ni proveedor_nombre
-                    if (!empty($defaultValues['proveedor']) && 
+                    // Proveedor: si el usuario tiene proveedor fijo oculto, se fuerza en todas las filas
+                    // para impedir que la columna S del CSV lo evada.
+                    if ($forzarProveedorFijo) {
+                        $filaPreDefault['id_proveedor'] = $fixedProvIdImport;
+                        unset($filaPreDefault['proveedor_nombre']);
+                    } elseif (!empty($defaultValues['proveedor']) && 
                         empty($filaPreDefault['id_proveedor']) && 
                         empty($filaPreDefault['proveedor_nombre'])) {
                         $filaPreDefault['id_proveedor'] = $defaultValues['proveedor'];
@@ -1932,8 +2013,28 @@ class PedidosController
                 unset($filaPreDefault);
             }
 
-            // VALIDACIÓN COMPLETA
-            $validator = new CSVPedidoValidator();
+            // VALIDACIÓN COMPLETA (con control de proveedores según permisos del usuario)
+            if ($esAdminImport) {
+                $validator = new CSVPedidoValidator();
+            } elseif ($puedeSelProvImport) {
+                $validator = new CSVPedidoValidator([
+                    'allowedProveedorIds' => $allowedProvIdsImport,
+                    'allowEmptyProveedor' => false,
+                    'hideProviderCatalog' => true,
+                ]);
+            } elseif ($forzarProveedorFijo) {
+                $validator = new CSVPedidoValidator([
+                    'allowedProveedorIds' => [$fixedProvIdImport],
+                    'allowEmptyProveedor' => false,
+                    'hideProviderCatalog' => true,
+                ]);
+            } else {
+                $validator = new CSVPedidoValidator([
+                    'allowedProveedorIds' => null,
+                    'allowEmptyProveedor' => true,
+                    'hideProviderCatalog' => true,
+                ]);
+            }
             $resumenValidacion = $validator->validarLote($allRows);
 
             // Enriquecer filas con cobertura oficial MailAmericas SV (solo si el cliente/proveedor
@@ -1945,13 +2046,23 @@ class PedidosController
 
             // MODO PREVIEW: Retornar resumen sin insertar
             if ($isPreview) {
+                $previewDefaults = $defaultValues;
+                $primerasFilasPreview = array_slice($allRows, 0, 20);
+                if ($forzarProveedorFijo) {
+                    unset($previewDefaults['proveedor']);
+                    foreach ($primerasFilasPreview as &$fPrev) {
+                        unset($fPrev['id_proveedor'], $fPrev['proveedor_nombre']);
+                    }
+                    unset($fPrev);
+                }
+
                 $previewData = [
                     'success' => true,
                     'preview' => true,
                     'resumen' => $resumenValidacion,
-                    'primeras_filas' => array_slice($allRows, 0, 20),
+                    'primeras_filas' => $primerasFilasPreview,
                     'puede_importar' => $resumenValidacion['puede_importar'],
-                    'default_values' => $defaultValues,
+                    'default_values' => $previewDefaults,
                     'auto_create_products' => $autoCreateProducts
                 ];
 
@@ -2481,10 +2592,10 @@ class PedidosController
             exit;
         }
 
-        // Solo Admin o Proveedor pueden reasignar
-        if (!isAdmin() && !isProveedor()) {
+        // Solo Admin o usuarios autorizados a seleccionar proveedores pueden reasignar
+        if (!isAdmin() && !canSelectProveedor()) {
             http_response_code(403);
-            echo json_encode(['success' => false, 'message' => 'Acceso denegado.'], JSON_UNESCAPED_UNICODE);
+            echo json_encode(['success' => false, 'message' => 'No tienes permiso para seleccionar o reasignar proveedores.'], JSON_UNESCAPED_UNICODE);
             exit;
         }
 
@@ -2578,6 +2689,11 @@ class PedidosController
                     echo json_encode(['success' => false, 'message' => 'El proveedor seleccionado no existe en el sistema.'], JSON_UNESCAPED_UNICODE);
                     exit;
                 }
+                if (!isAdmin() && !isProveedorAllowedForUser((int)$proveedorGlobal)) {
+                    http_response_code(403);
+                    echo json_encode(['success' => false, 'message' => 'No tienes autorización para asignar el proveedor seleccionado.'], JSON_UNESCAPED_UNICODE);
+                    exit;
+                }
             }
 
             $stmtPed      = $db->prepare("SELECT id, id_cliente FROM pedidos WHERE numero_orden = :n LIMIT 1");
@@ -2602,6 +2718,10 @@ class PedidosController
                         $errores[] = 'Fila ' . ($idx + 2) . ": id_proveedor vacío o inválido (numero_orden: $numeroOrden)";
                         continue;
                     }
+                    if (!isAdmin() && !isProveedorAllowedForUser((int)$idProveedor)) {
+                        $errores[] = 'Fila ' . ($idx + 2) . ": no tienes autorización para asignar el proveedor ID {$idProveedor} (numero_orden: $numeroOrden)";
+                        continue;
+                    }
                 }
 
                 // Buscar pedido por numero_orden
@@ -2615,6 +2735,15 @@ class PedidosController
 
                 $pedidoId  = (int)$rowPed['id'];
                 $idCliente = (int)($rowPed['id_cliente'] ?? 0);
+
+                // Validar pertenencia del pedido para usuarios no-Admin
+                if (!isAdmin()) {
+                    $currentUidReas = (int)getCurrentUserId();
+                    if ($idCliente !== $currentUidReas) {
+                        $errores[] = 'Fila ' . ($idx + 2) . ": el pedido {$numeroOrden} no pertenece a tu cuenta";
+                        continue;
+                    }
+                }
 
                 // Actualizar — el modelo registra auditoría + historial automáticamente
                 try {

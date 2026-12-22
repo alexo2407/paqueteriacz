@@ -1006,6 +1006,31 @@ if (isset($ruta[0]) && $ruta[0] === 'usuarios' && $_SERVER['REQUEST_METHOD'] ===
             }
         }
 
+        require_once __DIR__ . '/../modelo/pedido.php';
+        $validProvIds = array_map('intval', array_column(PedidosModel::obtenerProveedores(), 'id'));
+        $puedeSelProv = isset($_POST['puede_seleccionar_proveedor']) ? 1 : 0;
+        $rawProvPermitidos = isset($_POST['proveedores_permitidos']) && is_array($_POST['proveedores_permitidos'])
+            ? $_POST['proveedores_permitidos']
+            : [];
+        $provPermitidos = array_values(array_unique(array_filter(array_map('intval', $rawProvPermitidos), static function ($v) use ($validProvIds) {
+            return $v > 0 && in_array($v, $validProvIds, true);
+        })));
+        $idProvFijo = ($puedeSelProv === 0 && !empty($_POST['id_proveedor_fijo']) && is_numeric($_POST['id_proveedor_fijo']))
+            ? (int)$_POST['id_proveedor_fijo']
+            : null;
+
+        if ($puedeSelProv === 1 && empty($provPermitidos)) {
+            set_flash('error', 'Debes seleccionar al menos un proveedor autorizado cuando activas "Permitir ver y seleccionar Proveedor".');
+            header('Location: ' . $redirectUrl);
+            exit;
+        }
+
+        if ($idProvFijo !== null && !in_array($idProvFijo, $validProvIds, true)) {
+            set_flash('error', 'El proveedor fijo seleccionado no es válido.');
+            header('Location: ' . $redirectUrl);
+            exit;
+        }
+
         $payload = [
             'nombre' => $nombre,
             'email' => $email,
@@ -1016,8 +1041,14 @@ if (isset($ruta[0]) && $ruta[0] === 'usuarios' && $_SERVER['REQUEST_METHOD'] ===
             'mostrar_tracking' => isset($_POST['mostrar_tracking']) ? 1 : 0,
             'puede_editar_pedidos' => isset($_POST['puede_editar_pedidos']) ? 1 : 0,
             'mostrar_informes' => isset($_POST['mostrar_informes']) ? 1 : 0,
+            'puede_seleccionar_proveedor' => $puedeSelProv,
+            'id_proveedor_fijo' => $idProvFijo,
             'roles' => $rolesSeleccionados
         ];
+
+        if ($puedeSelProv === 1) {
+            $payload['proveedores_permitidos'] = $provPermitidos;
+        }
 
         if (!empty($contrasena)) {
             $payload['contrasena'] = $contrasena;
