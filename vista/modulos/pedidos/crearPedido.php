@@ -36,8 +36,10 @@ try {
     $proveedores = [];
 }
 try {
-    $clientes = $pedidosController->obtenerClientes();
+    $puedeSeleccionarCliente = canSelectAnyCliente();
+    $clientes = $puedeSeleccionarCliente ? $pedidosController->obtenerClientes() : [];
 } catch (Exception $e) {
+    $puedeSeleccionarCliente = false;
     $clientes = [];
 }
 
@@ -337,32 +339,29 @@ try {
                                     <div class="col-md-4">
                                         <div class="mb-3">
                                             <label for="id_cliente" class="form-label">Cliente (Comercio)</label>
-                                            <?php
-                                            require_once __DIR__ . '/../../../utils/permissions.php';
-                                            
-                                            // PRE-SELECCIÓN (Sin Bloqueo)
-                                            // Si es Cliente estricto, pre-seleccionar su usuario, pero permitir cambiarlo si se desea
-                                            // (Segun solicitud "evitar auto asignación" forzada)
-                                            
-                                            $isStrictClient = isCliente() && !isSuperAdmin() && !isVendedor();
-                                            $prevClientId = $old_posted['id_cliente'] ?? '';
-                                            
-                                            // Pre-seleccionar si es cliente estricto y no hay valor previo
-                                            $selectedClient = ($isStrictClient && !$prevClientId) ? $_SESSION['user_id'] : $prevClientId;
-                                            ?>
-                                            
-                                            <select class="form-select select2-searchable" id="id_cliente" name="id_cliente" required data-placeholder="Buscar cliente...">
-                                                <option value="" disabled <?= !$selectedClient ? 'selected' : '' ?>>Selecciona un cliente</option>
-                                                <?php foreach ($clientes as $cli): ?>
-                                                    <option value="<?= $cli['id']; ?>" <?= ((int)$selectedClient === (int)$cli['id']) ? 'selected' : '' ?> >
-                                                        <?= htmlspecialchars($cli['nombre']); ?><?= isset($cli['email']) && $cli['email'] ? ' — ' . htmlspecialchars($cli['email']) : '' ?>
-                                                    </option>
-                                                <?php endforeach; ?>
-                                            </select>
-                                            <?php if (empty($clientes)): ?>
-                                                <div class="form-text text-warning">No hay clientes activos.</div>
+                                            <?php if ($puedeSeleccionarCliente): ?>
+                                                <?php
+                                                $prevClientId = $old_posted['id_cliente'] ?? '';
+                                                $selectedClient = $prevClientId;
+                                                ?>
+                                                <select class="form-select select2-searchable" id="id_cliente" name="id_cliente" required data-placeholder="Buscar cliente...">
+                                                    <option value="" disabled <?= !$selectedClient ? 'selected' : '' ?>>Selecciona un cliente</option>
+                                                    <?php foreach ($clientes as $cli): ?>
+                                                        <option value="<?= (int)$cli['id']; ?>" <?= ((int)$selectedClient === (int)$cli['id']) ? 'selected' : '' ?> >
+                                                            <?= htmlspecialchars($cli['nombre']); ?><?= isset($cli['email']) && $cli['email'] ? ' — ' . htmlspecialchars($cli['email']) : '' ?>
+                                                        </option>
+                                                    <?php endforeach; ?>
+                                                </select>
+                                                <?php if (empty($clientes)): ?>
+                                                    <div class="form-text text-warning">No hay clientes activos.</div>
+                                                <?php endif; ?>
+                                                <div class="invalid-feedback">Por favor, selecciona un cliente.</div>
+                                            <?php else: ?>
+                                                <?php $uidClienteFijo = (int)getCurrentUserId(); ?>
+                                                <input type="hidden" id="id_cliente" name="id_cliente" value="<?= $uidClienteFijo ?>">
+                                                <input type="text" class="form-control bg-light" value="<?= htmlspecialchars($_SESSION['nombre'] ?? 'Mi cuenta') ?>" disabled>
+                                                <div class="form-text text-muted"><i class="bi bi-lock-fill me-1"></i>Asignado automáticamente a tu cuenta</div>
                                             <?php endif; ?>
-                                            <div class="invalid-feedback">Por favor, selecciona un cliente.</div>
                                         </div>
                                     </div>
                                     <?php if ($puedeSeleccionarProveedor): ?>

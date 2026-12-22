@@ -66,8 +66,10 @@ try {
 }
 
 try {
-    $clientes = $pedidoController->obtenerClientes();
+    $puedeSeleccionarCliente = canSelectAnyCliente();
+    $clientes = $puedeSeleccionarCliente ? $pedidoController->obtenerClientes() : [];
 } catch (Exception $e) {
+    $puedeSeleccionarCliente = false;
     $clientes = [];
 }
 
@@ -390,27 +392,35 @@ $selectDisabledClient = $esCliente ? 'disabled' : ''; // Selects disabled are no
 
                                     <div class="col-md-6 mb-4">
                                         <label for="cliente" class="form-label fw-bold">Cliente (Opcional)</label>
-                                        <select class="form-control select2-searchable" id="cliente" name="id_cliente" style="pointer-events: none; background-color: #e9ecef;" tabindex="-1">
-                                            <!-- ... (existing logic for read-only customer) -->
-                                            <option value="">Sin Cliente asignado</option>
-                                            <?php 
-                                            // ... existing loop
-                                            $clienteExistenteEnLista = false;
-                                            foreach ($clientes as $cli): 
-                                                $selected = ((int)($pedido['id_cliente'] ?? 0) === (int)$cli['id']);
-                                                if ($selected) $clienteExistenteEnLista = true;
+                                        <?php if ($puedeSeleccionarCliente): ?>
+                                            <select class="form-control select2-searchable" id="cliente" name="id_cliente" style="pointer-events: none; background-color: #e9ecef;" tabindex="-1">
+                                                <option value="">Sin Cliente asignado</option>
+                                                <?php 
+                                                $clienteExistenteEnLista = false;
+                                                foreach ($clientes as $cli): 
+                                                    $selected = ((int)($pedido['id_cliente'] ?? 0) === (int)$cli['id']);
+                                                    if ($selected) $clienteExistenteEnLista = true;
+                                                ?>
+                                                    <option value="<?= (int)$cli['id'] ?>" <?= $selected ? 'selected' : '' ?>>
+                                                        <?= htmlspecialchars($cli['nombre']) ?><?= isset($cli['email']) && $cli['email'] ? ' — ' . htmlspecialchars($cli['email']) : '' ?>
+                                                    </option>
+                                                <?php endforeach; ?>
+                                                
+                                                <?php if (!$clienteExistenteEnLista && !empty($pedido['id_cliente'])): ?>
+                                                    <option value="<?= (int)$pedido['id_cliente'] ?>" selected>
+                                                        <?= htmlspecialchars($pedido['cliente_nombre'] ?? 'Cliente #' . $pedido['id_cliente']) ?> (Asignado)
+                                                    </option>
+                                                <?php endif; ?>
+                                            </select>
+                                        <?php else: ?>
+                                            <?php
+                                            $cliDisplayTxt = !empty($pedido['id_cliente'])
+                                                ? ($pedido['cliente_nombre'] ?? ('Cliente #' . $pedido['id_cliente']))
+                                                : 'Sin Cliente asignado';
                                             ?>
-                                                <option value="<?= $cli['id'] ?>" <?= $selected ? 'selected' : '' ?>>
-                                                    <?= htmlspecialchars($cli['nombre']) ?><?= isset($cli['email']) && $cli['email'] ? ' — ' . htmlspecialchars($cli['email']) : '' ?>
-                                                </option>
-                                            <?php endforeach; ?>
-                                            
-                                            <?php if (!$clienteExistenteEnLista && !empty($pedido['id_cliente'])): ?>
-                                                <option value="<?= $pedido['id_cliente'] ?>" selected>
-                                                    <?= htmlspecialchars($pedido['cliente_nombre'] ?? 'Cliente #' . $pedido['id_cliente']) ?> (Asignado)
-                                                </option>
-                                            <?php endif; ?>
-                                        </select>
+                                            <input type="hidden" id="cliente" name="id_cliente" value="<?= htmlspecialchars((string)($pedido['id_cliente'] ?? '')) ?>">
+                                            <input type="text" class="form-control bg-light" value="<?= htmlspecialchars($cliDisplayTxt) ?>" disabled>
+                                        <?php endif; ?>
                                     </div>
 
                                     <div class="col-md-6 mb-4">

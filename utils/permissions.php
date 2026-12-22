@@ -239,6 +239,17 @@ function canSelectAnyProveedor() {
 }
 
 /**
+ * Verifica si el usuario actual puede ver el listado completo de clientes
+ * y seleccionar a qué cliente asignar un pedido.
+ * Solo Administrador / SuperAdmin y Vendedor.
+ *
+ * @return bool
+ */
+function canSelectAnyCliente(): bool {
+    return isAdmin() || isSuperAdmin() || isVendedor();
+}
+
+/**
  * Verifica si el usuario actual puede ver un producto específico.
  * Admin ve todos, Proveedor solo los suyos.
  * 

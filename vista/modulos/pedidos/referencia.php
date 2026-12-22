@@ -21,8 +21,9 @@ try {
     $ctrl = new PedidosController();
     $db = (new Conexion())->conectar();
 
-    // Control de visibilidad de proveedores por usuario
+    // Control de visibilidad de proveedores y clientes por usuario
     $puedeSeleccionarProveedor = canSelectProveedor();
+    $puedeSeleccionarCliente   = canSelectAnyCliente();
 
     // Detectar si el usuario SOLO tiene rol Cliente (sin roles admin/vendedor)
     $rolesSession = $_SESSION['roles_nombres'] ?? [];
@@ -124,7 +125,7 @@ try {
                 </button>
             </li>
             <?php endif; ?>
-            <?php if (!$esCliente): ?>
+            <?php if ($puedeSeleccionarCliente): ?>
             <li class="nav-item" role="presentation">
                 <button class="nav-link" id="pills-clientes-tab" data-bs-toggle="pill" data-bs-target="#pills-clientes" type="button" role="tab">
                     <i class="bi bi-people"></i> Clientes
@@ -245,7 +246,7 @@ try {
             </div>
             <?php endif; ?>
 
-            <?php if (!$esCliente): ?>
+            <?php if ($puedeSeleccionarCliente): ?>
             <!-- CLIENTES -->
             <div class="tab-pane fade" id="pills-clientes" role="tabpanel">
                 <div class="card shadow-sm border-0">

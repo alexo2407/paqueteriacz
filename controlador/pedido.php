@@ -709,16 +709,15 @@ class PedidosController
 
         $currentUserId = $_SESSION['user_id'];
 
-        // 1. Validar ID Cliente
-        if ($idCliente) {
-            // Si viene un ID, solo validar que sea un Cliente válido
+        // 1. Validar ID Cliente (no-admin/no-vendedor siempre queda forzado a su propia cuenta)
+        if (!canSelectAnyCliente()) {
+            $idCliente = (int)getCurrentUserId();
+            if ($idCliente <= 0 || !PedidosModel::esCliente($idCliente)) {
+                $errores[] = "Tu cuenta no está habilitada para asignarse como Cliente en un pedido.";
+            }
+        } elseif ($idCliente) {
             if (!PedidosModel::esCliente($idCliente)) {
                 $errores[] = "El usuario seleccionado como Cliente no tiene el rol adecuado.";
-            }
-        } else {
-            // Si no viene cliente, intentar auto-asignar si soy cliente
-            if (isCliente() && !isSuperAdmin() && !isVendedor()) {
-                $idCliente = $currentUserId;
             }
         }
 
@@ -1310,6 +1309,9 @@ class PedidosController
             }
 
             // Control de selección y autorización de proveedor en edición
+            if (!canSelectAnyCliente()) {
+                unset($data['id_cliente'], $data['cliente']);
+            }
             if (!$isAdminUser) {
                 $hasProvSubmitted = (isset($data['id_proveedor']) && $data['id_proveedor'] !== '') ||
                                     (isset($data['proveedor']) && $data['proveedor'] !== '');
@@ -1937,6 +1939,7 @@ class PedidosController
             $autoCreateProducts = false;
 
             $forzarUbicacion = !empty($_POST['forzar_default_ubicacion']);
+            $puedeSelClienteImport = canSelectAnyCliente();
             $forzarProveedorFijo = (!$esAdminImport && !$puedeSelProvImport && $fixedProvIdImport !== null && $fixedProvIdImport > 0);
 
             // Pre-aplicar valores por defecto a TODAS las filas ANTES de validar.
@@ -1944,8 +1947,11 @@ class PedidosController
             // "Proveedor por defecto" en Opciones Avanzadas, esa intención se respeta).
             if (!empty($defaultValues)) {
                 foreach ($allRows as &$filaPreDefault) {
-                    // Cliente: default de sesión si no hay id_cliente ni cliente en el CSV
-                    if (!empty($defaultValues['id_cliente']) && 
+                    // Cliente: si no es Admin/Vendedor, forzar siempre el usuario en sesión
+                    if (!$puedeSelClienteImport) {
+                        $filaPreDefault['id_cliente'] = $defaultValues['id_cliente'];
+                        unset($filaPreDefault['cliente']);
+                    } elseif (!empty($defaultValues['id_cliente']) && 
                         empty($filaPreDefault['id_cliente']) && 
                         empty($filaPreDefault['cliente'])) {
                         $filaPreDefault['id_cliente'] = $defaultValues['id_cliente'];
