@@ -423,6 +423,10 @@ $roleIcons = [
                                 <div class="form-text small text-muted mt-1">
                                     Invisible para el usuario. Si seleccionas uno, se aplicará automáticamente en la importación CSV y al crear pedidos manuales mientras el selector permanezca desactivado.
                                 </div>
+                                <div id="aviso_cliente_sin_proveedor" class="alert alert-warning py-2 px-3 small mt-2 mb-0" style="display:none;">
+                                    <i class="bi bi-exclamation-triangle-fill me-1"></i>
+                                    Recuerda asignar un <strong>Proveedor fijo oculto</strong> (o activar el selector arriba) para que los pedidos de este nuevo cliente no queden sin proveedor.
+                                </div>
                             </div>
                         </div>
                         <?php endif; ?>
@@ -534,6 +538,36 @@ const selectProvPermCrear = document.getElementById('proveedores_permitidos');
 const btnSelAllProvCrear = document.getElementById('btnSelectAllProveedores');
 const btnClearProvCrear = document.getElementById('btnClearProveedores');
 
+const selectProvFijoCrear = document.getElementById('id_proveedor_fijo');
+const avisoCliSinProv = document.getElementById('aviso_cliente_sin_proveedor');
+
+function actualizarAvisoClienteSinProveedor() {
+    if (!avisoCliSinProv) return;
+    let tieneRolCliente = false;
+    let tieneRolAdmin = false;
+    document.querySelectorAll('.role-card').forEach(card => {
+        const cb = card.querySelector('input[type="checkbox"]');
+        const nameEl = card.querySelector('.role-name');
+        if (!cb || !nameEl || !cb.checked) return;
+        const rn = (nameEl.textContent || '').trim().toLowerCase();
+        if (rn === 'cliente') tieneRolCliente = true;
+        if (rn === 'administrador') tieneRolAdmin = true;
+    });
+    const switchOn = !!(switchSelProvCrear && switchSelProvCrear.checked);
+    const fijoVal = selectProvFijoCrear ? (selectProvFijoCrear.value || '').trim() : '';
+    avisoCliSinProv.style.display = (tieneRolCliente && !tieneRolAdmin && !switchOn && !fijoVal) ? 'block' : 'none';
+}
+
+document.querySelectorAll('.role-card input[type="checkbox"]').forEach(cb => {
+    cb.addEventListener('change', actualizarAvisoClienteSinProveedor);
+});
+if (selectProvFijoCrear) {
+    selectProvFijoCrear.addEventListener('change', actualizarAvisoClienteSinProveedor);
+    if (typeof $ !== 'undefined' && $.fn.select2) {
+        $(selectProvFijoCrear).on('select2:select select2:clear', actualizarAvisoClienteSinProveedor);
+    }
+}
+
 if (switchSelProvCrear && wrapperProvPermCrear && wrapperProvFijoCrear) {
     switchSelProvCrear.addEventListener('change', function() {
         if (this.checked) {
@@ -543,8 +577,10 @@ if (switchSelProvCrear && wrapperProvPermCrear && wrapperProvFijoCrear) {
             wrapperProvPermCrear.style.display = 'none';
             wrapperProvFijoCrear.style.display = 'block';
         }
+        actualizarAvisoClienteSinProveedor();
     });
 }
+actualizarAvisoClienteSinProveedor();
 
 if (btnSelAllProvCrear && selectProvPermCrear) {
     btnSelAllProvCrear.addEventListener('click', function() {
