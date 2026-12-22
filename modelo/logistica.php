@@ -6,6 +6,11 @@ require_once __DIR__ . '/auditoria.php';
 class LogisticaModel {
 
     /**
+     * Producto que debe ubicarse siempre al final (última columna de producto) en reportes Excel.
+     */
+    public const PRODUCTO_ID_SIEMPRE_ULTIMO = 152;
+
+    /**
      * Obtener notificaciones (cambios recientes) de los pedidos del usuario.
      * Se basa en la tabla auditoria_cambios unida con pedidos.
      * 
@@ -985,6 +990,29 @@ class LogisticaModel {
     }
 
     /**
+     * Ordena los productos de un pedido para que el producto configurado en
+     * PRODUCTO_ID_SIEMPRE_ULTIMO quede siempre al final (última columna de producto).
+     *
+     * @param  array $productos  Lista de productos con clave 'id_producto'
+     * @return array
+     */
+    public static function ordenarProductosParaExcel(array $productos): array
+    {
+        $otros      = [];
+        $especiales = [];
+
+        foreach ($productos as $prod) {
+            if ((int)($prod['id_producto'] ?? 0) === self::PRODUCTO_ID_SIEMPRE_ULTIMO) {
+                $especiales[] = $prod;
+            } else {
+                $otros[] = $prod;
+            }
+        }
+
+        return array_merge($otros, $especiales);
+    }
+
+    /**
      * Obtener productos de un conjunto de pedidos en una sola query (sin N+1).
      *
      * @param  int[] $pedidoIds  Array con los IDs de pedidos a consultar
@@ -997,7 +1025,7 @@ class LogisticaModel {
         try {
             $db  = (new Conexion())->conectar();
             $ph  = implode(',', array_fill(0, count($pedidoIds), '?'));
-            $sql = "SELECT pp.id_pedido, pr.nombre, pp.cantidad
+            $sql = "SELECT pp.id_pedido, pp.id_producto, pr.nombre, pp.cantidad
                     FROM pedidos_productos pp
                     INNER JOIN productos pr ON pr.id = pp.id_producto
                     WHERE pp.id_pedido IN ($ph)
@@ -1007,16 +1035,26 @@ class LogisticaModel {
             $stmt->execute(array_values($pedidoIds));
             $rows = $stmt->fetchAll(PDO::FETCH_ASSOC);
 
-            // Agrupar por pedido y concatenar "Nombre (xCant)"
+            // Agrupar por pedido y respetar orden especial para Excel
             $mapa = [];
             foreach ($rows as $r) {
-                $pid   = (int)$r['id_pedido'];
-                $texto = $r['nombre'] . ' (x' . (int)$r['cantidad'] . ')';
-                $mapa[$pid][] = $texto;
+                $pid = (int)$r['id_pedido'];
+                $mapa[$pid][] = [
+                    'id_producto' => (int)$r['id_producto'],
+                    'nombre'      => $r['nombre'],
+                    'cantidad'    => (int)$r['cantidad'],
+                ];
             }
 
-            // Convertir arrays a string
-            return array_map(fn($items) => implode(', ', $items), $mapa);
+            // Ordenar y convertir arrays a string "Nombre (xCant)"
+            return array_map(function ($items) {
+                $ordenados = self::ordenarProductosParaExcel($items);
+                $textos = array_map(
+                    fn($item) => $item['nombre'] . ' (x' . $item['cantidad'] . ')',
+                    $ordenados
+                );
+                return implode(', ', $textos);
+            }, $mapa);
 
         } catch (Exception $e) {
             error_log('Error obtenerProductosPorPedidos: ' . $e->getMessage());
@@ -1029,7 +1067,7 @@ class LogisticaModel {
      * Útil para generar columnas dinámicas en Excel.
      *
      * @param  int[] $pedidoIds
-     * @return array  Mapa [pedido_id => [['nombre' => string, 'cantidad' => int], ...]]
+     * @return array  Mapa [pedido_id => [['id_producto' => int, 'nombre' => string, 'cantidad' => int], ...]]
      */
     public static function obtenerProductosPorPedidosDetallado(array $pedidoIds): array
     {
@@ -1038,7 +1076,7 @@ class LogisticaModel {
         try {
             $db  = (new Conexion())->conectar();
             $ph  = implode(',', array_fill(0, count($pedidoIds), '?'));
-            $sql = "SELECT pp.id_pedido, pr.nombre, pp.cantidad
+            $sql = "SELECT pp.id_pedido, pp.id_producto, pr.nombre, pp.cantidad
                     FROM pedidos_productos pp
                     INNER JOIN productos pr ON pr.id = pp.id_producto
                     WHERE pp.id_pedido IN ($ph)
@@ -1052,9 +1090,14 @@ class LogisticaModel {
             foreach ($rows as $r) {
                 $pid = (int)$r['id_pedido'];
                 $mapa[$pid][] = [
-                    'nombre'   => $r['nombre'],
-                    'cantidad' => (int)$r['cantidad'],
+                    'id_producto' => (int)$r['id_producto'],
+                    'nombre'      => $r['nombre'],
+                    'cantidad'    => (int)$r['cantidad'],
                 ];
+            }
+
+            foreach ($mapa as $pid => $items) {
+                $mapa[$pid] = self::ordenarProductosParaExcel($items);
             }
 
             return $mapa;
