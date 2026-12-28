@@ -338,6 +338,8 @@ class PedidoApiController
      * Autocompletar campos de ubicación (país, depto, municipio, CP) desde CP o texto libre
      */
     private function autoCompletarDesdeCP(&$data) {
+        $idPaisFueExplicito = !empty($data['id_pais']) && is_numeric($data['id_pais']);
+
         // 0. Fallback: Si no viene codigo_postal pero sí postalCode, adoptarlo
         if (empty($data['codigo_postal']) && !empty($data['postalCode'])) {
             $data['codigo_postal'] = (string)$data['postalCode'];
@@ -345,26 +347,19 @@ class PedidoApiController
 
         require_once __DIR__ . '/../../services/AddressService.php';
 
-        // Si no viene id_pais, derivar desde la moneda (paises.id_moneda_local) o proveedor
+        // Si no viene id_pais, inferirlo por jerarquía geográfica, prefijo postal,
+        // país del proveedor/cliente o CP global (y moneda solo como último recurso no-USD).
         if (empty($data['id_pais'])) {
-            try {
-                $dbCp = (new Conexion())->conectar();
-                $monedaParaPais = !empty($data['id_moneda']) ? (int)$data['id_moneda'] : null;
-                if (!$monedaParaPais && !empty($data['id_proveedor'])) {
-                    $stMon = $dbCp->prepare("SELECT p.id_moneda_local FROM usuarios u INNER JOIN paises p ON p.id = u.id_pais WHERE u.id = :id LIMIT 1");
-                    $stMon->execute([':id' => (int)$data['id_proveedor']]);
-                    $monedaParaPais = (int)($stMon->fetchColumn() ?: 0) ?: null;
-                }
-                if ($monedaParaPais) {
-                    $stPais = $dbCp->prepare("SELECT id FROM paises WHERE id_moneda_local = :m LIMIT 1");
-                    $stPais->execute([':m' => $monedaParaPais]);
-                    $paisDerivado = (int)($stPais->fetchColumn() ?: 0) ?: null;
-                    if ($paisDerivado) {
-                        $data['id_pais'] = $paisDerivado;
-                    }
-                }
-            } catch (Exception $e) {
-                // silently continue
+            $paisInferido = AddressService::inferirIdPais([
+                'id_municipio'    => !empty($data['id_municipio']) && is_numeric($data['id_municipio']) ? (int)$data['id_municipio'] : null,
+                'id_departamento' => !empty($data['id_departamento']) && is_numeric($data['id_departamento']) ? (int)$data['id_departamento'] : null,
+                'codigo_postal'   => $data['codigo_postal'] ?? null,
+                'id_proveedor'    => !empty($data['id_proveedor']) && is_numeric($data['id_proveedor']) ? (int)$data['id_proveedor'] : (!empty($data['proveedor']) && is_numeric($data['proveedor']) ? (int)$data['proveedor'] : null),
+                'id_cliente'      => !empty($data['id_cliente']) && is_numeric($data['id_cliente']) ? (int)$data['id_cliente'] : (!empty($data['cliente']) && is_numeric($data['cliente']) ? (int)$data['cliente'] : null),
+                'id_moneda'       => !empty($data['id_moneda']) && is_numeric($data['id_moneda']) ? (int)$data['id_moneda'] : null,
+            ]);
+            if ($paisInferido) {
+                $data['id_pais'] = $paisInferido;
             }
         }
 
@@ -497,7 +492,7 @@ class PedidoApiController
                 if ($muni && !empty($muni['id_departamento'])) {
                     $data['id_departamento'] = (int)$muni['id_departamento'];
 
-                    if (empty($data['id_pais'])) {
+                    if (empty($data['id_pais']) || !$idPaisFueExplicito) {
                         $depto = DepartamentoModel::obtenerPorId((int)$muni['id_departamento']);
                         if ($depto && !empty($depto['id_pais'])) {
                             $data['id_pais'] = (int)$depto['id_pais'];
@@ -506,6 +501,15 @@ class PedidoApiController
                 }
             } catch (Exception $e) {
                 error_log("PedidoApiController::sincronizarJerarquiaMunicipio error: " . $e->getMessage());
+            }
+        } elseif (!empty($data['id_departamento']) && is_numeric($data['id_departamento']) && (empty($data['id_pais']) || !$idPaisFueExplicito)) {
+            try {
+                $depto = DepartamentoModel::obtenerPorId((int)$data['id_departamento']);
+                if ($depto && !empty($depto['id_pais'])) {
+                    $data['id_pais'] = (int)$depto['id_pais'];
+                }
+            } catch (Exception $e) {
+                error_log("PedidoApiController::sincronizarJerarquiaDepartamento error: " . $e->getMessage());
             }
         }
     }

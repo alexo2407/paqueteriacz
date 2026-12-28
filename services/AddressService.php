@@ -97,6 +97,156 @@ class AddressService {
     }
 
     /**
+     * Infiere el id_pais más confiable cuando no se especificó explícitamente,
+     * evitando asignar El Salvador (id=7) por defecto cuando la moneda es USD.
+     *
+     * Prioridad:
+     *  1. id_municipio -> departamentos.id_pais
+     *  2. id_departamento -> departamentos.id_pais
+     *  3. Prefijo postal explícito en codigo_postal (ej. PA7088 -> Panamá)
+     *  4. usuarios.id_pais del proveedor y luego del cliente
+     *  5. Búsqueda global única en codigos_postales
+     *  6. id_moneda solo como último recurso y nunca para USD / monedas compartidas
+     *
+     * @param array $context
+     * @return int|null
+     */
+    public static function inferirIdPais(array $context): ?int {
+        try {
+            $db = (new Conexion())->conectar();
+
+            // 1. Desde id_municipio
+            $idMunicipio = !empty($context['id_municipio']) && is_numeric($context['id_municipio'])
+                ? (int)$context['id_municipio']
+                : 0;
+            if ($idMunicipio > 0) {
+                $st = $db->prepare("
+                    SELECT d.id_pais
+                    FROM municipios m
+                    INNER JOIN departamentos d ON d.id = m.id_departamento
+                    WHERE m.id = :mid
+                      AND d.id_pais IS NOT NULL
+                    LIMIT 1
+                ");
+                $st->execute([':mid' => $idMunicipio]);
+                $paisMuni = (int)($st->fetchColumn() ?: 0);
+                if ($paisMuni > 0) {
+                    return $paisMuni;
+                }
+            }
+
+            // 2. Desde id_departamento
+            $idDepartamento = !empty($context['id_departamento']) && is_numeric($context['id_departamento'])
+                ? (int)$context['id_departamento']
+                : 0;
+            if ($idDepartamento > 0) {
+                $st = $db->prepare("
+                    SELECT id_pais
+                    FROM departamentos
+                    WHERE id = :did
+                      AND id_pais IS NOT NULL
+                    LIMIT 1
+                ");
+                $st->execute([':did' => $idDepartamento]);
+                $paisDepto = (int)($st->fetchColumn() ?: 0);
+                if ($paisDepto > 0) {
+                    return $paisDepto;
+                }
+            }
+
+            // 3. Prefijo postal explícito en codigo_postal (ej. PA7088, CR10101, UYU11000)
+            $cpRaw = (string)($context['codigo_postal'] ?? '');
+            $cpClean = strtoupper(str_replace([' ', '.'], '', trim($cpRaw)));
+            if ($cpClean !== '') {
+                $stPref = $db->query("
+                    SELECT id, prefijo_postal
+                    FROM paises
+                    WHERE prefijo_postal IS NOT NULL
+                      AND TRIM(prefijo_postal) <> ''
+                    ORDER BY LENGTH(TRIM(prefijo_postal)) DESC
+                ");
+                foreach ($stPref->fetchAll(PDO::FETCH_ASSOC) ?: [] as $rowPref) {
+                    $pref = strtoupper(trim((string)$rowPref['prefijo_postal']));
+                    $prefLen = strlen($pref);
+                    if (
+                        $pref !== '' &&
+                        strlen($cpClean) > $prefLen &&
+                        str_starts_with($cpClean, $pref) &&
+                        ctype_digit(substr($cpClean, $prefLen, 1))
+                    ) {
+                        return (int)$rowPref['id'];
+                    }
+                }
+            }
+
+            // 4. usuarios.id_pais del proveedor y luego del cliente
+            $userIds = [];
+            if (!empty($context['id_proveedor']) && is_numeric($context['id_proveedor'])) {
+                $userIds[] = (int)$context['id_proveedor'];
+            }
+            if (!empty($context['id_cliente']) && is_numeric($context['id_cliente'])) {
+                $userIds[] = (int)$context['id_cliente'];
+            }
+            if (!empty($userIds)) {
+                $stU = $db->prepare("
+                    SELECT id_pais
+                    FROM usuarios
+                    WHERE id = :uid
+                      AND id_pais IS NOT NULL
+                      AND id_pais > 0
+                    LIMIT 1
+                ");
+                foreach (array_unique($userIds) as $uid) {
+                    $stU->execute([':uid' => $uid]);
+                    $paisUsr = (int)($stU->fetchColumn() ?: 0);
+                    if ($paisUsr > 0) {
+                        return $paisUsr;
+                    }
+                }
+            }
+
+            // 5. Búsqueda global única en codigos_postales
+            if ($cpClean !== '') {
+                $stCp = $db->prepare("
+                    SELECT DISTINCT id_pais
+                    FROM codigos_postales
+                    WHERE codigo_postal = :cp
+                      AND activo = 1
+                      AND id_pais IS NOT NULL
+                    LIMIT 2
+                ");
+                $stCp->execute([':cp' => $cpClean]);
+                $paisesCp = $stCp->fetchAll(PDO::FETCH_COLUMN) ?: [];
+                if (count($paisesCp) === 1 && (int)$paisesCp[0] > 0) {
+                    return (int)$paisesCp[0];
+                }
+            }
+
+            // 6. id_moneda solo como último recurso y NUNCA para USD / monedas compartidas
+            $idMoneda = !empty($context['id_moneda']) && is_numeric($context['id_moneda'])
+                ? (int)$context['id_moneda']
+                : 0;
+            if ($idMoneda > 0 && $idMoneda !== 1) {
+                $stMon = $db->prepare("SELECT codigo FROM monedas WHERE id = :m LIMIT 1");
+                $stMon->execute([':m' => $idMoneda]);
+                $codMon = strtoupper(trim((string)($stMon->fetchColumn() ?: '')));
+                if ($codMon !== 'USD') {
+                    $stPM = $db->prepare("SELECT id FROM paises WHERE id_moneda_local = :m LIMIT 2");
+                    $stPM->execute([':m' => $idMoneda]);
+                    $paisesMon = $stPM->fetchAll(PDO::FETCH_COLUMN) ?: [];
+                    if (count($paisesMon) === 1 && (int)$paisesMon[0] > 0) {
+                        return (int)$paisesMon[0];
+                    }
+                }
+            }
+        } catch (Exception $e) {
+            error_log("AddressService::inferirIdPais error: " . $e->getMessage());
+        }
+
+        return null;
+    }
+
+    /**
      * Determina si la información de un código postal está incompleta
      */
     public static function isPartial($row) {

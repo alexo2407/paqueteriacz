@@ -44,6 +44,15 @@ class CodigosPostalesModel {
                     $data['id_departamento'] = (int)$depMuni;
                 }
             }
+            // Garantizar coherencia: el id_pais debe coincidir con el del departamento
+            if (!empty($data['id_departamento'])) {
+                $stmtD = $db->prepare("SELECT id_pais FROM departamentos WHERE id = :did LIMIT 1");
+                $stmtD->execute([':did' => (int)$data['id_departamento']]);
+                $paisDepto = $stmtD->fetchColumn();
+                if ($paisDepto) {
+                    $data['id_pais'] = (int)$paisDepto;
+                }
+            }
 
             $stmt = $db->prepare("INSERT INTO codigos_postales
                 (id_pais, codigo_postal, id_departamento, id_municipio, id_barrio, nombre_localidad, activo)
@@ -141,6 +150,15 @@ class CodigosPostalesModel {
                 $depMuni = $stmtM->fetchColumn();
                 if ($depMuni) {
                     $data['id_departamento'] = (int)$depMuni;
+                }
+            }
+            // Garantizar coherencia: el id_pais debe coincidir con el del departamento
+            if (!empty($data['id_departamento'])) {
+                $stmtD = $db->prepare("SELECT id_pais FROM departamentos WHERE id = :did LIMIT 1");
+                $stmtD->execute([':did' => (int)$data['id_departamento']]);
+                $paisDepto = $stmtD->fetchColumn();
+                if ($paisDepto) {
+                    $data['id_pais'] = (int)$paisDepto;
                 }
             }
 

@@ -976,18 +976,19 @@ class PedidosController
 
         // 3. Resolver Homologación de Código Postal
         $cpVal = $payload['codigo_postal'] ?? null;
-        // Si no hay id_pais, derivar desde la moneda (más confiable)
-        if (!$idPais && $moneda) {
-            try {
-                $dbCpForm = (new Conexion())->conectar();
-                $stPaisM = $dbCpForm->prepare("SELECT id FROM paises WHERE id_moneda_local = :m LIMIT 1");
-                $stPaisM->execute([':m' => (int)$moneda]);
-                $paisDerivado = (int)($stPaisM->fetchColumn() ?: 0) ?: null;
-                if ($paisDerivado) {
-                    $idPais = $paisDerivado;
-                    $payload['id_pais'] = $paisDerivado;
-                }
-            } catch (Exception $e) { /* silently continue */
+        // Si no hay id_pais, inferirlo de forma segura (sin asumir El Salvador para USD)
+        if (!$idPais) {
+            $paisDerivado = AddressService::inferirIdPais([
+                'id_municipio'    => is_numeric($idMunicipio) ? (int)$idMunicipio : null,
+                'id_departamento' => is_numeric($idDepartamento) ? (int)$idDepartamento : null,
+                'codigo_postal'   => $cpVal,
+                'id_proveedor'    => is_numeric($proveedor) ? (int)$proveedor : null,
+                'id_cliente'      => is_numeric($idCliente) ? (int)$idCliente : null,
+                'id_moneda'       => is_numeric($moneda) ? (int)$moneda : null,
+            ]);
+            if ($paisDerivado) {
+                $idPais = $paisDerivado;
+                $payload['id_pais'] = $paisDerivado;
             }
         }
         if ($idPais && $cpVal) {
@@ -1429,18 +1430,19 @@ class PedidosController
             // Integrar Homologación de Código Postal
             $cpVal = $data['codigo_postal'] ?? null;
             $idPais = $data['id_pais'] ?? null;
-            // Si no hay id_pais, derivar desde la moneda (más confiable)
-            if (!$idPais && !empty($data['moneda'])) {
-                try {
-                    $dbCpEdit = (new Conexion())->conectar();
-                    $stPaisM = $dbCpEdit->prepare("SELECT id FROM paises WHERE id_moneda_local = :m LIMIT 1");
-                    $stPaisM->execute([':m' => (int)$data['moneda']]);
-                    $paisDerivado = (int)($stPaisM->fetchColumn() ?: 0) ?: null;
-                    if ($paisDerivado) {
-                        $idPais = $paisDerivado;
-                        $data['id_pais'] = $paisDerivado;
-                    }
-                } catch (Exception $e) { /* silently continue */
+            // Si no hay id_pais, inferirlo de forma segura (sin asumir El Salvador para USD)
+            if (!$idPais) {
+                $paisDerivado = AddressService::inferirIdPais([
+                    'id_municipio'    => $idMuniEdit,
+                    'id_departamento' => $idDeptoEdit,
+                    'codigo_postal'   => $cpVal,
+                    'id_proveedor'    => $idProveedorEdit > 0 ? $idProveedorEdit : null,
+                    'id_cliente'      => $idClienteEdit > 0 ? $idClienteEdit : null,
+                    'id_moneda'       => !empty($data['moneda']) ? (int)$data['moneda'] : (!empty($pedidoAntes['id_moneda']) ? (int)$pedidoAntes['id_moneda'] : null),
+                ]);
+                if ($paisDerivado) {
+                    $idPais = $paisDerivado;
+                    $data['id_pais'] = $paisDerivado;
                 }
             }
             if ($idPais && $cpVal) {
