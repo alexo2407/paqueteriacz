@@ -81,10 +81,27 @@ try {
                   AND p2.activo = 1
                   AND r2.activo = 1
                   AND ped.id_proveedor = :id_usuario2
+
+                UNION
+
+                -- Caso 3: el usuario tiene pedidos despachados exitosamente hacia HL Express
+                SELECT 1
+                FROM pedidos ped3
+                INNER JOIN forwarding_log fl3 ON fl3.id_pedido = ped3.id
+                INNER JOIN forwarding_providers p3 ON p3.id = fl3.id_provider
+                WHERE p3.slug = 'hlexpress'
+                  AND p3.activo = 1
+                  AND fl3.status = 'success'
+                  AND (ped3.id_proveedor = :id_usuario3 OR ped3.id_cliente = :id_usuario4)
                 LIMIT 1
             ) sub
         ");
-        $stmtHl->execute([':id_usuario1' => (int)$userId, ':id_usuario2' => (int)$userId]);
+        $stmtHl->execute([
+            ':id_usuario1' => (int)$userId,
+            ':id_usuario2' => (int)$userId,
+            ':id_usuario3' => (int)$userId,
+            ':id_usuario4' => (int)$userId,
+        ]);
         $tieneHLExpress = (bool)$stmtHl->fetchColumn();
     }
 
@@ -3442,11 +3459,12 @@ include "vista/includes/header.php";
                             const btnDetalle = tr.querySelector('.btn-ver-detalle-novedad');
                             btnDetalle._destData = dest;
                             btnDetalle._shipId = shipId;
+                            btnDetalle._providerId = inc._provider_id || '';
                             btnDetalle.addEventListener('click', function(e) {
                                 e.preventDefault();
                                 const sid = this._shipId || this.getAttribute('data-shipment-id');
                                 const ord = this.getAttribute('data-order');
-                                abrirModalDetalleNovedad(sid, ord, this._destData);
+                                abrirModalDetalleNovedad(sid, ord, this._destData, this._providerId);
                             });
 
                             // Botón resolver novedad
@@ -3533,7 +3551,7 @@ include "vista/includes/header.php";
             };
 
             // Abrir modal de detalle completo de novedad e historial desde la API HL Express
-            window.abrirModalDetalleNovedad = function(shipmentId, orderNumber, fallbackDest) {
+            window.abrirModalDetalleNovedad = function(shipmentId, orderNumber, fallbackDest, providerId) {
                 const modalEl = document.getElementById('modalDetalleNovedadHL');
                 if (!modalEl) {
                     console.error('Modal #modalDetalleNovedadHL no encontrado en el DOM');
@@ -3572,7 +3590,8 @@ include "vista/includes/header.php";
                     return;
                 }
 
-                fetch(_baseUrl + 'logistica/consultarDetalleEnvioHLExpress/' + encodeURIComponent(shipmentId), {
+                const provQuery = providerId ? ('?provider_id=' + encodeURIComponent(providerId)) : '';
+                fetch(_baseUrl + 'logistica/consultarDetalleEnvioHLExpress/' + encodeURIComponent(shipmentId) + provQuery, {
                     headers: { 'X-Requested-With': 'XMLHttpRequest' }
                 })
                 .then(r => r.json())
@@ -3946,8 +3965,9 @@ include "vista/includes/header.php";
                         const fecha = s.created_at ? new Date(s.created_at).toLocaleDateString('es-PA',{day:'2-digit',month:'2-digit',year:'numeric'}) : '-';
                         const pdfUrl = s.guide_link ? (s.guide_link.startsWith('http') ? s.guide_link : hlBaseUrl + s.guide_link.replace(/^\//, '')) : null;
                         const tracking = s.tracking_number ?? s.order_number ?? '-';
+                        const providerId = s._provider_id ?? '';
                         const trackingHtml = pdfUrl
-                            ? `<button type="button" class="btn btn-link p-0 fw-semibold text-primary text-decoration-none" onclick="window.abrirGuiaPDF('${escE(pdfUrl)}','${escE(tracking)}')"><i class="bi bi-file-earmark-pdf-fill text-danger me-1"></i>${escE(tracking)}</button>`
+                            ? `<button type="button" class="btn btn-link p-0 fw-semibold text-primary text-decoration-none" onclick="window.abrirGuiaPDF('${escE(pdfUrl)}','${escE(tracking)}','${escE(providerId)}')"><i class="bi bi-file-earmark-pdf-fill text-danger me-1"></i>${escE(tracking)}</button>`
                             : `<span class="fw-semibold">${escE(tracking)}</span>`;
 
                         const cod = s.is_cod ? `<span class="badge bg-success-subtle text-success small">$${Number(s.total_cod||0).toLocaleString()}</span>` : '<span class="text-muted small">—</span>';
@@ -4153,10 +4173,12 @@ include "vista/includes/header.php";
             tabContent.appendChild(pane);
 
             // Función global para abrir el modal del PDF
-            window.abrirGuiaPDF = function(url, tracking) {
+            window.abrirGuiaPDF = function(url, tracking, providerId) {
                 document.getElementById('modalGuiaPDFTracking').textContent = tracking || 'Guía';
                 // Usamos el proxy seguro de nuestro backend para evitar bloqueo de X-Frame-Options y CORS
-                const proxyUrl = '<?= RUTA_URL ?>logistica/proxyGuiaPDF?url=' + encodeURIComponent(url);
+                let proxyUrl = '<?= RUTA_URL ?>logistica/proxyGuiaPDF?url=' + encodeURIComponent(url);
+                if (tracking) proxyUrl += '&tracking=' + encodeURIComponent(tracking);
+                if (providerId) proxyUrl += '&provider_id=' + encodeURIComponent(providerId);
                 document.getElementById('modalGuiaPDFLink').href = proxyUrl;
                 document.getElementById('modalGuiaPDFFrame').src = proxyUrl;
                 const modal = new bootstrap.Modal(document.getElementById('modalGuiaPDF'));
@@ -4527,8 +4549,11 @@ include "vista/includes/header.php";
                 }
                 // ────────────────────────────────────────────────────────────
 
-                // Necesitamos el ID del pedido — lo buscamos por número de orden via fetch local
-                fetch(_baseUrl + 'logistica/buscarPedidoPorOrden?numero_orden=' + encodeURIComponent(orderNumber), {
+                // Necesitamos el ID del pedido — lo buscamos por número de orden / shipment_id via fetch local
+                const shipmentId = document.getElementById('rnov_shipment_id')?.value.trim() || '';
+                let lookupUrl = _baseUrl + 'logistica/buscarPedidoPorOrden?numero_orden=' + encodeURIComponent(orderNumber);
+                if (shipmentId) lookupUrl += '&shipment_id=' + encodeURIComponent(shipmentId);
+                fetch(lookupUrl, {
 
                         headers: {
                             'X-Requested-With': 'XMLHttpRequest'

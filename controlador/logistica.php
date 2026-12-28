@@ -973,18 +973,17 @@ class LogisticaController {
             }
         }
 
-        // Obtener reglas HL Express activas para este usuario (para saber si el forwarding aplica)
-        // Solo necesitamos saber si tienen regla, no ejecutarla aquí.
-        $tieneReglaHL = false;
+        // Obtener clientes con regla HL Express activa (aplica tanto para Cliente como para Proveedor que atiende esos clientes)
+        $clientesConReglaHL = [];
         try {
-            $stmtHL = $db->prepare("
-                SELECT COUNT(*) FROM forwarding_rules r
+            $stmtHL = $db->query("
+                SELECT DISTINCT r.id_cliente FROM forwarding_rules r
                 INNER JOIN forwarding_providers p ON p.id = r.id_provider
                 WHERE p.slug = 'hlexpress' AND p.activo = 1 AND r.activo = 1
-                  AND r.id_cliente = :uid
             ");
-            $stmtHL->execute([':uid' => (int)$userId]);
-            $tieneReglaHL = (int)$stmtHL->fetchColumn() > 0;
+            foreach ($stmtHL->fetchAll(PDO::FETCH_COLUMN) ?: [] as $cid) {
+                $clientesConReglaHL[(int)$cid] = true;
+            }
         } catch (Exception $e) {
             // Silently continue
         }
@@ -1067,7 +1066,7 @@ class LogisticaController {
                 'code_city_actual' => $codeCityActual,
                 'code_city_nuevo'  => $codeCity,
                 'ya_enviado'       => $yaEnviado,
-                'forwarding_aplica'=> $tieneReglaHL,
+                'forwarding_aplica'=> isset($clientesConReglaHL[(int)($pedido['id_cliente'] ?? 0)]),
             ];
         }
 
@@ -1897,6 +1896,390 @@ class LogisticaController {
     }
 
     // ─────────────────────────────────────────────────────────────────────────
+    // HL Express: Helpers de aislamiento por usuario y cuenta
+    // ─────────────────────────────────────────────────────────────────────────
+
+    /**
+     * Determina si el usuario actual tiene permiso sobre un pedido de HL Express.
+     */
+    private function usuarioTieneAccesoPedidoHL(array $pedido, int $userId, bool $isAdmin): bool
+    {
+        if ($isAdmin) {
+            return true;
+        }
+        if ($userId <= 0) {
+            return false;
+        }
+        return ((int)($pedido['id_proveedor'] ?? 0) === $userId)
+            || ((int)($pedido['id_cliente'] ?? 0) === $userId);
+    }
+
+    /**
+     * Instancia HLExpressProvider a partir de una fila de forwarding_providers.
+     */
+    private function instanciarHLExpressDesdeRow(array $providerData): HLExpressProvider
+    {
+        require_once __DIR__ . '/../services/providers/HLExpressProvider.php';
+
+        $credentials   = json_decode($providerData['credentials']    ?? '{}', true) ?: [];
+        $defaultConfig = json_decode($providerData['default_config'] ?? '{}', true) ?: [];
+        $config = array_merge($defaultConfig, [
+            'auth_endpoint'  => $providerData['auth_endpoint']  ?? '/api/AccountApi',
+            'order_endpoint' => $providerData['order_endpoint'] ?? '/shipments',
+            'auth_method'    => $providerData['auth_method']    ?? 'api_key',
+        ]);
+
+        return new HLExpressProvider($providerData['base_url'], $credentials, $config);
+    }
+
+    /**
+     * Normaliza URLs o rutas relativas de guide_link de HL Express para compararlas
+     * sin depender del esquema (http/https), dominio ni encoding (%2F vs /).
+     */
+    private function normalizarRutaGuiaHL(string $url): string
+    {
+        $url = trim($url);
+        if ($url === '') {
+            return '';
+        }
+
+        if (str_starts_with($url, 'http://') || str_starts_with($url, 'https://')) {
+            $path  = (string)(parse_url($url, PHP_URL_PATH) ?? '');
+            $query = (string)(parse_url($url, PHP_URL_QUERY) ?? '');
+        } else {
+            $parts = explode('?', $url, 2);
+            $path  = $parts[0] ?? '';
+            $query = $parts[1] ?? '';
+        }
+
+        $normPath  = ltrim(rawurldecode($path), '/');
+        $normQuery = $query !== '' ? rawurldecode($query) : '';
+
+        return strtolower($normPath . ($normQuery !== '' ? '?' . $normQuery : ''));
+    }
+
+    /**
+     * Resuelve las cuentas HL Express activas que le corresponden al usuario y
+     * el índice de pedidos autorizados por cada id_provider.
+     *
+     * @return array{providers: array<int, array>, allowed_by_provider: array<int, array>}
+     */
+    private function obtenerContextoHLExpressUsuario(PDO $db, int $userId, bool $isAdmin): array
+    {
+        if ($isAdmin) {
+            $stmtProv = $db->query("SELECT * FROM forwarding_providers WHERE slug = 'hlexpress' AND activo = 1 ORDER BY id ASC");
+            $providers = [];
+            foreach ($stmtProv->fetchAll(PDO::FETCH_ASSOC) ?: [] as $row) {
+                $providers[(int)$row['id']] = $row;
+            }
+            return [
+                'providers'           => $providers,
+                'allowed_by_provider' => [],
+            ];
+        }
+
+        if ($userId <= 0) {
+            return [
+                'providers'           => [],
+                'allowed_by_provider' => [],
+            ];
+        }
+
+        $stmt = $db->prepare("
+            SELECT
+                fl.id_provider,
+                fl.id_pedido,
+                p.numero_orden,
+                p.numero_traking,
+                fl.external_order_id,
+                JSON_UNQUOTE(JSON_EXTRACT(fl.response_payload, '$.id')) AS hl_id,
+                JSON_UNQUOTE(JSON_EXTRACT(fl.response_payload, '$.tracking_number')) AS hl_tracking,
+                JSON_UNQUOTE(JSON_EXTRACT(fl.response_payload, '$.order_number')) AS hl_order_number
+            FROM forwarding_log fl
+            INNER JOIN forwarding_providers fp ON fp.id = fl.id_provider
+            INNER JOIN pedidos p ON p.id = fl.id_pedido
+            WHERE fp.slug = 'hlexpress'
+              AND fp.activo = 1
+              AND fl.status = 'success'
+              AND (p.id_proveedor = :uid1 OR p.id_cliente = :uid2)
+        ");
+        $stmt->execute([
+            ':uid1' => $userId,
+            ':uid2' => $userId,
+        ]);
+
+        $norm = static function ($value): string {
+            $v = strtoupper(trim((string)($value ?? '')));
+            return ($v === '' || $v === 'NULL') ? '' : $v;
+        };
+
+        $allowedByProvider = [];
+        foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) ?: [] as $row) {
+            $provId   = (int)$row['id_provider'];
+            $idPedido = (int)$row['id_pedido'];
+            if ($provId <= 0 || $idPedido <= 0) {
+                continue;
+            }
+
+            if (!isset($allowedByProvider[$provId])) {
+                $allowedByProvider[$provId] = [
+                    'hl_ids'            => [],
+                    'trackings'         => [],
+                    'hl_order_numbers'  => [],
+                    'raw_order_numbers' => [],
+                ];
+            }
+
+            $hlId    = $norm($row['hl_id'] ?? '');
+            $hlTrk   = $norm($row['hl_tracking'] ?? '');
+            $extId   = $norm($row['external_order_id'] ?? '');
+            $pedTrk  = $norm($row['numero_traking'] ?? '');
+            $hlOrd   = $norm($row['hl_order_number'] ?? '');
+            $rawOrd  = $norm(ltrim((string)($row['numero_orden'] ?? ''), '#'));
+
+            if ($hlId !== '') {
+                $allowedByProvider[$provId]['hl_ids'][$hlId] = $idPedido;
+            }
+            if ($extId !== '') {
+                $allowedByProvider[$provId]['trackings'][$extId] = $idPedido;
+                if (preg_match('/^[0-9A-F\-]{36}$/', $extId)) {
+                    $allowedByProvider[$provId]['hl_ids'][$extId] = $idPedido;
+                }
+            }
+            if ($hlTrk !== '') {
+                $allowedByProvider[$provId]['trackings'][$hlTrk] = $idPedido;
+            }
+            if ($pedTrk !== '') {
+                $allowedByProvider[$provId]['trackings'][$pedTrk] = $idPedido;
+            }
+            if ($hlOrd !== '') {
+                $allowedByProvider[$provId]['hl_order_numbers'][$hlOrd] = $idPedido;
+            }
+
+            // Fallback únicamente para filas legacy sin hl_id ni tracking/external_order_id
+            if ($hlId === '' && $hlTrk === '' && $extId === '' && $rawOrd !== '') {
+                $allowedByProvider[$provId]['raw_order_numbers'][$rawOrd] = $idPedido;
+            }
+        }
+
+        if (empty($allowedByProvider)) {
+            return [
+                'providers'           => [],
+                'allowed_by_provider' => [],
+            ];
+        }
+
+        $provIds = array_keys($allowedByProvider);
+        $ph = implode(',', array_fill(0, count($provIds), '?'));
+        $stmtProv = $db->prepare("SELECT * FROM forwarding_providers WHERE id IN ($ph) AND activo = 1 ORDER BY id ASC");
+        $stmtProv->execute($provIds);
+
+        $providers = [];
+        foreach ($stmtProv->fetchAll(PDO::FETCH_ASSOC) ?: [] as $row) {
+            $providers[(int)$row['id']] = $row;
+        }
+
+        return [
+            'providers'           => $providers,
+            'allowed_by_provider' => $allowedByProvider,
+        ];
+    }
+
+    /**
+     * Comprueba si un envío/novedad devuelto por HL Express pertenece al usuario
+     * y devuelve su id_pedido local o null si no está autorizado.
+     */
+    private function resolverPedidoAutorizadoDeItemHL(array $item, array $allowedSet, bool $isIncident = false): ?int
+    {
+        $ship = $isIncident ? ($item['shipment'] ?? $item) : $item;
+
+        $hlId = strtoupper(trim((string)($ship['id'] ?? $item['id'] ?? '')));
+        $trk  = strtoupper(trim((string)($ship['tracking_number'] ?? $item['tracking_number'] ?? '')));
+        $ord  = strtoupper(trim((string)($ship['order_number'] ?? $item['order_number'] ?? '')));
+
+        if ($hlId !== '' && isset($allowedSet['hl_ids'][$hlId])) {
+            return (int)$allowedSet['hl_ids'][$hlId];
+        }
+        if ($trk !== '' && isset($allowedSet['trackings'][$trk])) {
+            return (int)$allowedSet['trackings'][$trk];
+        }
+        if ($ord !== '' && isset($allowedSet['hl_order_numbers'][$ord])) {
+            return (int)$allowedSet['hl_order_numbers'][$ord];
+        }
+        if ($ord !== '' && !empty($allowedSet['raw_order_numbers'])) {
+            $ordNoHash = ltrim($ord, '#');
+            if (isset($allowedSet['raw_order_numbers'][$ordNoHash])) {
+                return (int)$allowedSet['raw_order_numbers'][$ordNoHash];
+            }
+            $ordNumeric = preg_replace('/^[A-Z]+(\d+)$/', '$1', $ordNoHash);
+            if ($ordNumeric !== '' && isset($allowedSet['raw_order_numbers'][$ordNumeric])) {
+                return (int)$allowedSet['raw_order_numbers'][$ordNumeric];
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * Consulta los envíos de HL Express autorizados para el usuario en sesión.
+     */
+    private function consultarEnviosHLExpressAutorizados(array $filtersBase): array
+    {
+        require_once __DIR__ . '/../modelo/conexion.php';
+        require_once __DIR__ . '/../utils/permissions.php';
+
+        $userId  = (int)($_SESSION['idUsuario'] ?? $_SESSION['user_id'] ?? 0);
+        $isAdmin = isSuperAdmin();
+
+        if (!$isAdmin && $userId <= 0) {
+            throw new Exception('Sesión no autorizada.', 401);
+        }
+
+        $db  = (new Conexion())->conectar();
+        $ctx = $this->obtenerContextoHLExpressUsuario($db, $userId, $isAdmin);
+
+        if (empty($ctx['providers'])) {
+            return [];
+        }
+
+        $items       = [];
+        $errors      = [];
+        $exitosos    = 0;
+        $totalProvs  = count($ctx['providers']);
+
+        foreach ($ctx['providers'] as $pid => $providerData) {
+            try {
+                $hlExpress  = $this->instanciarHLExpressDesdeRow($providerData);
+                $allowedSet = $ctx['allowed_by_provider'][$pid] ?? [];
+                $page       = 1;
+                $maxPages   = 5;
+
+                do {
+                    $apiFilters          = $filtersBase;
+                    $apiFilters['limit'] = 1000;
+                    $apiFilters['page']  = $page;
+
+                    $result   = $hlExpress->getShipmentsFiltered($apiFilters);
+                    $rows     = $result['data'] ?? [];
+                    $lastPage = max(1, (int)($result['last_page'] ?? 1));
+
+                    foreach ($rows as $s) {
+                        if (!is_array($s)) {
+                            continue;
+                        }
+                        $localPedidoId = null;
+                        if (!$isAdmin) {
+                            $localPedidoId = $this->resolverPedidoAutorizadoDeItemHL($s, $allowedSet, false);
+                            if ($localPedidoId === null) {
+                                continue;
+                            }
+                        }
+                        $s['_provider_id'] = (int)$pid;
+                        if ($localPedidoId !== null) {
+                            $s['_local_pedido_id'] = $localPedidoId;
+                        }
+                        $items[] = $s;
+                    }
+
+                    $page++;
+                } while ($page <= $lastPage && $page <= $maxPages);
+
+                $exitosos++;
+            } catch (Exception $e) {
+                $errors[] = ($providerData['nombre'] ?? "Proveedor #{$pid}") . ': ' . $e->getMessage();
+                error_log("consultarEnviosHLExpressAutorizados provider {$pid} error: " . $e->getMessage());
+            }
+        }
+
+        if ($exitosos === 0 && !empty($errors)) {
+            $msg = $totalProvs === 1 ? $errors[0] : implode(' | ', $errors);
+            throw new Exception($msg);
+        }
+
+        usort($items, static function (array $a, array $b): int {
+            return strcmp((string)($b['created_at'] ?? ''), (string)($a['created_at'] ?? ''));
+        });
+
+        return $items;
+    }
+
+    /**
+     * Consulta las novedades de HL Express autorizadas para el usuario en sesión.
+     */
+    private function consultarNovedadesHLExpressAutorizadas(array $filtersBase): array
+    {
+        require_once __DIR__ . '/../modelo/conexion.php';
+        require_once __DIR__ . '/../utils/permissions.php';
+
+        $userId  = (int)($_SESSION['idUsuario'] ?? $_SESSION['user_id'] ?? 0);
+        $isAdmin = isSuperAdmin();
+
+        if (!$isAdmin && $userId <= 0) {
+            throw new Exception('Sesión no autorizada.', 401);
+        }
+
+        $db  = (new Conexion())->conectar();
+        $ctx = $this->obtenerContextoHLExpressUsuario($db, $userId, $isAdmin);
+
+        if (empty($ctx['providers'])) {
+            return [];
+        }
+
+        $items      = [];
+        $errors     = [];
+        $exitosos   = 0;
+        $totalProvs = count($ctx['providers']);
+
+        foreach ($ctx['providers'] as $pid => $providerData) {
+            try {
+                $hlExpress  = $this->instanciarHLExpressDesdeRow($providerData);
+                $allowedSet = $ctx['allowed_by_provider'][$pid] ?? [];
+
+                $apiFilters          = $filtersBase;
+                $apiFilters['limit'] = 1000;
+                unset($apiFilters['page']);
+
+                $result = $hlExpress->getIncidentsFiltered($apiFilters);
+                $rows   = $result['data'] ?? [];
+
+                foreach ($rows as $inc) {
+                    if (!is_array($inc)) {
+                        continue;
+                    }
+                    $localPedidoId = null;
+                    if (!$isAdmin) {
+                        $localPedidoId = $this->resolverPedidoAutorizadoDeItemHL($inc, $allowedSet, true);
+                        if ($localPedidoId === null) {
+                            continue;
+                        }
+                    }
+                    $inc['_provider_id'] = (int)$pid;
+                    if ($localPedidoId !== null) {
+                        $inc['_local_pedido_id'] = $localPedidoId;
+                    }
+                    $items[] = $inc;
+                }
+
+                $exitosos++;
+            } catch (Exception $e) {
+                $errors[] = ($providerData['nombre'] ?? "Proveedor #{$pid}") . ': ' . $e->getMessage();
+                error_log("consultarNovedadesHLExpressAutorizadas provider {$pid} error: " . $e->getMessage());
+            }
+        }
+
+        if ($exitosos === 0 && !empty($errors)) {
+            $msg = $totalProvs === 1 ? $errors[0] : implode(' | ', $errors);
+            throw new Exception($msg);
+        }
+
+        usort($items, static function (array $a, array $b): int {
+            return strcmp((string)($b['created_at'] ?? ''), (string)($a['created_at'] ?? ''));
+        });
+
+        return $items;
+    }
+
+    // ─────────────────────────────────────────────────────────────────────────
     // HL Express: Listar, Exportar y Resolver Novedades (bulk)
     // ─────────────────────────────────────────────────────────────────────────
 
@@ -1907,75 +2290,136 @@ class LogisticaController {
      */
     public function buscarPedidoPorOrden() {
         require_once "modelo/pedido.php";
-        $numeroOrden = trim($_GET['numero_orden'] ?? '');
-        if (empty($numeroOrden)) {
-            header('Content-Type: application/json', true, 400);
-            echo json_encode(['success' => false, 'message' => 'Parámetro numero_orden requerido.']);
+        require_once __DIR__ . '/../modelo/conexion.php';
+        require_once __DIR__ . '/../utils/permissions.php';
+
+        $userId  = (int)($_SESSION['idUsuario'] ?? $_SESSION['user_id'] ?? 0);
+        $isAdmin = isSuperAdmin();
+        if (!$isAdmin && $userId <= 0) {
+            header('Content-Type: application/json', true, 401);
+            echo json_encode(['success' => false, 'message' => 'Sesión no autorizada.']);
             exit;
         }
-        $model  = new PedidosModel();
-        // Normalizar: quitar el # inicial si lo tiene (los datos demo lo incluyen)
-        $buscar  = ltrim($numeroOrden, '#');
-        $pedido  = $model->obtenerPedidoPorNumero($buscar);
-        if (!$pedido) {
-            // Intentar también con # (por si la BD lo guarda con prefijo)
-            $pedido = $model->obtenerPedidoPorNumero('#' . $buscar);
-        }
-        if (!$pedido && preg_match('/^[A-Za-z]+(\d+)$/', $buscar, $mMatch)) {
-            // Quitar prefijo alfanumérico propio de HL Express (ej. WPA241706612 -> 241706612)
-            $pedido = $model->obtenerPedidoPorNumero($mMatch[1]);
+
+        $numeroOrden = trim((string)($_GET['numero_orden'] ?? ''));
+        $shipmentId  = trim((string)($_GET['shipment_id'] ?? ''));
+        if ($numeroOrden === '' && $shipmentId === '') {
+            header('Content-Type: application/json', true, 400);
+            echo json_encode(['success' => false, 'message' => 'Parámetro numero_orden o shipment_id requerido.']);
+            exit;
         }
 
-        // Si no se encontró por numero_orden directo, intentar cruzando con forwarding_log.
-        // HL Express puede devolver el order_number con un prefijo propio (ej. "WCO2801")
-        // que no coincide con el numero_orden interno ("2801").
-        // Buscamos el pedido cuyo response_payload de forwarding contenga ese order_number,
-        // o bien cuyo numero_orden esté contenido al final del valor buscado.
-        if (!$pedido) {
+        $db     = (new Conexion())->conectar();
+        $pedido = null;
+
+        // 0. Prioridad: búsqueda exacta por shipment_id / external_order_id en forwarding_log de HL Express
+        if ($shipmentId !== '') {
             try {
-                $db = (new Conexion())->conectar();
-
-                // Estrategia 1: buscar en forwarding_log por order_number dentro del response_payload JSON
-                $stmt = $db->prepare(
-                    "SELECT p.id, p.numero_orden
-                     FROM forwarding_log fl
-                     JOIN pedidos p ON p.id = fl.id_pedido
-                     WHERE fl.status = 'success'
-                       AND JSON_UNQUOTE(JSON_EXTRACT(fl.response_payload, '$.order_number')) = :on
-                     LIMIT 1"
-                );
-                $stmt->execute([':on' => $buscar]);
-                $row = $stmt->fetch(PDO::FETCH_ASSOC);
-
-                if ($row) {
-                    $pedido = $model->obtenerPedidoPorNumero($row['numero_orden']);
+                $sqlSid = "
+                    SELECT p.id, p.numero_orden, p.id_proveedor, p.id_cliente
+                    FROM forwarding_log fl
+                    INNER JOIN forwarding_providers fp ON fp.id = fl.id_provider
+                    INNER JOIN pedidos p ON p.id = fl.id_pedido
+                    WHERE fp.slug = 'hlexpress'
+                      AND fl.status = 'success'
+                      AND (JSON_UNQUOTE(JSON_EXTRACT(fl.response_payload, '$.id')) = :sid1 OR fl.external_order_id = :sid2)
+                ";
+                $paramsSid = [':sid1' => $shipmentId, ':sid2' => $shipmentId];
+                if (!$isAdmin) {
+                    $sqlSid .= " AND (p.id_proveedor = :uid1 OR p.id_cliente = :uid2)";
+                    $paramsSid[':uid1'] = $userId;
+                    $paramsSid[':uid2'] = $userId;
                 }
-
-                // Estrategia 2: si el order_number de HL Express termina en el numero_orden interno
-                // (ej. "WCO2801" termina en "2801")
-                if (!$pedido) {
-                    $stmt2 = $db->prepare(
-                        "SELECT p.id, p.numero_orden
-                         FROM pedidos p
-                         JOIN forwarding_log fl ON fl.id_pedido = p.id
-                         WHERE fl.status = 'success'
-                           AND :on LIKE CONCAT('%', p.numero_orden)
-                         LIMIT 1"
-                    );
-                    $stmt2->execute([':on' => $buscar]);
-                    $row2 = $stmt2->fetch(PDO::FETCH_ASSOC);
-                    if ($row2) {
-                        $pedido = $model->obtenerPedidoPorNumero($row2['numero_orden']);
-                    }
-                }
+                $sqlSid .= " ORDER BY fl.id DESC LIMIT 1";
+                $stSid = $db->prepare($sqlSid);
+                $stSid->execute($paramsSid);
+                $pedido = $stSid->fetch(PDO::FETCH_ASSOC) ?: null;
             } catch (Exception $e) {
-                error_log('[buscarPedidoPorOrden] Fallback forwarding_log error: ' . $e->getMessage());
+                error_log('[buscarPedidoPorOrden] Lookup shipment_id error: ' . $e->getMessage());
+            }
+        }
+
+        // 1. Búsqueda por numero_orden respetando propiedad del pedido
+        if (!$pedido && $numeroOrden !== '') {
+            $buscar = ltrim($numeroOrden, '#');
+            $candidatos = [$buscar, '#' . $buscar];
+            if (preg_match('/^[A-Za-z]+(\d+)$/', $buscar, $mMatch)) {
+                $candidatos[] = $mMatch[1];
+            }
+            $candidatos = array_values(array_unique(array_filter($candidatos, static fn($v) => $v !== '')));
+
+            foreach ($candidatos as $cand) {
+                $sqlOrd = "SELECT p.id, p.numero_orden, p.id_proveedor, p.id_cliente FROM pedidos p WHERE p.numero_orden = :ord";
+                $paramsOrd = [':ord' => $cand];
+                if (!$isAdmin) {
+                    $sqlOrd .= " AND (p.id_proveedor = :uid1 OR p.id_cliente = :uid2)";
+                    $paramsOrd[':uid1'] = $userId;
+                    $paramsOrd[':uid2'] = $userId;
+                }
+                $sqlOrd .= " ORDER BY p.id DESC LIMIT 1";
+                $stOrd = $db->prepare($sqlOrd);
+                $stOrd->execute($paramsOrd);
+                $rowOrd = $stOrd->fetch(PDO::FETCH_ASSOC);
+                if ($rowOrd) {
+                    $pedido = $rowOrd;
+                    break;
+                }
+            }
+
+            // 2. Fallback en forwarding_log (con filtro de dueño cuando no es admin)
+            if (!$pedido) {
+                try {
+                    $sqlF1 = "
+                        SELECT p.id, p.numero_orden, p.id_proveedor, p.id_cliente
+                        FROM forwarding_log fl
+                        INNER JOIN forwarding_providers fp ON fp.id = fl.id_provider
+                        INNER JOIN pedidos p ON p.id = fl.id_pedido
+                        WHERE fp.slug = 'hlexpress'
+                          AND fl.status = 'success'
+                          AND JSON_UNQUOTE(JSON_EXTRACT(fl.response_payload, '$.order_number')) = :on
+                    ";
+                    $paramsF1 = [':on' => $buscar];
+                    if (!$isAdmin) {
+                        $sqlF1 .= " AND (p.id_proveedor = :uid1 OR p.id_cliente = :uid2)";
+                        $paramsF1[':uid1'] = $userId;
+                        $paramsF1[':uid2'] = $userId;
+                    }
+                    $sqlF1 .= " ORDER BY fl.id DESC LIMIT 1";
+                    $stmt = $db->prepare($sqlF1);
+                    $stmt->execute($paramsF1);
+                    $pedido = $stmt->fetch(PDO::FETCH_ASSOC) ?: null;
+
+                    if (!$pedido) {
+                        $sqlF2 = "
+                            SELECT p.id, p.numero_orden, p.id_proveedor, p.id_cliente
+                            FROM pedidos p
+                            INNER JOIN forwarding_log fl ON fl.id_pedido = p.id
+                            INNER JOIN forwarding_providers fp ON fp.id = fl.id_provider
+                            WHERE fp.slug = 'hlexpress'
+                              AND fl.status = 'success'
+                              AND :on LIKE CONCAT('%', p.numero_orden)
+                        ";
+                        $paramsF2 = [':on' => $buscar];
+                        if (!$isAdmin) {
+                            $sqlF2 .= " AND (p.id_proveedor = :uid1 OR p.id_cliente = :uid2)";
+                            $paramsF2[':uid1'] = $userId;
+                            $paramsF2[':uid2'] = $userId;
+                        }
+                        $sqlF2 .= " ORDER BY fl.id DESC LIMIT 1";
+                        $stmt2 = $db->prepare($sqlF2);
+                        $stmt2->execute($paramsF2);
+                        $pedido = $stmt2->fetch(PDO::FETCH_ASSOC) ?: null;
+                    }
+                } catch (Exception $e) {
+                    error_log('[buscarPedidoPorOrden] Fallback forwarding_log error: ' . $e->getMessage());
+                }
             }
         }
 
         if (!$pedido) {
+            $ref = $numeroOrden !== '' ? $numeroOrden : $shipmentId;
             header('Content-Type: application/json', true, 404);
-            echo json_encode(['success' => false, 'message' => "Pedido '{$numeroOrden}' no encontrado."]);
+            echo json_encode(['success' => false, 'message' => "Pedido '{$ref}' no encontrado o no pertenece a tu cuenta."]);
             exit;
         }
         header('Content-Type: application/json');
@@ -1996,29 +2440,11 @@ class LogisticaController {
             exit;
         }
 
-        require_once "modelo/forwarding.php";
-        require_once __DIR__ . '/../utils/permissions.php';
-        require_once __DIR__ . '/../services/providers/HLExpressProvider.php';
-
         try {
-            $providerData = ForwardingModel::obtenerProveedorPorSlug('hlexpress');
-            if (!$providerData) {
-                throw new Exception("Proveedor HL Express no configurado en la plataforma.");
-            }
-
-            $credentials   = json_decode($providerData['credentials']    ?? '{}', true) ?: [];
-            $defaultConfig = json_decode($providerData['default_config'] ?? '{}', true) ?: [];
-            $config = array_merge($defaultConfig, [
-                'auth_endpoint'  => $providerData['auth_endpoint']  ?? '/api/AccountApi',
-                'order_endpoint' => $providerData['order_endpoint'] ?? '/shipments',
-                'auth_method'    => $providerData['auth_method']    ?? 'api_key',
-            ]);
-
-            $hlExpress = new HLExpressProvider($providerData['base_url'], $credentials, $config);
+            $requestedPage  = max(1, (int)($_GET['page']  ?? 1));
+            $requestedLimit = min(50, max(10, (int)($_GET['limit'] ?? 20)));
 
             $filters = [];
-            $filters['page']     = max(1, (int)($_GET['page']     ?? 1));
-            $filters['limit']    = min(50, max(10, (int)($_GET['limit'] ?? 20)));
             if (!empty($_GET['is_solved']))       $filters['is_solved']       = $_GET['is_solved'];
             if (!empty($_GET['order_number']))    $filters['order_number']    = trim($_GET['order_number']);
             if (!empty($_GET['tracking_number'])) $filters['tracking_number'] = trim($_GET['tracking_number']);
@@ -2031,16 +2457,29 @@ class LogisticaController {
                 $filters['is_solved'] = 'No';
             }
 
-            $result = $hlExpress->getIncidentsFiltered($filters);
+            $allItems    = $this->consultarNovedadesHLExpressAutorizadas($filters);
+            $total       = count($allItems);
+            $lastPage    = max(1, (int)ceil($total / $requestedLimit));
+            $currentPage = min($requestedPage, $lastPage);
+            $paged       = array_slice($allItems, ($currentPage - 1) * $requestedLimit, $requestedLimit);
 
             if (ob_get_length()) ob_clean();
             header('Content-Type: application/json');
-            echo json_encode(['success' => true] + $result);
+            echo json_encode([
+                'success'      => true,
+                'data'         => array_values($paged),
+                'total'        => $total,
+                'current_page' => $currentPage,
+                'last_page'    => $lastPage,
+                'per_page'     => $requestedLimit,
+            ]);
             exit;
 
         } catch (Exception $e) {
             error_log("LogisticaController::listarNovedadesHLExpress error: " . $e->getMessage());
-            header('Content-Type: application/json', true, 500);
+            $httpCode = in_array((int)$e->getCode(), [401, 403], true) ? (int)$e->getCode() : 500;
+            if (ob_get_length()) ob_clean();
+            header('Content-Type: application/json', true, $httpCode);
             echo json_encode(['success' => false, 'message' => $e->getMessage()]);
             exit;
         }
@@ -2060,29 +2499,88 @@ class LogisticaController {
         ob_start();
 
         require_once "modelo/forwarding.php";
+        require_once __DIR__ . '/../modelo/conexion.php';
         require_once __DIR__ . '/../utils/permissions.php';
-        require_once __DIR__ . '/../services/providers/HLExpressProvider.php';
 
         try {
-            if (empty($shipmentId)) {
-                throw new Exception("ID de envío de HL Express no proporcionado.");
+            $shipmentId = trim((string)$shipmentId);
+            if ($shipmentId === '') {
+                throw new Exception("ID de envío de HL Express no proporcionado.", 400);
             }
 
-            $providerData = ForwardingModel::obtenerProveedorPorSlug('hlexpress');
-            if (!$providerData) {
-                throw new Exception("Proveedor HL Express no configurado en la plataforma.");
+            $userId  = (int)($_SESSION['idUsuario'] ?? $_SESSION['user_id'] ?? 0);
+            $isAdmin = isSuperAdmin();
+            if (!$isAdmin && $userId <= 0) {
+                throw new Exception("Sesión no autorizada.", 401);
             }
 
-            $credentials   = json_decode($providerData['credentials']    ?? '{}', true) ?: [];
-            $defaultConfig = json_decode($providerData['default_config'] ?? '{}', true) ?: [];
-            $config = array_merge($defaultConfig, [
-                'auth_endpoint'  => $providerData['auth_endpoint']  ?? '/api/AccountApi',
-                'order_endpoint' => $providerData['order_endpoint'] ?? '/shipments',
-                'auth_method'    => $providerData['auth_method']    ?? 'api_key',
-            ]);
+            $db = (new Conexion())->conectar();
+            $sql = "
+                SELECT fl.id_provider
+                FROM forwarding_log fl
+                INNER JOIN forwarding_providers fp ON fp.id = fl.id_provider
+                INNER JOIN pedidos p ON p.id = fl.id_pedido
+                WHERE fp.slug = 'hlexpress'
+                  AND fl.status = 'success'
+                  AND (JSON_UNQUOTE(JSON_EXTRACT(fl.response_payload, '$.id')) = :sid1 OR fl.external_order_id = :sid2)
+            ";
+            $params = [':sid1' => $shipmentId, ':sid2' => $shipmentId];
+            if (!$isAdmin) {
+                $sql .= " AND (p.id_proveedor = :uid1 OR p.id_cliente = :uid2)";
+                $params[':uid1'] = $userId;
+                $params[':uid2'] = $userId;
+            }
+            $sql .= " ORDER BY fl.id DESC LIMIT 1";
+            $stLog = $db->prepare($sql);
+            $stLog->execute($params);
+            $matchedProviderId = (int)($stLog->fetchColumn() ?: 0);
 
-            $hlExpress = new HLExpressProvider($providerData['base_url'], $credentials, $config);
-            $shipment = $hlExpress->getShipmentById($shipmentId);
+            $shipment = null;
+            if ($matchedProviderId > 0) {
+                $providerData = ForwardingModel::obtenerProveedorPorId($matchedProviderId);
+                if (!$providerData) {
+                    throw new Exception("Proveedor HL Express no configurado en la plataforma.");
+                }
+                $hlExpress = $this->instanciarHLExpressDesdeRow($providerData);
+                $shipment  = $hlExpress->getShipmentById($shipmentId);
+            } elseif (!$isAdmin) {
+                throw new Exception("No tienes permisos para consultar este envío de HL Express.", 403);
+            } else {
+                // SuperAdmin: si no está en forwarding_log, probar provider_id explícito y luego todas las cuentas activas
+                $hintProviderId = (int)($_GET['provider_id'] ?? 0);
+                $candidates = [];
+                if ($hintProviderId > 0) {
+                    $hintRow = ForwardingModel::obtenerProveedorPorId($hintProviderId);
+                    if ($hintRow && ($hintRow['slug'] ?? '') === 'hlexpress' && (int)($hintRow['activo'] ?? 0) === 1) {
+                        $candidates[$hintProviderId] = $hintRow;
+                    }
+                }
+                $stAll = $db->query("SELECT * FROM forwarding_providers WHERE slug = 'hlexpress' AND activo = 1 ORDER BY id ASC");
+                foreach ($stAll->fetchAll(PDO::FETCH_ASSOC) ?: [] as $row) {
+                    $rid = (int)$row['id'];
+                    if (!isset($candidates[$rid])) {
+                        $candidates[$rid] = $row;
+                    }
+                }
+                if (empty($candidates)) {
+                    throw new Exception("Proveedor HL Express no configurado en la plataforma.");
+                }
+                $lastErr = null;
+                foreach ($candidates as $candRow) {
+                    try {
+                        $hlExpress = $this->instanciarHLExpressDesdeRow($candRow);
+                        $shipment  = $hlExpress->getShipmentById($shipmentId);
+                        if (is_array($shipment) && !empty($shipment)) {
+                            break;
+                        }
+                    } catch (Exception $eCand) {
+                        $lastErr = $eCand;
+                    }
+                }
+                if ($shipment === null) {
+                    throw $lastErr ?? new Exception("No se encontró el envío en ninguna cuenta activa de HL Express.");
+                }
+            }
 
             // Extraer historial de estados y obtener el último evento registrado
             $history = $shipment['shipment_status_history'] ?? [];
@@ -2115,8 +2613,9 @@ class LogisticaController {
 
         } catch (Exception $e) {
             error_log("LogisticaController::consultarDetalleEnvioHLExpress error: " . $e->getMessage());
+            $httpCode = in_array((int)$e->getCode(), [400, 401, 403], true) ? (int)$e->getCode() : 500;
             if (ob_get_length()) ob_clean();
-            header('Content-Type: application/json', true, 500);
+            header('Content-Type: application/json', true, $httpCode);
             echo json_encode(['success' => false, 'message' => $e->getMessage()]);
             exit;
         }
@@ -2134,44 +2633,40 @@ class LogisticaController {
             exit;
         }
 
-        require_once "modelo/forwarding.php";
-        require_once __DIR__ . '/../utils/permissions.php';
-        require_once __DIR__ . '/../services/providers/HLExpressProvider.php';
-
         try {
-            $providerData = ForwardingModel::obtenerProveedorPorSlug('hlexpress');
-            if (!$providerData) {
-                throw new Exception("Proveedor HL Express no configurado en la plataforma.");
-            }
-
-            $credentials   = json_decode($providerData['credentials']    ?? '{}', true) ?: [];
-            $defaultConfig = json_decode($providerData['default_config'] ?? '{}', true) ?: [];
-            $config = array_merge($defaultConfig, [
-                'auth_endpoint'  => $providerData['auth_endpoint']  ?? '/api/AccountApi',
-                'order_endpoint' => $providerData['order_endpoint'] ?? '/shipments',
-                'auth_method'    => $providerData['auth_method']    ?? 'api_key',
-            ]);
-
-            $hlExpress = new HLExpressProvider($providerData['base_url'], $credentials, $config);
+            $requestedPage  = max(1, (int)($_GET['page']  ?? 1));
+            $requestedLimit = min(50, max(10, (int)($_GET['limit'] ?? 20)));
 
             $filters = [];
-            $filters['page']  = max(1, (int)($_GET['page']  ?? 1));
-            $filters['limit'] = min(50, max(10, (int)($_GET['limit'] ?? 20)));
             if (!empty($_GET['status_id']))       $filters['status_id']       = (int)$_GET['status_id'];
             if (!empty($_GET['tracking_number'])) $filters['tracking_number'] = trim($_GET['tracking_number']);
             if (!empty($_GET['order_number']))    $filters['order_number']    = trim($_GET['order_number']);
             if (!empty($_GET['start_date']))      $filters['start_date']      = trim($_GET['start_date']);
             if (!empty($_GET['end_date']))        $filters['end_date']        = trim($_GET['end_date']);
 
-            $result = $hlExpress->getShipmentsFiltered($filters);
+            $allItems    = $this->consultarEnviosHLExpressAutorizados($filters);
+            $total       = count($allItems);
+            $lastPage    = max(1, (int)ceil($total / $requestedLimit));
+            $currentPage = min($requestedPage, $lastPage);
+            $paged       = array_slice($allItems, ($currentPage - 1) * $requestedLimit, $requestedLimit);
 
+            if (ob_get_length()) ob_clean();
             header('Content-Type: application/json');
-            echo json_encode(['success' => true] + $result);
+            echo json_encode([
+                'success'      => true,
+                'data'         => array_values($paged),
+                'total'        => $total,
+                'current_page' => $currentPage,
+                'last_page'    => $lastPage,
+                'per_page'     => $requestedLimit,
+            ]);
             exit;
 
         } catch (Exception $e) {
             error_log("LogisticaController::listarEnviosHLExpress error: " . $e->getMessage());
-            header('Content-Type: application/json', true, 500);
+            $httpCode = in_array((int)$e->getCode(), [401, 403], true) ? (int)$e->getCode() : 500;
+            if (ob_get_length()) ob_clean();
+            header('Content-Type: application/json', true, $httpCode);
             echo json_encode(['success' => false, 'message' => $e->getMessage()]);
             exit;
         }
@@ -2185,36 +2680,20 @@ class LogisticaController {
         require_once "modelo/pedido.php";
         require_once "modelo/forwarding.php";
         require_once __DIR__ . '/../utils/permissions.php';
-        require_once __DIR__ . '/../services/providers/HLExpressProvider.php';
         require_once __DIR__ . '/../vendor/autoload.php';
 
         try {
-            $providerData = ForwardingModel::obtenerProveedorPorSlug('hlexpress');
-            if (!$providerData) throw new Exception("Proveedor HL Express no configurado.");
+            $isAdmin = isSuperAdmin();
+            $filters = [];
+            $filters['is_solved'] = !empty($_GET['is_solved']) ? trim($_GET['is_solved']) : 'No';
+            if (!empty($_GET['order_number']))    $filters['order_number']    = trim($_GET['order_number']);
+            if (!empty($_GET['tracking_number'])) $filters['tracking_number'] = trim($_GET['tracking_number']);
+            if (!empty($_GET['start_date']))      $filters['start_date']      = trim($_GET['start_date']);
+            if (!empty($_GET['end_date']))        $filters['end_date']        = trim($_GET['end_date']);
+            if (!empty($_GET['status_id']))       $filters['status_id']       = (int)$_GET['status_id'];
 
-            $credentials   = json_decode($providerData['credentials']    ?? '{}', true) ?: [];
-            $defaultConfig = json_decode($providerData['default_config'] ?? '{}', true) ?: [];
-            $config = array_merge($defaultConfig, [
-                'auth_endpoint'  => $providerData['auth_endpoint']  ?? '/api/AccountApi',
-                'order_endpoint' => $providerData['order_endpoint'] ?? '/api/Orders/OrderAndOrderDetail',
-                'auth_method'    => $providerData['auth_method']    ?? 'bearer_jwt',
-            ]);
-
-            $hlExpress = new HLExpressProvider($providerData['base_url'], $credentials, $config);
-
-            // Obtener TODAS las páginas de novedades sin resolver
-            $allIncidents = [];
-            $page = 1;
-            do {
-                $result = $hlExpress->getIncidentsFiltered([
-                    'is_solved' => 'No',
-                    'page'      => $page,
-                    'limit'     => 50,
-                ]);
-                $allIncidents = array_merge($allIncidents, $result['data'] ?? []);
-                $lastPage = $result['last_page'] ?? 1;
-                $page++;
-            } while ($page <= $lastPage && $page <= 20); // máximo 20 páginas / 1000 registros
+            $allIncidents = $this->consultarNovedadesHLExpressAutorizadas($filters);
+            $hlProvidersCache = [];
 
             // Crear spreadsheet
             $spreadsheet = new \PhpOffice\PhpSpreadsheet\Spreadsheet();
@@ -2268,15 +2747,20 @@ class LogisticaController {
                 $shipment = $inc['shipment'] ?? [];
                 $dest     = $shipment['shipment_destination'] ?? [];
 
-                // 1. Buscar pedido local por número de orden o por guía
-                $cleanOrd = ltrim($shipment['order_number'] ?? '', '#');
-                if (preg_match('/^[A-Za-z]+(\d+)$/', $cleanOrd, $mM)) $cleanOrd = $mM[1];
-                $pedLoc = (new PedidosModel())->obtenerPedidoPorNumero($cleanOrd);
-                if (!$pedLoc && !empty($shipment['tracking_number'])) {
-                    $pedLoc = (new PedidosModel())->obtenerPedidoPorTracking($shipment['tracking_number']);
-                }
-                if (!$pedLoc && !empty($shipment['order_number'])) {
-                    $pedLoc = (new PedidosModel())->obtenerPedidoPorNumero($shipment['order_number']);
+                // 1. Buscar pedido local autorizado (priorizar _local_pedido_id resuelto por forwarding_log)
+                $pedLoc = null;
+                if (!empty($inc['_local_pedido_id'])) {
+                    $pedLoc = (new PedidosModel())->obtenerPedidoPorId((int)$inc['_local_pedido_id']);
+                } elseif ($isAdmin) {
+                    $cleanOrd = ltrim($shipment['order_number'] ?? '', '#');
+                    if (preg_match('/^[A-Za-z]+(\d+)$/', $cleanOrd, $mM)) $cleanOrd = $mM[1];
+                    $pedLoc = (new PedidosModel())->obtenerPedidoPorNumero($cleanOrd);
+                    if (!$pedLoc && !empty($shipment['tracking_number'])) {
+                        $pedLoc = (new PedidosModel())->obtenerPedidoPorTracking($shipment['tracking_number']);
+                    }
+                    if (!$pedLoc && !empty($shipment['order_number'])) {
+                        $pedLoc = (new PedidosModel())->obtenerPedidoPorNumero($shipment['order_number']);
+                    }
                 }
 
                 // 2. Extraer Fecha de la Orden (Prioridad: local fecha_ingreso / created_at -> shipment created_at)
@@ -2335,11 +2819,21 @@ class LogisticaController {
 
                 if (empty($novedadMotivo) && !empty($shipment['id'])) {
                     try {
-                        $detHL = $hlExpress->getShipmentById($shipment['id']);
-                        $history = $detHL['shipment_status_history'] ?? [];
-                        if (is_array($history) && !empty($history)) {
-                            $lastH = end($history);
-                            $novedadMotivo = $lastH['shipment_return_reason']['name'] ?? $lastH['observations'] ?? '';
+                        $provIdRow = (int)($inc['_provider_id'] ?? 0);
+                        if ($provIdRow > 0) {
+                            if (!array_key_exists($provIdRow, $hlProvidersCache)) {
+                                $pRowCache = ForwardingModel::obtenerProveedorPorId($provIdRow);
+                                $hlProvidersCache[$provIdRow] = $pRowCache ? $this->instanciarHLExpressDesdeRow($pRowCache) : null;
+                            }
+                            $hlProvRow = $hlProvidersCache[$provIdRow];
+                            if ($hlProvRow) {
+                                $detHL = $hlProvRow->getShipmentById($shipment['id']);
+                                $history = $detHL['shipment_status_history'] ?? [];
+                                if (is_array($history) && !empty($history)) {
+                                    $lastH = end($history);
+                                    $novedadMotivo = $lastH['shipment_return_reason']['name'] ?? $lastH['observations'] ?? '';
+                                }
+                            }
                         }
                     } catch (Exception $eDet) {}
                 }
@@ -2610,10 +3104,118 @@ class LogisticaController {
         }
 
         require_once "modelo/forwarding.php";
-        require_once __DIR__ . '/../services/providers/HLExpressProvider.php';
+        require_once __DIR__ . '/../modelo/conexion.php';
+        require_once __DIR__ . '/../utils/permissions.php';
+
+        $userId  = (int)($_SESSION['idUsuario'] ?? $_SESSION['user_id'] ?? 0);
+        $isAdmin = isSuperAdmin();
+        if (!$isAdmin && $userId <= 0) {
+            http_response_code(403);
+            echo 'No autorizado.';
+            exit;
+        }
 
         try {
-            $providerData = ForwardingModel::obtenerProveedorPorSlug('hlexpress');
+            $db              = (new Conexion())->conectar();
+            $normalizedInput = $this->normalizarRutaGuiaHL($input);
+            $trackingHint    = trim((string)($_GET['tracking'] ?? ''));
+
+            // Extraer identificador del PDF (key o nombre de archivo) para acotar la búsqueda en SQL
+            $needle = '';
+            $decodedInput = rawurldecode($input);
+            if (preg_match('/([0-9a-f\-]{20,}\.pdf)/i', $decodedInput, $mPdf)) {
+                $needle = $mPdf[1];
+            } elseif (preg_match('/key=([^&]+)/i', $input, $mKey)) {
+                $needle = basename(rawurldecode($mKey[1]));
+            }
+
+            $sql = "
+                SELECT fl.id_provider,
+                       JSON_UNQUOTE(JSON_EXTRACT(fl.response_payload, '$.guide_link')) AS guide_link
+                FROM forwarding_log fl
+                INNER JOIN forwarding_providers fp ON fp.id = fl.id_provider
+                INNER JOIN pedidos p ON p.id = fl.id_pedido
+                WHERE fp.slug = 'hlexpress'
+                  AND fl.status = 'success'
+            ";
+            $params = [];
+            if (!$isAdmin) {
+                $sql .= " AND (p.id_proveedor = :uid1 OR p.id_cliente = :uid2)";
+                $params[':uid1'] = $userId;
+                $params[':uid2'] = $userId;
+            }
+            if ($needle !== '') {
+                $sql .= " AND fl.response_payload LIKE :needle";
+                $params[':needle'] = '%' . $needle . '%';
+            } elseif ($trackingHint !== '') {
+                $sql .= " AND (fl.external_order_id = :trk1 OR p.numero_traking = :trk2)";
+                $params[':trk1'] = $trackingHint;
+                $params[':trk2'] = $trackingHint;
+            }
+            $sql .= " ORDER BY fl.id DESC LIMIT 200";
+
+            $stMatch = $db->prepare($sql);
+            $stMatch->execute($params);
+
+            $matchedProviderId = 0;
+            foreach ($stMatch->fetchAll(PDO::FETCH_ASSOC) ?: [] as $row) {
+                $logGuide = (string)($row['guide_link'] ?? '');
+                if ($logGuide !== '' && $this->normalizarRutaGuiaHL($logGuide) === $normalizedInput) {
+                    $matchedProviderId = (int)$row['id_provider'];
+                    break;
+                }
+            }
+
+            // Reintento por tracking únicamente si el needle no coincidió por encoding distinto
+            if ($matchedProviderId === 0 && $needle !== '' && $trackingHint !== '') {
+                $sqlTrk = "
+                    SELECT fl.id_provider,
+                           JSON_UNQUOTE(JSON_EXTRACT(fl.response_payload, '$.guide_link')) AS guide_link
+                    FROM forwarding_log fl
+                    INNER JOIN forwarding_providers fp ON fp.id = fl.id_provider
+                    INNER JOIN pedidos p ON p.id = fl.id_pedido
+                    WHERE fp.slug = 'hlexpress'
+                      AND fl.status = 'success'
+                      AND (fl.external_order_id = :trk1 OR p.numero_traking = :trk2)
+                ";
+                $paramsTrk = [':trk1' => $trackingHint, ':trk2' => $trackingHint];
+                if (!$isAdmin) {
+                    $sqlTrk .= " AND (p.id_proveedor = :uid1 OR p.id_cliente = :uid2)";
+                    $paramsTrk[':uid1'] = $userId;
+                    $paramsTrk[':uid2'] = $userId;
+                }
+                $sqlTrk .= " ORDER BY fl.id DESC LIMIT 10";
+                $stTrk = $db->prepare($sqlTrk);
+                $stTrk->execute($paramsTrk);
+                foreach ($stTrk->fetchAll(PDO::FETCH_ASSOC) ?: [] as $row) {
+                    $logGuide = (string)($row['guide_link'] ?? '');
+                    if ($logGuide !== '' && $this->normalizarRutaGuiaHL($logGuide) === $normalizedInput) {
+                        $matchedProviderId = (int)$row['id_provider'];
+                        break;
+                    }
+                }
+            }
+
+            if ($matchedProviderId > 0) {
+                $providerData = ForwardingModel::obtenerProveedorPorId($matchedProviderId);
+            } elseif (!$isAdmin) {
+                http_response_code(403);
+                echo 'No tienes permisos para acceder a esta guía.';
+                exit;
+            } else {
+                $hintProviderId = (int)($_GET['provider_id'] ?? 0);
+                $providerData = null;
+                if ($hintProviderId > 0) {
+                    $hintRow = ForwardingModel::obtenerProveedorPorId($hintProviderId);
+                    if ($hintRow && ($hintRow['slug'] ?? '') === 'hlexpress') {
+                        $providerData = $hintRow;
+                    }
+                }
+                if (!$providerData) {
+                    $providerData = ForwardingModel::obtenerProveedorPorSlug('hlexpress');
+                }
+            }
+
             if (!$providerData) throw new Exception('Proveedor no configurado.');
 
             $credentials = json_decode($providerData['credentials'] ?? '{}', true) ?: [];
@@ -2679,25 +3281,9 @@ class LogisticaController {
      * Params: status_id, tracking_number, order_number, start_date, end_date
      */
     public function exportarEnviosExcel() {
-        require_once "modelo/forwarding.php";
-        require_once __DIR__ . '/../utils/permissions.php';
-        require_once __DIR__ . '/../services/providers/HLExpressProvider.php';
         require_once __DIR__ . '/../vendor/autoload.php';
 
         try {
-            $providerData = ForwardingModel::obtenerProveedorPorSlug('hlexpress');
-            if (!$providerData) throw new Exception("Proveedor HL Express no configurado.");
-
-            $credentials   = json_decode($providerData['credentials']    ?? '{}', true) ?: [];
-            $defaultConfig = json_decode($providerData['default_config'] ?? '{}', true) ?: [];
-            $config = array_merge($defaultConfig, [
-                'auth_endpoint'  => $providerData['auth_endpoint']  ?? '/api/AccountApi',
-                'order_endpoint' => $providerData['order_endpoint'] ?? '/shipments',
-                'auth_method'    => $providerData['auth_method']    ?? 'api_key',
-            ]);
-
-            $hlExpress = new HLExpressProvider($providerData['base_url'], $credentials, $config);
-
             // Construir filtros desde GET
             $filters = [];
             if (!empty($_GET['status_id']))       $filters['status_id']       = (int)$_GET['status_id'];
@@ -2705,7 +3291,6 @@ class LogisticaController {
             if (!empty($_GET['order_number']))    $filters['order_number']    = trim($_GET['order_number']);
             if (!empty($_GET['start_date']))      $filters['start_date']      = trim($_GET['start_date']);
             if (!empty($_GET['end_date']))        $filters['end_date']        = trim($_GET['end_date']);
-            $filters['limit'] = 50;
 
             // Mapa de estados HL Express
             $statusNames = [
@@ -2719,16 +3304,8 @@ class LogisticaController {
                 22=>'Devolución en Ruta', 23=>'Guía Indemnizada', 25=>'Abandono',
             ];
 
-            // Obtener TODAS las páginas con los filtros activos
-            $allShipments = [];
-            $page = 1;
-            do {
-                $filters['page'] = $page;
-                $result = $hlExpress->getShipmentsFiltered($filters);
-                $allShipments = array_merge($allShipments, $result['data'] ?? []);
-                $lastPage = $result['last_page'] ?? 1;
-                $page++;
-            } while ($page <= $lastPage && $page <= 20); // máx 20 páginas / 1000 registros
+            // Obtener todos los envíos autorizados para el usuario en sesión
+            $allShipments = $this->consultarEnviosHLExpressAutorizados($filters);
 
             // ── Crear Spreadsheet ─────────────────────────────────────────────
             $spreadsheet = new \PhpOffice\PhpSpreadsheet\Spreadsheet();
@@ -2883,8 +3460,13 @@ class LogisticaController {
             exit;
         }
 
-        $userId = $_SESSION['idUsuario'] ?? $_SESSION['user_id'] ?? 0;
+        $userId = (int)($_SESSION['idUsuario'] ?? $_SESSION['user_id'] ?? 0);
         $isAdminMasivo = isSuperAdmin();
+        if (!$isAdminMasivo && $userId <= 0) {
+            header('Content-Type: application/json', true, 401);
+            echo json_encode(['success' => false, 'message' => 'Sesión no autorizada.']);
+            exit;
+        }
 
         try {
             // Cargar el Excel
@@ -2920,19 +3502,8 @@ class LogisticaController {
                 exit;
             }
 
-            // Obtener proveedor HL Express
-            $providerData = ForwardingModel::obtenerProveedorPorSlug('hlexpress');
-            if (!$providerData) throw new Exception("Proveedor HL Express no configurado.");
-
-            $credentials   = json_decode($providerData['credentials']    ?? '{}', true) ?: [];
-            $defaultConfig = json_decode($providerData['default_config'] ?? '{}', true) ?: [];
-            $config = array_merge($defaultConfig, [
-                'auth_endpoint'  => $providerData['auth_endpoint']  ?? '/api/AccountApi',
-                'order_endpoint' => $providerData['order_endpoint'] ?? '/api/Orders/OrderAndOrderDetail',
-                'auth_method'    => $providerData['auth_method']    ?? 'bearer_jwt',
-            ]);
-
-            $hlExpress = new HLExpressProvider($providerData['base_url'], $credentials, $config);
+            $dbMasivo         = (new Conexion())->conectar();
+            $hlProvidersCache = [];
 
             $exitosos   = 0;
             $errores    = [];
@@ -2982,7 +3553,7 @@ class LogisticaController {
                     continue;
                 }
 
-                // Buscar pedido local
+                // Buscar pedido local respetando propiedad cuando no es SuperAdmin
                 $pedido = null;
                 $buscarOrden = '';
                 if (!empty($numeroOrden)) {
@@ -2991,24 +3562,81 @@ class LogisticaController {
                     if (preg_match('/^[A-Za-z]+(\d+)$/', $buscarOrden, $mMatch)) {
                         $cleanNumeric = $mMatch[1];
                     }
-                    $pedido = (new PedidosModel())->obtenerPedidoPorNumero($cleanNumeric);
-                    if (!$pedido) $pedido = (new PedidosModel())->obtenerPedidoPorNumero($buscarOrden);
-                    if (!$pedido) $pedido = (new PedidosModel())->obtenerPedidoPorNumero('#' . $buscarOrden);
+                    $candOrds = array_values(array_unique(array_filter([$cleanNumeric, $buscarOrden, '#' . $buscarOrden], static fn($v) => $v !== '')));
+                    foreach ($candOrds as $candOrd) {
+                        $sqlPed = "SELECT p.id FROM pedidos p WHERE p.numero_orden = :ord";
+                        $paramsPed = [':ord' => $candOrd];
+                        if (!$isAdminMasivo) {
+                            $sqlPed .= " AND (p.id_proveedor = :uid1 OR p.id_cliente = :uid2)";
+                            $paramsPed[':uid1'] = $userId;
+                            $paramsPed[':uid2'] = $userId;
+                        }
+                        $sqlPed .= " ORDER BY p.id DESC LIMIT 1";
+                        $stPed = $dbMasivo->prepare($sqlPed);
+                        $stPed->execute($paramsPed);
+                        $pidFound = (int)($stPed->fetchColumn() ?: 0);
+                        if ($pidFound > 0) {
+                            $pedido = (new PedidosModel())->obtenerPedidoPorId($pidFound);
+                            break;
+                        }
+                    }
                 }
                 if (!$pedido && !empty($guia)) {
-                    $pedido = (new PedidosModel())->obtenerPedidoPorTracking($guia);
+                    $sqlGuia = "SELECT p.id FROM pedidos p WHERE p.numero_traking = :trk";
+                    $paramsGuia = [':trk' => $guia];
+                    if (!$isAdminMasivo) {
+                        $sqlGuia .= " AND (p.id_proveedor = :uid1 OR p.id_cliente = :uid2)";
+                        $paramsGuia[':uid1'] = $userId;
+                        $paramsGuia[':uid2'] = $userId;
+                    }
+                    $sqlGuia .= " ORDER BY p.id DESC LIMIT 1";
+                    $stGuia = $dbMasivo->prepare($sqlGuia);
+                    $stGuia->execute($paramsGuia);
+                    $pidGuia = (int)($stGuia->fetchColumn() ?: 0);
+                    if ($pidGuia > 0) {
+                        $pedido = (new PedidosModel())->obtenerPedidoPorId($pidGuia);
+                    }
                 }
                 if (!$pedido && !empty($buscarOrden)) {
-                    // Buscar en forwarding_log
+                    // Buscar en forwarding_log de HL Express
                     try {
-                        $dbF = (new Conexion())->conectar();
-                        $stmtF = $dbF->prepare("SELECT id_pedido, response_payload FROM forwarding_log WHERE request_payload LIKE :o1 OR response_payload LIKE :o2 OR external_order_id = :o3 LIMIT 1");
-                        $stmtF->execute([':o1' => '%' . $buscarOrden . '%', ':o2' => '%' . $buscarOrden . '%', ':o3' => $buscarOrden]);
+                        $sqlF = "
+                            SELECT fl.id_pedido
+                            FROM forwarding_log fl
+                            INNER JOIN forwarding_providers fp ON fp.id = fl.id_provider
+                            INNER JOIN pedidos p ON p.id = fl.id_pedido
+                            WHERE fp.slug = 'hlexpress'
+                              AND fl.status = 'success'
+                              AND (fl.request_payload LIKE :o1 OR fl.response_payload LIKE :o2 OR fl.external_order_id = :o3)
+                        ";
+                        $paramsF = [':o1' => '%' . $buscarOrden . '%', ':o2' => '%' . $buscarOrden . '%', ':o3' => $buscarOrden];
+                        if (!$isAdminMasivo) {
+                            $sqlF .= " AND (p.id_proveedor = :uid1 OR p.id_cliente = :uid2)";
+                            $paramsF[':uid1'] = $userId;
+                            $paramsF[':uid2'] = $userId;
+                        }
+                        $sqlF .= " ORDER BY fl.id DESC LIMIT 1";
+                        $stmtF = $dbMasivo->prepare($sqlF);
+                        $stmtF->execute($paramsF);
                         $flogRow = $stmtF->fetch(PDO::FETCH_ASSOC);
                         if ($flogRow && !empty($flogRow['id_pedido'])) {
-                            $pedido = (new PedidosModel())->obtenerPedidoPorId($flogRow['id_pedido']);
+                            $pedido = (new PedidosModel())->obtenerPedidoPorId((int)$flogRow['id_pedido']);
                         }
                     } catch (Exception $eSearch) {}
+                }
+
+                // Verificar propiedad estricta: usuarios no-admin no pueden resolver pedidos inexistentes o ajenos
+                if (!$isAdminMasivo && (!$pedido || !$this->usuarioTieneAccesoPedidoHL($pedido, $userId, false))) {
+                    $msgNoPerm = "El pedido no existe o no pertenece a tu cuenta.";
+                    $errores[] = "Fila {$rowNum} ({$itemRef}): {$msgNoPerm}";
+                    $resultados[] = [
+                        'fila'   => $rowNum,
+                        'orden'  => $itemRef,
+                        'accion' => $accion,
+                        'estado' => 'error',
+                        'msg'    => $msgNoPerm,
+                    ];
+                    continue;
                 }
 
                 // Bloquear si el pedido local ya está entregado y el usuario no es Administrador
@@ -3021,6 +3649,55 @@ class LogisticaController {
                         'accion' => $accion,
                         'estado' => 'error',
                         'msg'    => $msgEntregado,
+                    ];
+                    continue;
+                }
+
+                // Obtener log exitoso de HL Express y validar que exista para no-admin
+                $log = ($pedido && !empty($pedido['id']))
+                    ? ForwardingModel::obtenerLogForwardingExitoso((int)$pedido['id'], 'hlexpress')
+                    : null;
+
+                if (!$isAdminMasivo && !$log) {
+                    $msgSinHL = "El pedido no tiene un envío registrado en HL Express.";
+                    $errores[] = "Fila {$rowNum} ({$itemRef}): {$msgSinHL}";
+                    $resultados[] = [
+                        'fila'   => $rowNum,
+                        'orden'  => $itemRef,
+                        'accion' => $accion,
+                        'estado' => 'error',
+                        'msg'    => $msgSinHL,
+                    ];
+                    continue;
+                }
+
+                // Resolver cuenta exacta de HL Express por id_provider (con cache)
+                $providerIdRow = (int)($log['id_provider'] ?? 0);
+                if ($providerIdRow > 0) {
+                    if (!array_key_exists($providerIdRow, $hlProvidersCache)) {
+                        $provRowItem = ForwardingModel::obtenerProveedorPorId($providerIdRow);
+                        $hlProvidersCache[$providerIdRow] = $provRowItem ? $this->instanciarHLExpressDesdeRow($provRowItem) : null;
+                    }
+                    $hlExpressRow = $hlProvidersCache[$providerIdRow];
+                } elseif ($isAdminMasivo) {
+                    if (!array_key_exists(0, $hlProvidersCache)) {
+                        $provRowFallback = ForwardingModel::obtenerProveedorPorSlug('hlexpress');
+                        $hlProvidersCache[0] = $provRowFallback ? $this->instanciarHLExpressDesdeRow($provRowFallback) : null;
+                    }
+                    $hlExpressRow = $hlProvidersCache[0];
+                } else {
+                    $hlExpressRow = null;
+                }
+
+                if (!$hlExpressRow) {
+                    $msgNoProv = "No se encontró una cuenta de HL Express configurada para este pedido.";
+                    $errores[] = "Fila {$rowNum} ({$itemRef}): {$msgNoProv}";
+                    $resultados[] = [
+                        'fila'   => $rowNum,
+                        'orden'  => $itemRef,
+                        'accion' => $accion,
+                        'estado' => 'error',
+                        'msg'    => $msgNoProv,
                     ];
                     continue;
                 }
@@ -3039,22 +3716,19 @@ class LogisticaController {
                 }
 
                 // 3. Extraer tracking de forwarding_log (del response_payload JSON)
-                if (empty($trackingNumber) && !empty($pedido['id'])) {
-                    $log = ForwardingModel::obtenerLogForwardingExitoso($pedido['id'], 'hlexpress');
-                    if ($log) {
-                        $dec = json_decode($log['response_payload'] ?? '{}', true);
-                        if (!empty($dec['tracking_number'])) {
-                            $trackingNumber = $dec['tracking_number'];
-                        } elseif (!empty($dec['external_order_id']) && !preg_match('/^[0-9a-f\-]{36}$/i', $dec['external_order_id'])) {
-                            $trackingNumber = $dec['external_order_id'];
-                        }
+                if (empty($trackingNumber) && $log) {
+                    $dec = json_decode($log['response_payload'] ?? '{}', true);
+                    if (!empty($dec['tracking_number'])) {
+                        $trackingNumber = $dec['tracking_number'];
+                    } elseif (!empty($dec['external_order_id']) && !preg_match('/^[0-9a-f\-]{36}$/i', $dec['external_order_id'])) {
+                        $trackingNumber = $dec['external_order_id'];
                     }
                 }
 
                 // 4. Si aún no lo tenemos, consultar dinámicamente a la API de HL Express por número de orden
                 if (empty($trackingNumber) && !empty($numeroOrden)) {
                     try {
-                        $searchHL = $hlExpress->getIncidentsFiltered(['order_number' => $numeroOrden, 'is_solved' => '']);
+                        $searchHL = $hlExpressRow->getIncidentsFiltered(['order_number' => $numeroOrden, 'is_solved' => '']);
                         if (!empty($searchHL['data'][0]['shipment']['tracking_number'])) {
                             $trackingNumber = $searchHL['data'][0]['shipment']['tracking_number'];
                         }
@@ -3103,7 +3777,7 @@ class LogisticaController {
                         'customer_destination_city_code' => $cityCode,
                     ];
 
-                    $hlExpress->solveReturn($payloadAPI);
+                    $hlExpressRow->solveReturn($payloadAPI);
 
                     // Actualizar estado local si existe pedido asociado
                     if ($pedido && !empty($pedido['id'])) {
@@ -3177,18 +3851,9 @@ class LogisticaController {
             exit;
         }
 
-        $userId = $_SESSION['idUsuario'] ?? $_SESSION['user_id'] ?? 0;
+        $userId = (int)($_SESSION['idUsuario'] ?? $_SESSION['user_id'] ?? 0);
         $isAdmin = isSuperAdmin();
-
-        $hasAccess = false;
-        if ($isAdmin) {
-            $hasAccess = true;
-        } else {
-            $isProveedor = isCliente();
-            $hasAccess = $isProveedor
-                ? ($pedido['id_proveedor'] == $userId)
-                : ($pedido['id_cliente']   == $userId);
-        }
+        $hasAccess = $this->usuarioTieneAccesoPedidoHL($pedido, $userId, $isAdmin);
 
         if (!$hasAccess) {
             header('Content-Type: application/json', true, 403);
@@ -3210,22 +3875,15 @@ class LogisticaController {
         $trackingNumber = $responseDecoded['tracking_number'] ?? $responseDecoded['order_number'] ?? null;
 
         try {
-            $providerData = ForwardingModel::obtenerProveedorPorSlug('hlexpress');
+            $provIdLog = (int)($log['id_provider'] ?? 0);
+            $providerData = $provIdLog > 0
+                ? ForwardingModel::obtenerProveedorPorId($provIdLog)
+                : ForwardingModel::obtenerProveedorPorSlug('hlexpress');
             if (!$providerData) {
                 throw new Exception("Proveedor HL Express no configurado en la plataforma.");
             }
 
-            require_once __DIR__ . '/../services/providers/HLExpressProvider.php';
-
-            $credentials = json_decode($providerData['credentials'] ?? '{}', true) ?: [];
-            $defaultConfig = json_decode($providerData['default_config'] ?? '{}', true) ?: [];
-            $config = array_merge($defaultConfig, [
-                'auth_endpoint'  => $providerData['auth_endpoint']  ?? '/api/AccountApi',
-                'order_endpoint' => $providerData['order_endpoint'] ?? '/api/Orders/OrderAndOrderDetail',
-                'auth_method'    => $providerData['auth_method']    ?? 'bearer_jwt',
-            ]);
-
-            $hlExpress = new HLExpressProvider($providerData['base_url'], $credentials, $config);
+            $hlExpress = $this->instanciarHLExpressDesdeRow($providerData);
 
             $shipmentData = null;
             $history = [];
@@ -3326,24 +3984,9 @@ class LogisticaController {
             exit;
         }
 
-        $userId = $_SESSION['idUsuario'] ?? $_SESSION['user_id'] ?? 0;
+        $userId = (int)($_SESSION['idUsuario'] ?? $_SESSION['user_id'] ?? 0);
         $isAdmin = isSuperAdmin();
-
-        $hasAccess = false;
-        if ($isAdmin) {
-            $hasAccess = true;
-        } else {
-            $isProveedor = isCliente();
-            if ($isProveedor) {
-                // Los usuarios con rol Proveedor pueden resolver cualquier novedad de HL Express
-                // ya que el tab Novedades muestra TODOS los pedidos de HL Express sin filtrar
-                // por propietario. La seguridad real la aplica la API de HL Express.
-                $hasAccess = true;
-            } else {
-                // Clientes: solo sus propios pedidos
-                $hasAccess = ($pedido['id_cliente'] == $userId);
-            }
-        }
+        $hasAccess = $this->usuarioTieneAccesoPedidoHL($pedido, $userId, $isAdmin);
 
         if (!$hasAccess) {
             header('Content-Type: application/json', true, 403);
@@ -3418,22 +4061,15 @@ class LogisticaController {
         }
 
         try {
-            $providerData = ForwardingModel::obtenerProveedorPorSlug('hlexpress');
+            $provIdLog = (int)($log['id_provider'] ?? 0);
+            $providerData = $provIdLog > 0
+                ? ForwardingModel::obtenerProveedorPorId($provIdLog)
+                : ForwardingModel::obtenerProveedorPorSlug('hlexpress');
             if (!$providerData) {
                 throw new Exception("Proveedor HL Express no configurado en la plataforma.");
             }
 
-            require_once __DIR__ . '/../services/providers/HLExpressProvider.php';
-
-            $credentials = json_decode($providerData['credentials'] ?? '{}', true) ?: [];
-            $defaultConfig = json_decode($providerData['default_config'] ?? '{}', true) ?: [];
-            $config = array_merge($defaultConfig, [
-                'auth_endpoint'  => $providerData['auth_endpoint']  ?? '/api/AccountApi',
-                'order_endpoint' => $providerData['order_endpoint'] ?? '/api/Orders/OrderAndOrderDetail',
-                'auth_method'    => $providerData['auth_method']    ?? 'bearer_jwt',
-            ]);
-
-            $hlExpress = new HLExpressProvider($providerData['base_url'], $credentials, $config);
+            $hlExpress = $this->instanciarHLExpressDesdeRow($providerData);
 
             // Armar el payload para la API externa con los campos exactos de HL Express
             $payloadAPI = [
@@ -3530,17 +4166,9 @@ class LogisticaController {
             exit;
         }
 
-        $userId  = $_SESSION['idUsuario'] ?? $_SESSION['user_id'] ?? 0;
+        $userId  = (int)($_SESSION['idUsuario'] ?? $_SESSION['user_id'] ?? 0);
         $isAdmin = isSuperAdmin();
-
-        // Misma lógica de acceso que resolverNovedad
-        $hasAccess = false;
-        if ($isAdmin) {
-            $hasAccess = true;
-        } else {
-            $isProveedor = isCliente();
-            $hasAccess   = $isProveedor ? true : ($pedido['id_cliente'] == $userId);
-        }
+        $hasAccess = $this->usuarioTieneAccesoPedidoHL($pedido, $userId, $isAdmin);
 
         if (!$hasAccess) {
             header('Content-Type: application/json', true, 403);
