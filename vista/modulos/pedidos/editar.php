@@ -189,7 +189,7 @@ $old_edit = $_SESSION['old_pedido_edit_' . $id_pedido] ?? null;
 if (isset($_SESSION['old_pedido_edit_' . $id_pedido])) unset($_SESSION['old_pedido_edit_' . $id_pedido]);
 if ($old_edit) {
     // override scalar values present in old edit
-    $fieldsToCopy = ['numero_orden','destinatario','telefono','correo','direccion','zona','codigo_postal','comentario','fecha_entrega','peso','unidad_peso','bultos','latitud','longitud','precio_local','precio_usd','precio_total_local','precio_total_usd','tasa_conversion_usd','id_pais','id_departamento','id_municipio','id_barrio','proveedor','moneda','vendedor','estado'];
+    $fieldsToCopy = ['numero_orden','destinatario','telefono','correo','direccion','zona','codigo_postal','code_city','comentario','fecha_entrega','peso','unidad_peso','bultos','latitud','longitud','precio_local','precio_usd','precio_total_local','precio_total_usd','tasa_conversion_usd','id_pais','id_departamento','id_municipio','id_barrio','proveedor','moneda','vendedor','estado'];
     foreach ($fieldsToCopy as $f) {
         if (isset($old_edit[$f])) $pedido[$f] = $old_edit[$f];
     }
@@ -316,6 +316,58 @@ if ($monedaLabel === '' && !empty($pedido['id_moneda']) && !empty($monedas)) {
         }
     }
 }
+
+// Detectar si el pedido/cliente tiene integración con HL Express para mostrar code_city
+$codeCityVal = trim((string)($pedido['code_city'] ?? ''));
+if ($codeCityVal === '0') {
+    $codeCityVal = '';
+}
+$tieneIntegracionHL = false;
+try {
+    $courierStrEdit = (string)($pedido['courier_service'] ?? '');
+    if (
+        (stripos($courierStrEdit, 'hl') !== false && stripos($courierStrEdit, 'express') !== false) ||
+        stripos($courierStrEdit, 'hlexpress') !== false
+    ) {
+        $tieneIntegracionHL = true;
+    } else {
+        require_once __DIR__ . '/../../../modelo/conexion.php';
+        $dbHlEdit = (new Conexion())->conectar();
+        $cidHlEdit = (int)($pedido['id_cliente'] ?? 0);
+        $pidHlEdit = (int)($pedido['id'] ?? $id_pedido);
+        $stHlEdit = $dbHlEdit->prepare("
+            SELECT 1 FROM (
+                SELECT 1
+                FROM forwarding_rules r
+                INNER JOIN forwarding_providers p ON p.id = r.id_provider
+                WHERE p.slug = 'hlexpress'
+                  AND p.activo = 1
+                  AND r.activo = 1
+                  AND r.id_cliente = :cid
+
+                UNION
+
+                SELECT 1
+                FROM forwarding_log fl
+                INNER JOIN forwarding_providers p2 ON p2.id = fl.id_provider
+                WHERE p2.slug = 'hlexpress'
+                  AND fl.id_pedido = :pid
+                LIMIT 1
+            ) sub
+            LIMIT 1
+        ");
+        $stHlEdit->execute([':cid' => $cidHlEdit, ':pid' => $pidHlEdit]);
+        $tieneIntegracionHL = (bool)$stHlEdit->fetchColumn();
+    }
+} catch (Throwable $eHlEdit) {
+    // Silently continue
+}
+$mostrarCodeCity = $tieneIntegracionHL || $isAdminUser || ($codeCityVal !== '');
+$aliasCourierEdit = getCourierAlias();
+$courierRealEdit  = !empty($pedido['courier_service']) ? $pedido['courier_service'] : 'HL Express';
+$courierBadgeEdit = !empty($aliasCourierEdit)
+    ? $aliasCourierEdit
+    : (getDisplayCourierName($courierRealEdit) ?: 'HL Express');
 
 ?>
 <style>
@@ -668,8 +720,9 @@ if ($monedaLabel === '' && !empty($pedido['id_moneda']) && !empty($monedas)) {
                                         <textarea class="form-control" id="direccion" name="direccion" rows="2" required><?= htmlspecialchars($pedido['direccion'] ?? '') ?></textarea>
                                     </div>
 
-                                    <!-- Fila 3: Código Postal y País -->
-                                    <div class="col-md-6 mb-3">
+                                    <!-- Fila 3: Código Postal, Código Ciudad (HL Express) y País -->
+                                    <?php $colUbicacionClass = $mostrarCodeCity ? 'col-md-4' : 'col-md-6'; ?>
+                                    <div class="<?= $colUbicacionClass ?> mb-3">
                                         <label for="codigo_postal" class="form-label fw-bold">Código Postal</label>
                                         <input type="text" class="form-control border-primary border-opacity-25" id="codigo_postal" name="codigo_postal" placeholder="Ej: 10101, 17008..." value="<?= htmlspecialchars($pedido['codigo_postal'] ?? '') ?>">
                                         <input type="hidden" name="id_codigo_postal" id="id_codigo_postal" value="<?= htmlspecialchars($pedido['id_codigo_postal'] ?? '') ?>">
@@ -685,7 +738,20 @@ if ($monedaLabel === '' && !empty($pedido['id_moneda']) && !empty($monedas)) {
                                             <?php endif; ?>
                                         </div>
                                     </div>
-                                    <div class="col-md-6 mb-3">
+                                    <?php if ($mostrarCodeCity): ?>
+                                    <div class="col-md-4 mb-3">
+                                        <label for="code_city" class="form-label fw-bold">
+                                            Código Ciudad
+                                            <span class="badge bg-info text-dark ms-1" title="Usado por <?= htmlspecialchars($courierBadgeEdit) ?> como city_dane_code"><?= htmlspecialchars($courierBadgeEdit) ?></span>
+                                        </label>
+                                        <input type="text" class="form-control border-info border-opacity-50" id="code_city" name="code_city" maxlength="30" placeholder="Ej: 100075966" value="<?= htmlspecialchars($codeCityVal) ?>">
+                                        <small class="text-muted d-block mt-1" style="font-size: 0.75rem;">Código numérico HL Express (<code>city_dane_code</code>, sin prefijo de país).</small>
+                                        <?php if ($tieneIntegracionHL && $codeCityVal === ''): ?>
+                                            <small class="text-warning d-block mt-1" style="font-size: 0.75rem;"><i class="bi bi-exclamation-triangle me-1"></i>Falta asignar el código de ciudad para generar la guía en HL Express.</small>
+                                        <?php endif; ?>
+                                    </div>
+                                    <?php endif; ?>
+                                    <div class="<?= $colUbicacionClass ?> mb-3">
                                         <label for="id_pais" class="form-label fw-bold">País</label>
                                         <select class="form-select select2-searchable" id="id_pais" name="id_pais">
                                             <option value="">Selecciona</option>

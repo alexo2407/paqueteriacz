@@ -1303,7 +1303,10 @@ class PedidosController
             try {
                 require_once __DIR__ . '/../modelo/pedido.php';
                 $pedidoAntes   = PedidosModel::obtenerPedidoPorId((int)$data['id_pedido']);
-                $codeCityAntes = trim($pedidoAntes['code_city'] ?? '');
+                $codeCityAntes = trim((string)($pedidoAntes['code_city'] ?? ''));
+                if ($codeCityAntes === '0') {
+                    $codeCityAntes = '';
+                }
             } catch (Throwable $e) {
                 // Silently continue — no bloquear la edición por esto
             }
@@ -1360,6 +1363,68 @@ class PedidosController
                 $idMuniEdit,
                 is_array($pedidoAntes) ? $pedidoAntes : []
             );
+
+            // Normalizar code_city (sin prefijo de país; '0' equivale a vacío)
+            if (isset($data['code_city'])) {
+                $data['code_city'] = trim((string)$data['code_city']);
+                if ($data['code_city'] === '0') {
+                    $data['code_city'] = '';
+                }
+            }
+
+            // Respaldo seguro para HL Express: si code_city está vacío y se ingresó un código numérico
+            // de ciudad (7-10 dígitos, ej. 100075966) en codigo_postal, copiarlo crudo ANTES de
+            // AddressService::normalizarCP() para que no reciba prefijo de país.
+            $cpRawAntesNorm = trim((string)($data['codigo_postal'] ?? ''));
+            if (
+                ($data['code_city'] ?? '') === '' &&
+                $codeCityAntes === '' &&
+                preg_match('/^\d{7,10}$/', $cpRawAntesNorm)
+            ) {
+                $aplicaHLEdit = false;
+                $courierEditCheck = (string)($data['courier_service'] ?? ($pedidoAntes['courier_service'] ?? ''));
+                if (
+                    (stripos($courierEditCheck, 'hl') !== false && stripos($courierEditCheck, 'express') !== false) ||
+                    stripos($courierEditCheck, 'hlexpress') !== false
+                ) {
+                    $aplicaHLEdit = true;
+                } else {
+                    try {
+                        $dbHlCheck = (new Conexion())->conectar();
+                        $stHlCheck = $dbHlCheck->prepare("
+                            SELECT 1 FROM (
+                                SELECT 1
+                                FROM forwarding_rules r
+                                INNER JOIN forwarding_providers p ON p.id = r.id_provider
+                                WHERE p.slug = 'hlexpress'
+                                  AND p.activo = 1
+                                  AND r.activo = 1
+                                  AND r.id_cliente = :cid
+
+                                UNION
+
+                                SELECT 1
+                                FROM forwarding_log fl
+                                INNER JOIN forwarding_providers p2 ON p2.id = fl.id_provider
+                                WHERE p2.slug = 'hlexpress'
+                                  AND fl.id_pedido = :pid
+                                LIMIT 1
+                            ) sub
+                            LIMIT 1
+                        ");
+                        $stHlCheck->execute([
+                            ':cid' => $idClienteEdit,
+                            ':pid' => (int)$data['id_pedido'],
+                        ]);
+                        $aplicaHLEdit = (bool)$stHlCheck->fetchColumn();
+                    } catch (Throwable $eHlCheck) {
+                        // Silently continue
+                    }
+                }
+                if ($aplicaHLEdit) {
+                    $data['code_city'] = $cpRawAntesNorm;
+                }
+            }
 
             // Integrar Homologación de Código Postal
             $cpVal = $data['codigo_postal'] ?? null;
@@ -1440,16 +1505,19 @@ class PedidosController
             // Llama al modelo para actualizar el pedido
             $resultado = PedidosModel::actualizarPedido($data);
 
-            // TRIGGER FORWARDING DIFERIDO: si code_city pasó de vacío a lleno, disparar el envío a HL Express
+            // TRIGGER FORWARDING DIFERIDO: si code_city tiene valor válido y cambió, disparar evaluación de envío a HL Express
             if ($resultado && defined('FORWARDING_ENABLED') && FORWARDING_ENABLED) {
-                $codeCityNuevo = trim($data['code_city'] ?? '');
-                if (!empty($codeCityNuevo) && empty($codeCityAntes)) {
+                $codeCityNuevo = trim((string)($data['code_city'] ?? ''));
+                if ($codeCityNuevo === '0') {
+                    $codeCityNuevo = '';
+                }
+                if ($codeCityNuevo !== '' && $codeCityNuevo !== $codeCityAntes) {
                     try {
                         require_once __DIR__ . '/../services/ForwardingService.php';
                         require_once __DIR__ . '/../modelo/forwarding.php';
-                        $fwdClienteId = (int)($pedidoAntes['id_cliente'] ?? 0);
+                        $fwdClienteId = $idClienteEdit > 0 ? $idClienteEdit : (int)($pedidoAntes['id_cliente'] ?? 0);
                         if ($fwdClienteId > 0) {
-                            error_log("guardarEdicion: disparando forwarding diferido (code_city asignado) para pedido {$data['id_pedido']}.");
+                            error_log("guardarEdicion: disparando forwarding diferido (code_city asignado/actualizado) para pedido {$data['id_pedido']}.");
                             ForwardingService::evaluarYReenviar((int)$data['id_pedido'], $fwdClienteId);
                         }
                     } catch (Exception $fwdEx) {
