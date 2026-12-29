@@ -8,6 +8,8 @@
 require_once __DIR__ . '/../../../config/config.php';
 require_once __DIR__ . '/../../../utils/session.php';
 require_once __DIR__ . '/../../../utils/permissions.php';
+require_once __DIR__ . '/../../../utils/Logger.php';
+require_once __DIR__ . '/../../../helpers/order_zona_helper.php';
 require_once __DIR__ . '/../../../modelo/conexion.php';
 
 start_secure_session();
@@ -175,16 +177,39 @@ $sqlPedidos = "
         p.telefono,
         p.direccion,
         p.zona,
+        p.id_pais,
+        p.codigo_postal,
+        p.postalCode,
+        p.departmentName,
+        p.municipalitiesName,
+        p.Location,
         p.comentario,
         p.courier_service,
         p.numero_traking,
-        ep.nombre_estado  AS estado_actual,
+        ep.nombre_estado    AS estado_actual,
         p.precio_total_local,
-        m.nombre          AS moneda,
-        p.created_at      AS fecha_creado
+        m.nombre            AS moneda,
+        p.created_at        AS fecha_creado,
+        pa.nombre           AS pais_nombre,
+        pa.prefijo_postal   AS pais_prefijo_postal,
+        d_fk.nombre         AS departamento_db,
+        m_fk.nombre         AS municipio_db,
+        b_fk.nombre         AS barrio_db,
+        d_cp.nombre         AS cp_departamento_db,
+        m_cp.nombre         AS cp_municipio_db,
+        b_cp.nombre         AS cp_barrio_db,
+        cp_fk.nombre_localidad AS cp_localidad_db
     FROM pedidos p
-    LEFT JOIN estados_pedidos ep ON ep.id = p.id_estado
-    LEFT JOIN monedas m          ON m.id  = p.id_moneda
+    LEFT JOIN estados_pedidos ep  ON ep.id   = p.id_estado
+    LEFT JOIN monedas m           ON m.id    = p.id_moneda
+    LEFT JOIN paises pa           ON pa.id   = p.id_pais
+    LEFT JOIN departamentos d_fk  ON d_fk.id = p.id_departamento
+    LEFT JOIN municipios m_fk     ON m_fk.id = p.id_municipio
+    LEFT JOIN barrios b_fk        ON b_fk.id = p.id_barrio
+    LEFT JOIN codigos_postales cp_fk ON cp_fk.id = p.id_codigo_postal
+    LEFT JOIN departamentos d_cp  ON d_cp.id = cp_fk.id_departamento
+    LEFT JOIN municipios m_cp     ON m_cp.id = cp_fk.id_municipio
+    LEFT JOIN barrios b_cp        ON b_cp.id = cp_fk.id_barrio
     {$whereStr}
     ORDER BY p.fecha_ingreso DESC
     LIMIT :limit OFFSET :offset
@@ -236,6 +261,11 @@ if (!empty($pedidos)) {
     }
 }
 
+// Precargar homologación de códigos postales en un solo query por lotes (evita N+1 en vista HTML)
+$postalGeoCatalogUi = (!$export && !empty($pedidos))
+    ? loadPostalGeoCatalogForOrders($db, $pedidos)
+    : [];
+
 // ── Mapa de colores por nombre de estado ──────────────────────────────────────
 function colorEstado(string $estado): array {
     $e = mb_strtolower($estado);
@@ -261,16 +291,39 @@ if ($export) {
             p.telefono,
             p.direccion,
             p.zona,
+            p.id_pais,
+            p.codigo_postal,
+            p.postalCode,
+            p.departmentName,
+            p.municipalitiesName,
+            p.Location,
             p.comentario,
             p.courier_service,
             p.numero_traking,
-            ep.nombre_estado  AS estado_actual,
+            ep.nombre_estado    AS estado_actual,
             p.precio_total_local,
-            m.nombre          AS moneda,
-            p.created_at      AS fecha_creado
+            m.nombre            AS moneda,
+            p.created_at        AS fecha_creado,
+            pa.nombre           AS pais_nombre,
+            pa.prefijo_postal   AS pais_prefijo_postal,
+            d_fk.nombre         AS departamento_db,
+            m_fk.nombre         AS municipio_db,
+            b_fk.nombre         AS barrio_db,
+            d_cp.nombre         AS cp_departamento_db,
+            m_cp.nombre         AS cp_municipio_db,
+            b_cp.nombre         AS cp_barrio_db,
+            cp_fk.nombre_localidad AS cp_localidad_db
         FROM pedidos p
-        LEFT JOIN estados_pedidos ep ON ep.id = p.id_estado
-        LEFT JOIN monedas m          ON m.id  = p.id_moneda
+        LEFT JOIN estados_pedidos ep  ON ep.id   = p.id_estado
+        LEFT JOIN monedas m           ON m.id    = p.id_moneda
+        LEFT JOIN paises pa           ON pa.id   = p.id_pais
+        LEFT JOIN departamentos d_fk  ON d_fk.id = p.id_departamento
+        LEFT JOIN municipios m_fk     ON m_fk.id = p.id_municipio
+        LEFT JOIN barrios b_fk        ON b_fk.id = p.id_barrio
+        LEFT JOIN codigos_postales cp_fk ON cp_fk.id = p.id_codigo_postal
+        LEFT JOIN departamentos d_cp  ON d_cp.id = cp_fk.id_departamento
+        LEFT JOIN municipios m_cp     ON m_cp.id = cp_fk.id_municipio
+        LEFT JOIN barrios b_cp        ON b_cp.id = cp_fk.id_barrio
         {$whereStr}
         ORDER BY p.fecha_ingreso DESC
     ";
@@ -283,6 +336,9 @@ if ($export) {
 if ($export && !empty($pedidosExport)) {
     require_once __DIR__ . '/../../../vendor/autoload.php';
 
+    $postalGeoCatalogExport = loadPostalGeoCatalogForOrders($db, $pedidosExport);
+    $conflictosZonaExport   = [];
+
     $spreadsheet = new \PhpOffice\PhpSpreadsheet\Spreadsheet();
     $sheet       = $spreadsheet->getActiveSheet();
     $sheet->setTitle('Reporte Pedidos');
@@ -294,13 +350,14 @@ if ($export && !empty($pedidosExport)) {
     // Cabeceras fijas
     $headersFixed = [
         'Núm. Orden', 'Fecha Ingreso', 'Destinatario', 'Teléfono',
-        'Dirección', 'Zona', 'Comentario', 'Courier Service',
+        'Dirección', 'Zona', 'Departamento', 'Municipio', 'Barrio',
+        'Comentario', 'Courier Service',
     ];
     if ($puedeVerTracking) {
         $headersFixed[] = 'Nº Tracking';
     }
     $headersFixed = array_merge($headersFixed, [
-        'Estado Actual', 'Liquidación', 'Moneda', 'Fecha Creado',
+        'Estado Actual', 'Liquidación', 'Moneda', 'Fecha Creado', 'Requiere_Revision_Zona',
     ]);
 
     // Fila 1: Título (se define aquí, las celdas se configuran después de calcular el historial completo)
@@ -360,14 +417,39 @@ if ($export && !empty($pedidosExport)) {
 
     $excelRow = 3;
     foreach ($pedidosExport as $ped) {
-        $hist = $historialExport[$ped['id']] ?? [];
+        $hist      = $historialExport[$ped['id']] ?? [];
+        $zonaInfo  = resolveOrderZonaDetailed($ped);
+        $ubicacion = resolveOrderUbicacion($ped, $postalGeoCatalogExport);
+
+        if ($zonaInfo['requires_review']) {
+            $conflictosZonaExport[] = [
+                'id'           => $ped['id'],
+                'numero_orden' => $ped['numero_orden'],
+                'postal_code'  => $zonaInfo['postal_code'],
+            ];
+        }
+
         $c = 1;
         $sheet->setCellValue($coord($c++, $excelRow), $ped['numero_orden']);
         $sheet->setCellValue($coord($c++, $excelRow), $ped['fecha_ingreso']);
         $sheet->setCellValue($coord($c++, $excelRow), $ped['destinatario']);
         $sheet->setCellValue($coord($c++, $excelRow), $ped['telefono']);
         $sheet->setCellValue($coord($c++, $excelRow), $ped['direccion']);
-        $sheet->setCellValue($coord($c++, $excelRow), $ped['zona']);
+
+        // Zona resuelta (GAM / Rural / Revisar (GAM/Rural) / valor DB / "")
+        $cellZona = $coord($c, $excelRow);
+        $sheet->setCellValue($cellZona, $zonaInfo['zona']);
+        $styleZona = orderZonaExcelStyle($zonaInfo['zona']);
+        if ($styleZona !== null) {
+            $sheet->getStyle($cellZona)->applyFromArray($styleZona);
+        }
+        $c++;
+
+        // Departamento, Municipio y Barrio (con fallback postal / dirección)
+        $sheet->setCellValue($coord($c++, $excelRow), $ubicacion['departamento']);
+        $sheet->setCellValue($coord($c++, $excelRow), $ubicacion['municipio']);
+        $sheet->setCellValue($coord($c++, $excelRow), $ubicacion['barrio']);
+
         $sheet->setCellValue($coord($c++, $excelRow), $ped['comentario']);
         $courierExcel = '';
         if ($puedeVerCourier) {
@@ -393,6 +475,17 @@ if ($export && !empty($pedidosExport)) {
         $sheet->setCellValue($coord($c++, $excelRow),
             $ped['fecha_creado'] ? date('d/m/Y H:i', strtotime($ped['fecha_creado'])) : '');
 
+        // Indicador de auditoría por conflicto GAM/Rural
+        $cellRev = $coord($c, $excelRow);
+        $sheet->setCellValue($cellRev, $zonaInfo['requires_review'] ? 'Sí' : 'No');
+        if ($zonaInfo['requires_review']) {
+            $sheet->getStyle($cellRev)->applyFromArray([
+                'fill' => ['fillType' => 'solid', 'startColor' => ['rgb' => 'FEF3C7']],
+                'font' => ['color' => ['rgb' => '92400E'], 'bold' => true],
+            ]);
+        }
+        $c++;
+
         // Pares dinámicos del historial
         for ($n = 0; $n < $maxTransicionesExport; $n++) {
             $entry  = $hist[$n] ?? null;
@@ -416,8 +509,22 @@ if ($export && !empty($pedidosExport)) {
         $excelRow++;
     }
 
+    // Registrar conflictos de zona en log de auditoría sin afectar la descarga
+    if (!empty($conflictosZonaExport)) {
+        try {
+            Logger::warning('Exportación reporte_proveedor detectó pedidos con conflicto Zona GAM/Rural', [
+                'total_conflictos' => count($conflictosZonaExport),
+                'fecha_desde'      => $fechaDesde,
+                'fecha_hasta'      => $fechaHasta,
+                'pedidos'          => array_slice($conflictosZonaExport, 0, 100),
+            ]);
+        } catch (Throwable $e) {
+            error_log('reporte_proveedor conflicto zona log aviso: ' . $e->getMessage());
+        }
+    }
+
     // Auto-width en columnas fijas
-    for ($ci = 1; $ci <= 12; $ci++) {
+    for ($ci = 1; $ci <= count($headersFixed); $ci++) {
         $sheet->getColumnDimension(
             \PhpOffice\PhpSpreadsheet\Cell\Coordinate::stringFromColumnIndex($ci)
         )->setAutoSize(true);
@@ -497,6 +604,19 @@ if ($export && !empty($pedidosExport)) {
             font-weight: 700;
             white-space: nowrap;
         }
+
+        /* Badges de zona (GAM / Rural / Revisar) */
+        .badge-zona {
+            display: inline-block;
+            padding: .24em .6em;
+            border-radius: 20px;
+            font-size: .71rem;
+            font-weight: 700;
+            white-space: nowrap;
+        }
+        .badge-zona-gam     { background: #e0e7ff; color: #1e3a8a; }
+        .badge-zona-rural   { background: #ccfbf1; color: #115e59; }
+        .badge-zona-revisar { background: #fef3c7; color: #92400e; border: 1px solid #f59e0b; }
 
         /* Separador visual entre pares */
         .td-estado-hist { border-left: 2px solid #c8d6df !important; }
@@ -688,6 +808,9 @@ if ($export && !empty($pedidosExport)) {
                             <th>Teléfono</th>
                             <th>Dirección</th>
                             <th>Zona</th>
+                            <th>Departamento</th>
+                            <th>Municipio</th>
+                            <th>Barrio</th>
                             <th>Comentario</th>
                             <th>Courier Service</th>
                             <?php if ($puedeVerTracking): ?>
@@ -704,7 +827,7 @@ if ($export && !empty($pedidosExport)) {
                         </tr>
                         <?php if ($maxTransiciones > 0): ?>
                         <tr>
-                            <th colspan="<?= $puedeVerTracking ? 13 : 12 ?>"></th>
+                            <th colspan="<?= $puedeVerTracking ? 16 : 15 ?>"></th>
                             <?php for ($n = 1; $n <= $maxTransiciones; $n++): ?>
                             <th class="th-hist" style="font-size:.7rem;font-weight:600;">Estado</th>
                             <th class="th-hist" style="font-size:.7rem;font-weight:600;">Fecha / Hora</th>
@@ -715,8 +838,10 @@ if ($export && !empty($pedidosExport)) {
                     </thead>
                     <tbody>
                     <?php foreach ($pedidos as $ped):
-                        $hist = $historialPorPedido[$ped['id']] ?? [];
+                        $hist      = $historialPorPedido[$ped['id']] ?? [];
                         $clrActual = colorEstado($ped['estado_actual'] ?? '');
+                        $zonaInfo  = resolveOrderZonaDetailed($ped);
+                        $ubicacion = resolveOrderUbicacion($ped, $postalGeoCatalogUi);
                     ?>
                         <tr>
                             <td class="fw-semibold text-primary"><?= htmlspecialchars($ped['numero_orden']) ?></td>
@@ -727,7 +852,10 @@ if ($export && !empty($pedidosExport)) {
                                 title="<?= htmlspecialchars($ped['direccion'] ?? '') ?>">
                                 <?= htmlspecialchars($ped['direccion'] ?? '—') ?>
                             </td>
-                            <td><?= htmlspecialchars($ped['zona'] ?? '—') ?></td>
+                            <td class="text-center"><?= renderOrderZonaBadge($zonaInfo) ?></td>
+                            <td><?= formatOrderFieldUi($ubicacion['departamento']) ?></td>
+                            <td><?= formatOrderFieldUi($ubicacion['municipio']) ?></td>
+                            <td><?= formatOrderFieldUi($ubicacion['barrio']) ?></td>
                             <td style="max-width:150px;overflow:hidden;text-overflow:ellipsis;"
                                 title="<?= htmlspecialchars($ped['comentario'] ?? '') ?>">
                                 <?= htmlspecialchars($ped['comentario'] ?? '—') ?>

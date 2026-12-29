@@ -514,10 +514,13 @@ if (!empty($fechaEntregaRaw)) {
                                 </div>
                                 
                                 <?php
-                                    // Resolver nombres geográficos desde IDs FK
+                                    require_once __DIR__ . '/../../../helpers/order_zona_helper.php';
+
+                                    // Resolver nombres geográficos desde IDs FK y reusar helpers compartidos
                                     $nomDepto = $pedido['departamento'] ?? null;
                                     $nomMuni = $pedido['municipio'] ?? null;
                                     $nomBarrio = $pedido['barrio'] ?? null;
+                                    $postalGeoVer = [];
                                     try {
                                         $dbTmp = (new Conexion())->conectar();
                                         if (!$nomDepto && !empty($pedido['id_departamento'])) {
@@ -568,14 +571,51 @@ if (!empty($fechaEntregaRaw)) {
                                             }
                                         }
                                         // ────────────────────────────────────────────────────────────────
-                                    } catch (Exception $e) {}
+
+                                        $pedidoParaGeo = array_merge($pedido, [
+                                            'departamento_db' => $nomDepto,
+                                            'municipio_db'    => $nomMuni,
+                                            'barrio_db'       => $nomBarrio,
+                                        ]);
+                                        $postalGeoVer = loadPostalGeoCatalogForOrders($dbTmp, [$pedidoParaGeo]);
+                                    } catch (Exception $e) {
+                                        $pedidoParaGeo = array_merge($pedido, [
+                                            'departamento_db' => $nomDepto,
+                                            'municipio_db'    => $nomMuni,
+                                            'barrio_db'       => $nomBarrio,
+                                        ]);
+                                    }
+
+                                    $zonaInfoVer = resolveOrderZonaDetailed($pedido);
+                                    $ubicacionVer = resolveOrderUbicacion($pedidoParaGeo, $postalGeoVer);
+                                    if (!$nomDepto && $ubicacionVer['departamento'] !== '') {
+                                        $nomDepto = $ubicacionVer['departamento'];
+                                    }
+                                    if (!$nomMuni && $ubicacionVer['municipio'] !== '') {
+                                        $nomMuni = $ubicacionVer['municipio'];
+                                    }
+                                    if (!$nomBarrio && $ubicacionVer['barrio'] !== '') {
+                                        $nomBarrio = $ubicacionVer['barrio'];
+                                    }
                                 ?>
 
                                 <dl class="row location-grid mb-0">
-                                    <?php if (!empty($pedido['zona'])): ?>
+                                    <?php if ($zonaInfoVer['zona'] !== ''): ?>
                                     <div class="col-6">
                                         <dt>Zona</dt>
-                                        <dd><?= htmlspecialchars($pedido['zona']) ?></dd>
+                                        <dd>
+                                            <?php if ($zonaInfoVer['zona'] === ORDER_ZONA_GAM): ?>
+                                                <span class="badge rounded-pill" style="background:#e0e7ff;color:#1e3a8a;" title="Zona GAM">GAM</span>
+                                            <?php elseif ($zonaInfoVer['zona'] === ORDER_ZONA_RURAL): ?>
+                                                <span class="badge rounded-pill" style="background:#ccfbf1;color:#115e59;" title="Zona Rural">Rural</span>
+                                            <?php elseif ($zonaInfoVer['zona'] === ORDER_ZONA_CONFLICT): ?>
+                                                <span class="badge rounded-pill" style="background:#fef3c7;color:#92400e;border:1px solid #f59e0b;" title="Revisar (GAM/Rural) — Conflicto detectado entre GAM y Rural">
+                                                    <i class="bi bi-exclamation-triangle-fill me-1"></i>Revisar
+                                                </span>
+                                            <?php else: ?>
+                                                <?= htmlspecialchars($zonaInfoVer['zona'], ENT_QUOTES, 'UTF-8') ?>
+                                            <?php endif; ?>
+                                        </dd>
                                     </div>
                                     <?php endif; ?>
                                     <?php if ($nomDepto): ?>
