@@ -15,7 +15,7 @@
  *      `weightKg`, `lengthCm`, `widthCm`, `heightCm`, `payer`, `districtId` y `expected_pickup_date`.
  *  - Creación de guía vía `POST /api/orders/create` aceptando HTTP `200 OK` (no 201),
  *      extrayendo `data.code` (`DOV_######`), `data.id` (UUID) y `data.pricing` (si aplica).
- *  - Idempotencia ante `409 Conflict` (`ORDER_ALREADY_EXISTS`) consultando `GET /api/orders/reference/{reference}`.
+ *  - Idempotencia ante `409 Conflict` (`ORDER_ALREADY_EXISTS`) y fallos ambiguos (`HTTP >= 500`, `http_status === 0` o error de red/timeout) consultando `GET /api/orders/reference/{reference}`.
  *  - Consulta de órdenes, catálogo de estados y gestión self-service de webhook (`GET/PUT/DELETE /api/webhook`).
  */
 
@@ -612,7 +612,8 @@ class DovExpressProvider extends BaseProvider
      * Crear la orden/guía en DovExpress (POST /api/orders/create).
      *
      * Maneja HTTP 200 OK (no 201), extracción de `data.code` (`DOV_######`),
-     * idempotencia automática ante 409 ORDER_ALREADY_EXISTS y persistencia en `forwarding_guias`.
+     * idempotencia automática ante 409 ORDER_ALREADY_EXISTS y fallos ambiguos
+     * (HTTP >= 500, http_status === 0 o error de red/timeout) y persistencia en `forwarding_guias`.
      */
     public function createOrder(array $pedido, array $productos, array $authData)
     {
@@ -629,40 +630,70 @@ class DovExpressProvider extends BaseProvider
             'api-key: ' . $apiKey,
         ];
 
-        $response   = $this->executeRequest('POST', $url, $headers, $payload, 30);
-        $httpStatus = (int)($response['http_status'] ?? 0);
+        $response             = $this->executeRequest('POST', $url, $headers, $payload, 30);
+        $originalLastResponse = $this->lastResponse;
+        $httpStatus           = (int)($response['http_status'] ?? 0);
+        $networkError         = !empty($response['error']) ? (string)$response['error'] : null;
+        $decoded              = is_array($response['decoded']) ? $response['decoded'] : [];
+        $reconciled           = false;
 
-        if (!empty($response['error'])) {
-            throw new Exception('DovExpress createOrder error de red: ' . self::sanitizeSensitiveData($response['error']));
-        }
+        // Idempotencia ante 409 Conflict (ORDER_ALREADY_EXISTS) o fallos ambiguos (HTTP >= 500 / red / timeout)
+        $errorCode          = strtoupper(trim((string)($decoded['errorCode'] ?? '')));
+        $isConflict         = ($httpStatus === 409 || $errorCode === 'ORDER_ALREADY_EXISTS');
+        $isAmbiguousFailure = ($networkError !== null || $httpStatus === 0 || $httpStatus >= 500);
 
-        $decoded = is_array($response['decoded']) ? $response['decoded'] : [];
-        $reconciled = false;
-
-        // Idempotencia ante 409 Conflict (ORDER_ALREADY_EXISTS)
-        $errorCode = strtoupper(trim((string)($decoded['errorCode'] ?? '')));
-        if ($httpStatus === 409 || $errorCode === 'ORDER_ALREADY_EXISTS') {
+        if ($isConflict || $isAmbiguousFailure) {
             $refToLookup = trim((string)($payload['reference_id'] ?? $decoded['data']['reference_id'] ?? ''));
             if ($refToLookup !== '') {
                 try {
                     $existingOrder = $this->getOrderByReference($refToLookup, $auth);
-                    if (is_array($existingOrder) && !empty($existingOrder['code'])) {
+                    $foundCode     = is_array($existingOrder) ? trim((string)($existingOrder['code'] ?? '')) : '';
+                    $foundRef      = is_array($existingOrder) ? trim((string)($existingOrder['reference_id'] ?? '')) : '';
+
+                    if ($foundCode !== '' && ($foundRef === '' || $foundRef === $refToLookup)) {
+                        if ($isConflict) {
+                            $recoveryMessage = 'Order Recovered (409 Idempotent)';
+                        } elseif ($networkError !== null || $httpStatus === 0) {
+                            $recoveryMessage = 'Order Recovered (Network/Timeout Idempotent)';
+                        } else {
+                            $recoveryMessage = "Order Recovered (HTTP {$httpStatus} Idempotent)";
+                        }
+
+                        $originalErrSummary = $networkError !== null
+                            ? (string)self::sanitizeSensitiveData($networkError)
+                            : $this->extractErrorMessage($decoded, (string)($response['body'] ?? ''), $httpStatus);
+
                         $decoded = [
                             'success' => true,
-                            'message' => 'Order Recovered (409 Idempotent)',
+                            'message' => $recoveryMessage,
                             'data'    => [
-                                'code'        => (string)$existingOrder['code'],
-                                'referenceId' => $existingOrder['reference_id'] ?? $refToLookup,
+                                'code'        => $foundCode,
+                                'referenceId' => $foundRef !== '' ? $foundRef : $refToLookup,
                                 'id'          => $existingOrder['id'] ?? null,
                             ],
+                            'recovered_from' => [
+                                'original_http_status' => $httpStatus,
+                                'original_error'       => $originalErrSummary,
+                            ],
                         ];
-                        $httpStatus = 200;
-                        $reconciled = true;
+                        $httpStatus   = 200;
+                        $networkError = null;
+                        $reconciled   = true;
                     }
                 } catch (Exception $eLookup) {
-                    error_log('DovExpress createOrder 409 lookup aviso: ' . $eLookup->getMessage());
+                    error_log('DovExpress createOrder lookup idempotente aviso: ' . $eLookup->getMessage());
+                }
+
+                // Restaurar respuesta original del POST si no se pudo conciliar, para no contaminar
+                // forwarding_log ni reclasificar errores 5xx/timeout como 401 "Orden no encontrada".
+                if (!$reconciled) {
+                    $this->lastResponse = $originalLastResponse;
                 }
             }
+        }
+
+        if ($networkError !== null) {
+            throw new Exception('DovExpress createOrder error de red: ' . self::sanitizeSensitiveData($networkError));
         }
 
         if ($httpStatus === 401) {
@@ -1181,6 +1212,13 @@ class DovExpressProvider extends BaseProvider
         $parts = [];
         if (!empty($decoded['message']) && is_string($decoded['message'])) {
             $parts[] = trim($decoded['message']);
+        }
+
+        if ((empty($decoded['errorCode']) || $httpStatus >= 500) && isset($decoded['code']) && (is_string($decoded['code']) || is_int($decoded['code']) || is_float($decoded['code']))) {
+            $rawCode = trim((string)$decoded['code']);
+            if ($rawCode !== '' && $rawCode !== '00' && $rawCode !== (string)$httpStatus) {
+                $parts[] = "(code: {$rawCode})";
+            }
         }
 
         if (!empty($decoded['data']) && is_array($decoded['data'])) {
