@@ -294,6 +294,192 @@ class HelpdeskModel
     }
 
     /**
+     * Catálogo de interfaces reales de RutaEx-Latam agrupadas por módulo,
+     * usado para que el usuario pueda cambiar la pantalla afectada al reportar.
+     */
+    public static function obtenerCatalogoInterfaces(): array
+    {
+        return [
+            ['grupo' => 'Pedidos', 'modulo' => 'pedidos', 'interfaz' => 'pedidos/listar', 'nombre' => 'Pedidos → Listado'],
+            ['grupo' => 'Pedidos', 'modulo' => 'pedidos', 'interfaz' => 'pedidos/crearPedido', 'nombre' => 'Pedidos → Nuevo Pedido'],
+            ['grupo' => 'Pedidos', 'modulo' => 'pedidos', 'interfaz' => 'pedidos/editar', 'nombre' => 'Pedidos → Editar'],
+            ['grupo' => 'Pedidos', 'modulo' => 'pedidos', 'interfaz' => 'pedidos/ver', 'nombre' => 'Pedidos → Detalle'],
+            ['grupo' => 'Pedidos', 'modulo' => 'pedidos', 'interfaz' => 'pedidos/etiquetas', 'nombre' => 'Pedidos → Etiquetas'],
+            ['grupo' => 'Pedidos', 'modulo' => 'pedidos', 'interfaz' => 'pedidos/reportes', 'nombre' => 'Pedidos → Reportes'],
+            ['grupo' => 'Logística', 'modulo' => 'logistica', 'interfaz' => 'logistica/dashboard', 'nombre' => 'Logística → Dashboard'],
+            ['grupo' => 'Logística', 'modulo' => 'logistica', 'interfaz' => 'logistica/ver', 'nombre' => 'Logística → Detalle'],
+            ['grupo' => 'Logística', 'modulo' => 'logistica', 'interfaz' => 'logistica/notificaciones', 'nombre' => 'Logística → Notificaciones'],
+            ['grupo' => 'Seguimiento', 'modulo' => 'seguimiento', 'interfaz' => 'seguimiento/admin_tracking', 'nombre' => 'Seguimiento → Tracking de Estados'],
+            ['grupo' => 'Seguimiento', 'modulo' => 'seguimiento', 'interfaz' => 'seguimiento/listar', 'nombre' => 'Seguimiento → Listado / Escáner'],
+            ['grupo' => 'Integraciones', 'modulo' => 'forwarding', 'interfaz' => 'forwarding', 'nombre' => 'Forwarding'],
+            ['grupo' => 'Integraciones', 'modulo' => 'forwarding', 'interfaz' => 'forwarding/logs', 'nombre' => 'Forwarding → Logs'],
+            ['grupo' => 'Integraciones', 'modulo' => 'forwarding', 'interfaz' => 'forwarding/reglas', 'nombre' => 'Forwarding → Reglas'],
+            ['grupo' => 'Integraciones', 'modulo' => 'webhooks', 'interfaz' => 'webhooks', 'nombre' => 'Webhooks'],
+            ['grupo' => 'CRM Relay', 'modulo' => 'crm', 'interfaz' => 'crm/dashboard', 'nombre' => 'CRM Relay → Dashboard'],
+            ['grupo' => 'CRM Relay', 'modulo' => 'crm', 'interfaz' => 'crm/listar', 'nombre' => 'CRM Relay → Leads'],
+            ['grupo' => 'CRM Relay', 'modulo' => 'crm', 'interfaz' => 'crm/notificaciones', 'nombre' => 'CRM Relay → Notificaciones'],
+            ['grupo' => 'CRM Relay', 'modulo' => 'crm', 'interfaz' => 'crm/integraciones', 'nombre' => 'CRM Relay → Integraciones'],
+            ['grupo' => 'CRM Relay', 'modulo' => 'crm', 'interfaz' => 'crm/monitor', 'nombre' => 'CRM Relay → Monitor Worker'],
+            ['grupo' => 'Inventario', 'modulo' => 'productos', 'interfaz' => 'productos/listar', 'nombre' => 'Productos → Listado'],
+            ['grupo' => 'Inventario', 'modulo' => 'stock', 'interfaz' => 'stock/resumen_stock', 'nombre' => 'Inventario → Resumen Stock'],
+            ['grupo' => 'Inventario', 'modulo' => 'stock', 'interfaz' => 'stock/kardex', 'nombre' => 'Inventario → Kardex'],
+            ['grupo' => 'Inventario', 'modulo' => 'stock', 'interfaz' => 'stock/movimientos', 'nombre' => 'Inventario → Movimientos'],
+            ['grupo' => 'Geografía', 'modulo' => 'codigos_postales', 'interfaz' => 'codigos_postales', 'nombre' => 'Códigos Postales'],
+            ['grupo' => 'Sistema', 'modulo' => 'dashboard', 'interfaz' => 'dashboard', 'nombre' => 'Dashboard'],
+            ['grupo' => 'Sistema', 'modulo' => 'usuarios', 'interfaz' => 'usuarios/listar', 'nombre' => 'Usuarios → Listado'],
+            ['grupo' => 'Sistema', 'modulo' => 'helpdesk', 'interfaz' => 'helpdesk', 'nombre' => 'Mesa de Ayuda'],
+            ['grupo' => 'Sistema', 'modulo' => 'general', 'interfaz' => 'general', 'nombre' => 'Plataforma General / Otra pantalla'],
+        ];
+    }
+
+    /**
+     * Sanitiza HTML enriquecido de descripciones/mensajes con whitelist estricta (XSS-safe).
+     * Si el texto no tiene etiquetas HTML, lo devuelve intacto sin alterar.
+     */
+    public static function sanitizarHtmlMensaje(string $raw): string
+    {
+        $raw = trim($raw);
+        if ($raw === '') {
+            return '';
+        }
+        if (strip_tags($raw) === $raw) {
+            return $raw;
+        }
+        if (!class_exists('DOMDocument')) {
+            return trim(strip_tags($raw));
+        }
+
+        $allowedTags = [
+            'p', 'br', 'strong', 'b', 'em', 'i', 'u', 's', 'del',
+            'ul', 'ol', 'li', 'blockquote', 'code', 'pre', 'a', 'div', 'span',
+        ];
+        $dropWithContent = [
+            'script', 'style', 'iframe', 'object', 'embed', 'svg',
+            'form', 'input', 'textarea', 'button', 'link', 'meta', 'img',
+        ];
+
+        $prevErrors = libxml_use_internal_errors(true);
+        $dom = new \DOMDocument('1.0', 'UTF-8');
+        $wrapped = '<?xml encoding="utf-8" ?><div id="__rxhd_root__">' . $raw . '</div>';
+        $dom->loadHTML($wrapped, LIBXML_HTML_NOIMPLIED | LIBXML_HTML_NODEFDTD);
+        libxml_clear_errors();
+        libxml_use_internal_errors($prevErrors);
+
+        $root = $dom->getElementById('__rxhd_root__');
+        if (!$root) {
+            $root = null;
+            foreach ($dom->getElementsByTagName('div') as $d) {
+                if ($d->getAttribute('id') === '__rxhd_root__') {
+                    $root = $d;
+                    break;
+                }
+            }
+        }
+        if (!$root) {
+            return trim(strip_tags($raw));
+        }
+
+        $cleanNode = static function (\DOMNode $node) use (&$cleanNode, $allowedTags, $dropWithContent, $dom): void {
+            $children = iterator_to_array($node->childNodes);
+            foreach ($children as $child) {
+                if ($child->nodeType === XML_COMMENT_NODE) {
+                    $node->removeChild($child);
+                    continue;
+                }
+                if ($child->nodeType !== XML_ELEMENT_NODE) {
+                    continue;
+                }
+                /** @var \DOMElement $child */
+                $tag = strtolower($child->tagName);
+
+                if (in_array($tag, $dropWithContent, true)) {
+                    $node->removeChild($child);
+                    continue;
+                }
+
+                // Limpiar hijos primero
+                $cleanNode($child);
+
+                if (!in_array($tag, $allowedTags, true)) {
+                    // Desenvolver etiqueta desconocida conservando solo sus nodos hijos
+                    $grandChildren = iterator_to_array($child->childNodes);
+                    foreach ($grandChildren as $gc) {
+                        $node->insertBefore($gc, $child);
+                    }
+                    $node->removeChild($child);
+                    continue;
+                }
+
+                // Eliminar todos los atributos excepto href seguro en <a>
+                $safeHref = null;
+                if ($tag === 'a' && $child->hasAttribute('href')) {
+                    $candidate = trim((string)$child->getAttribute('href'));
+                    if (
+                        $candidate !== '' &&
+                        (str_starts_with($candidate, 'http://') ||
+                         str_starts_with($candidate, 'https://') ||
+                         str_starts_with($candidate, '/'))
+                    ) {
+                        $safeHref = $candidate;
+                    }
+                }
+
+                $attrs = iterator_to_array($child->attributes);
+                foreach ($attrs as $attr) {
+                    $child->removeAttribute($attr->nodeName);
+                }
+
+                if ($tag === 'a' && $safeHref !== null) {
+                    $child->setAttribute('href', $safeHref);
+                    $child->setAttribute('target', '_blank');
+                    $child->setAttribute('rel', 'noopener noreferrer');
+                }
+            }
+        };
+
+        $cleanNode($root);
+
+        $out = '';
+        foreach ($root->childNodes as $c) {
+            $out .= $dom->saveHTML($c);
+        }
+        return trim($out);
+    }
+
+    /**
+     * Convierte HTML enriquecido (o texto plano) a texto plano limpio para validaciones,
+     * notificaciones Web Push y extractos de correo.
+     */
+    public static function extraerTextoPlano(string $html): string
+    {
+        if ($html === '') {
+            return '';
+        }
+        $normalized = preg_replace('/<\s*br\s*\/?>/i', "\n", $html);
+        $normalized = preg_replace('/<\/\s*(p|div|li|blockquote|pre|tr|h[1-6])\s*>/i', "\n", (string)$normalized);
+        $plain = strip_tags((string)$normalized);
+        $plain = html_entity_decode($plain, ENT_QUOTES | ENT_HTML5, 'UTF-8');
+        $plain = preg_replace("/\r\n|\r/", "\n", $plain);
+        $plain = preg_replace("/[ \t]+/", " ", (string)$plain);
+        $plain = preg_replace("/\n{3,}/", "\n\n", (string)$plain);
+        return trim((string)$plain);
+    }
+
+    /**
+     * Renderiza un mensaje guardado (texto plano histórico o HTML enriquecido) de forma XSS-safe.
+     */
+    public static function renderMensajeHtml(string $stored): string
+    {
+        if ($stored === '') {
+            return '';
+        }
+        if (!preg_match('/<(p|br|strong|b|em|i|u|s|del|ul|ol|li|blockquote|code|pre|a|div|span)(\s|>|\/)/i', $stored)) {
+            return nl2br(htmlspecialchars($stored, ENT_QUOTES, 'UTF-8'));
+        }
+        return self::sanitizarHtmlMensaje($stored);
+    }
+
+    /**
      * Obtiene categorías activas; si se pasa $modulo, las coincidentes aparecen primero.
      */
     public static function obtenerCategorias(?string $modulo = null): array
@@ -458,7 +644,7 @@ class HelpdeskModel
                 ':id_agente_asignado' => $idAgenteDefault,
                 ':id_categoria'       => $idCategoria,
                 ':asunto'             => mb_substr(trim((string)$datos['asunto']), 0, 200),
-                ':descripcion'        => trim((string)$datos['descripcion']),
+                ':descripcion'        => self::sanitizarHtmlMensaje((string)$datos['descripcion']),
                 ':tipo_problema'      => $tipoProblema,
                 ':prioridad'          => $prioridad,
                 ':modulo'             => mb_substr($modulo, 0, 60),
@@ -795,7 +981,7 @@ class HelpdeskModel
         $stmt->execute([
             ':tid'     => $ticketId,
             ':uid'     => $userId,
-            ':msg'     => trim($mensaje),
+            ':msg'     => $esSistema ? trim($mensaje) : self::sanitizarHtmlMensaje($mensaje),
             ':interno' => $esNotaInterna ? 1 : 0,
             ':sistema' => $esSistema ? 1 : 0,
         ]);

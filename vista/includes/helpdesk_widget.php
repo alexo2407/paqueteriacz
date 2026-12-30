@@ -26,9 +26,31 @@ try {
     $rxHdModulo = strtolower($rxHdParts[0] ?? 'general');
     $rxHdAccion = strtolower($rxHdParts[1] ?? '');
 
-    // No estorbar dentro de la conversación de un ticket ni en login/salir
-    if (($rxHdModulo === 'helpdesk' && $rxHdAccion === 'ver') || in_array($rxHdModulo, ['login', 'inicio', 'salir', 'recuperar-password', 'reset-password'], true)) {
+    // Omitir únicamente en pantallas públicas de autenticación
+    if (in_array($rxHdModulo, ['login', 'inicio', 'salir', 'recuperar-password', 'reset-password'], true)) {
         return;
+    }
+
+    $rxHdEsHelpdeskPage = ($rxHdModulo === 'helpdesk');
+    $rxHdCatalogo = HelpdeskModel::obtenerCatalogoInterfaces();
+    $rxHdCatalogoPorGrupo = [];
+    $rxHdCatalogoMap = [];
+    foreach ($rxHdCatalogo as $it) {
+        $rxHdCatalogoPorGrupo[$it['grupo']][] = $it;
+        $rxHdCatalogoMap[strtolower($it['interfaz'])] = [
+            'modulo'   => $it['modulo'],
+            'interfaz' => $it['interfaz'],
+            'nombre'   => $it['nombre'],
+        ];
+    }
+    // Asegurar que la ruta actual siempre exista en el mapa si no es estándar
+    $rxHdInterfazKeyTmp = HelpdeskModel::normalizarInterfazKey($rxHdEnlaceRaw);
+    if (!isset($rxHdCatalogoMap[strtolower($rxHdInterfazKeyTmp)])) {
+        $rxHdCatalogoMap[strtolower($rxHdInterfazKeyTmp)] = [
+            'modulo'   => $rxHdModulo,
+            'interfaz' => $rxHdInterfazKeyTmp,
+            'nombre'   => HelpdeskModel::resolverNombreInterfaz($rxHdEnlaceRaw !== '' ? $rxHdEnlaceRaw : 'general'),
+        ];
     }
 
     $rxHdInterfazKey = HelpdeskModel::normalizarInterfazKey($rxHdEnlaceRaw);
@@ -126,16 +148,18 @@ try {
     $rxHdDefaultCatId = !empty($rxHdCategorias[0]['id']) ? (int)$rxHdCategorias[0]['id'] : 0;
 
     $rxHdConfig = [
-        'baseUrl'        => $rxHdBaseUrl,
-        'csrfToken'      => $rxHdCsrf,
-        'modulo'         => $rxHdModulo,
-        'moduloNombre'   => $rxHdModuloNombre,
-        'interfaz'       => $rxHdInterfazKey,
-        'interfazNombre' => $rxHdInterfazNombre,
-        'entidadTipo'    => $rxHdEntidadTipo,
-        'entidadId'      => $rxHdEntidadId,
-        'defaultCatId'   => $rxHdDefaultCatId,
-        'catBySlug'      => $rxHdCatIdBySlug,
+        'baseUrl'            => $rxHdBaseUrl,
+        'csrfToken'          => $rxHdCsrf,
+        'modulo'             => $rxHdModulo,
+        'moduloNombre'       => $rxHdModuloNombre,
+        'interfaz'           => $rxHdInterfazKey,
+        'interfazNombre'     => $rxHdInterfazNombre,
+        'entidadTipo'        => $rxHdEntidadTipo,
+        'entidadId'          => $rxHdEntidadId,
+        'defaultCatId'       => $rxHdDefaultCatId,
+        'catBySlug'          => $rxHdCatIdBySlug,
+        'esHelpdeskPage'     => $rxHdEsHelpdeskPage,
+        'catalogoInterfaces' => $rxHdCatalogoMap,
     ];
 } catch (\Throwable $e) {
     error_log('[helpdesk_widget] ' . $e->getMessage());
@@ -145,8 +169,38 @@ try {
 <style>
 /* ══════ RutaEx Helpdesk Contextual Widget (aislado .rx-hd-*) ══════ */
 @media print {
-    .rx-hd-fab, .rx-hd-backdrop, .rx-hd-drawer { display: none !important; visibility: hidden !important; }
+    .rx-hd-fab, .rx-hd-backdrop, .rx-hd-drawer, #rxHdNavBtn { display: none !important; visibility: hidden !important; }
 }
+.rx-hd-fab.rx-hd-hidden { display: none !important; }
+.rx-hd-switch-btn {
+    background: none;
+    border: none;
+    color: #0B4EA2;
+    font-size: 11.5px;
+    font-weight: 700;
+    cursor: pointer;
+    padding: 0;
+    text-decoration: underline;
+}
+.rx-hd-switch-btn:hover { color: #061C4C; }
+.rx-hd-pill-last { background: #fef3c7; color: #92400e; display: none; }
+.rx-hd-pill-last.rx-hd-show { display: inline-flex; }
+.rx-hd-screen-picker { margin-top: 8px; display: none; }
+.rx-hd-screen-picker.rx-hd-show { display: block; }
+.rx-hd-other-tip {
+    display: none;
+    background: #fffbeb;
+    border: 1px solid #fde68a;
+    border-left: 3px solid #FF8A00;
+    border-radius: 8px;
+    padding: 8px 10px;
+    font-size: 11.5px;
+    color: #78350f;
+    margin-bottom: 8px;
+    line-height: 1.4;
+}
+.rx-hd-other-tip.rx-hd-show { display: block; }
+#rxHdNavBtn.rx-hd-has-err { box-shadow: 0 0 0 2px #fff, 0 0 0 4px #ef4444 !important; }
 .rx-hd-fab {
     position: fixed;
     right: 20px;
@@ -647,16 +701,36 @@ try {
             <input type="hidden" name="id_categoria" id="rxHdCatInput" value="<?= (int)$rxHdDefaultCatId ?>">
             <input type="hidden" name="captura_auto_base64" id="rxHdCapB64" value="">
 
-            <!-- Banner contextual -->
+            <!-- Banner contextual con selector de interfaz -->
             <div class="rx-hd-context-box">
-                <div class="rx-hd-context-title">Detectamos tu pantalla actual</div>
-                <div class="rx-hd-context-screen"><?= htmlspecialchars($rxHdInterfazNombre, ENT_QUOTES, 'UTF-8') ?></div>
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+                    <div class="rx-hd-context-title" id="rxHdContextTitle">
+                        <?= $rxHdEsHelpdeskPage ? '¿Dónde ocurrió el problema?' : 'Detectamos tu pantalla actual' ?>
+                    </div>
+                    <button type="button" id="rxHdToggleScreenBtn" class="rx-hd-switch-btn">Cambiar pantalla</button>
+                </div>
+                <div class="rx-hd-context-screen" id="rxHdContextScreen"><?= htmlspecialchars($rxHdInterfazNombre, ENT_QUOTES, 'UTF-8') ?></div>
                 <div class="rx-hd-context-meta">
-                    <span class="rx-hd-pill">Ruta: <?= htmlspecialchars($rxHdInterfazKey, ENT_QUOTES, 'UTF-8') ?></span>
+                    <span class="rx-hd-pill" id="rxHdRoutePill">Ruta: <?= htmlspecialchars($rxHdInterfazKey, ENT_QUOTES, 'UTF-8') ?></span>
+                    <span class="rx-hd-pill rx-hd-pill-last" id="rxHdLastScreenBadge">Última pantalla visitada</span>
                     <?php if ($rxHdEntidadId !== ''): ?>
-                    <span class="rx-hd-pill"><?= htmlspecialchars(ucfirst($rxHdEntidadTipo) . ' #' . $rxHdEntidadId, ENT_QUOTES, 'UTF-8') ?></span>
+                    <span class="rx-hd-pill" id="rxHdEntityPill"><?= htmlspecialchars(ucfirst($rxHdEntidadTipo) . ' #' . $rxHdEntidadId, ENT_QUOTES, 'UTF-8') ?></span>
                     <?php endif; ?>
                     <span id="rxHdErrPill" class="rx-hd-pill rx-hd-pill-err"></span>
+                </div>
+                <div class="rx-hd-screen-picker <?= $rxHdEsHelpdeskPage ? 'rx-hd-show' : '' ?>" id="rxHdScreenPicker">
+                    <select id="rxHdInterfazSelect" class="rx-hd-select" aria-label="Selecciona la pantalla donde ocurrió el error">
+                        <?php foreach ($rxHdCatalogoPorGrupo as $grupo => $opciones): ?>
+                        <optgroup label="<?= htmlspecialchars($grupo, ENT_QUOTES, 'UTF-8') ?>">
+                            <?php foreach ($opciones as $op): ?>
+                            <option value="<?= htmlspecialchars(strtolower($op['interfaz']), ENT_QUOTES, 'UTF-8') ?>"
+                                    <?= strtolower($op['interfaz']) === strtolower($rxHdInterfazKey) ? 'selected' : '' ?>>
+                                <?= htmlspecialchars($op['nombre'], ENT_QUOTES, 'UTF-8') ?>
+                            </option>
+                            <?php endforeach; ?>
+                        </optgroup>
+                        <?php endforeach; ?>
+                    </select>
                 </div>
             </div>
 
@@ -704,8 +778,12 @@ try {
 
             <!-- Paso 3 -->
             <div class="rx-hd-step-label"><span class="rx-hd-step-num">3</span> Evidencia visual (opcional)</div>
-            <div class="rx-hd-capture-bar">
+            <div class="rx-hd-capture-bar" id="rxHdCapBar" <?= $rxHdEsHelpdeskPage ? 'style="display:none;"' : '' ?>>
                 <button type="button" id="rxHdBtnCapture" class="rx-hd-btn-cap">📸 Capturar esta pantalla automáticamente</button>
+            </div>
+            <div id="rxHdOtherScreenTip" class="rx-hd-other-tip <?= $rxHdEsHelpdeskPage ? 'rx-hd-show' : '' ?>">
+                Como estás reportando otra pantalla, pega aquí tu captura con <strong>Ctrl+V</strong> o sube el archivo.<br>
+                Tip: para captura automática, pulsa el botón naranja <strong>«Reportar error»</strong> arriba mientras estás en la pantalla donde ocurre el fallo.
             </div>
             <div id="rxHdDropzone" class="rx-hd-dropzone" tabindex="0">
                 Arrastra archivos, haz clic para subir o <strong>pega con Ctrl+V</strong><br>
@@ -739,4 +817,5 @@ try {
 <script>
 window.RX_HELPDESK_CONFIG = <?= json_encode($rxHdConfig, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_AMP | JSON_HEX_QUOT) ?>;
 </script>
+<script src="<?= htmlspecialchars($rxHdBaseUrl, ENT_QUOTES, 'UTF-8') ?>vista/js/helpdesk_editor.js?v=<?= @filemtime(__DIR__ . '/../js/helpdesk_editor.js') ?: '1' ?>" defer></script>
 <script src="<?= htmlspecialchars($rxHdBaseUrl, ENT_QUOTES, 'UTF-8') ?>vista/js/helpdesk_widget.js?v=<?= @filemtime(__DIR__ . '/../js/helpdesk_widget.js') ?: '1' ?>" defer></script>

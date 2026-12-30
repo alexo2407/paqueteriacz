@@ -166,6 +166,37 @@ function hdRenderAdjuntos(array $lista): void {
 .hd-reply-mode-btn.active[data-mode="interno"] { background: #ca8a04; color: #fff; border-color: #ca8a04; }
 .hd-ctx-kv { font-size: .82rem; border-bottom: 1px solid #f1f5f9; padding: 6px 0; display: flex; justify-content: space-between; gap: 10px; }
 .hd-ctx-kv:last-child { border-bottom: none; }
+.hd-rich-content { font-size: .92rem; line-height: 1.56; color: #1e293b; word-break: break-word; }
+.hd-rich-content p { margin: 0 0 .5rem; }
+.hd-rich-content p:last-child { margin-bottom: 0; }
+.hd-rich-content ul, .hd-rich-content ol { margin: .35rem 0 .6rem 1.35rem; padding: 0; }
+.hd-rich-content blockquote {
+    border-left: 3px solid #0B4EA2;
+    background: #f1f5f9;
+    padding: .45rem .75rem;
+    border-radius: 0 7px 7px 0;
+    margin: .5rem 0;
+    color: #334155;
+}
+.hd-rich-content code {
+    background: #f1f5f9;
+    color: #be123c;
+    padding: 1px 5px;
+    border-radius: 4px;
+    font-family: Consolas, Menlo, monospace;
+    font-size: .82rem;
+}
+.hd-rich-content pre {
+    background: #0f172a;
+    color: #e2e8f0;
+    padding: .65rem .8rem;
+    border-radius: 8px;
+    font-family: Consolas, Menlo, monospace;
+    font-size: .8rem;
+    overflow-x: auto;
+    margin: .5rem 0;
+}
+.hd-rich-content a { color: #0B4EA2; text-decoration: underline; }
 </style>
 
 <div class="container-fluid py-3">
@@ -195,7 +226,7 @@ function hdRenderAdjuntos(array $lista): void {
                     </div>
                 </div>
                 <div class="p-3 p-md-4">
-                    <div style="white-space:pre-line;font-size:.94rem;line-height:1.58;color:#1e293b;"><?= htmlspecialchars($ticket['descripcion']) ?></div>
+                    <div class="hd-rich-content"><?= HelpdeskModel::renderMensajeHtml((string)$ticket['descripcion']) ?></div>
                     <?php hdRenderAdjuntos($adjPorMsg['inicial'] ?? []); ?>
                 </div>
             </div>
@@ -276,7 +307,7 @@ function hdRenderAdjuntos(array $lista): void {
                         </div>
                         <small class="text-muted"><?= function_exists('humanizeDate') ? htmlspecialchars(humanizeDate($m['created_at'])) : htmlspecialchars($m['created_at']) ?></small>
                     </div>
-                    <div style="white-space:pre-line;font-size:.91rem;line-height:1.5;"><?= htmlspecialchars($m['mensaje']) ?></div>
+                    <div class="hd-rich-content"><?= HelpdeskModel::renderMensajeHtml((string)$m['mensaje']) ?></div>
                     <?php hdRenderAdjuntos($adjPorMsg[(string)$m['id']] ?? []); ?>
                 </div>
                 <?php endforeach; ?>
@@ -565,12 +596,32 @@ document.addEventListener('DOMContentLoaded', function () {
     });
     const macroSel = document.getElementById('hdMacroSelect');
     const replyTxt = document.getElementById('hdReplyText');
+    let replyEditor = null;
+
+    if (window.RxHelpdeskEditor && replyTxt) {
+        replyEditor = window.RxHelpdeskEditor.create({
+            targetTextarea: replyTxt,
+            placeholder: 'Escribe tu respuesta... (puedes usar negrita, listas, citas, código o pegar capturas con Ctrl+V)',
+            minHeight: '115px',
+            onImagePaste: function (file) {
+                if (replyFiles.length < 3 && file.size <= 5 * 1024 * 1024) {
+                    replyFiles.push(file);
+                    renderReplyFiles();
+                }
+            }
+        });
+    }
+
     if (macroSel && replyTxt) {
         macroSel.addEventListener('change', function () {
             const idx = parseInt(this.value, 10);
             if (!isNaN(idx) && macros[idx]) {
-                replyTxt.value = (replyTxt.value ? replyTxt.value + "\n\n" : '') + macros[idx].mensaje;
-                replyTxt.focus();
+                if (replyEditor) {
+                    replyEditor.appendText(macros[idx].mensaje);
+                } else {
+                    replyTxt.value = (replyTxt.value ? replyTxt.value + "\n\n" : '') + macros[idx].mensaje;
+                    replyTxt.focus();
+                }
             }
             this.value = '';
         });
@@ -622,7 +673,7 @@ document.addEventListener('DOMContentLoaded', function () {
             renderReplyFiles();
         });
     }
-    if (replyTxt) {
+    if (replyTxt && !replyEditor) {
         replyTxt.addEventListener('paste', function (e) {
             const items = e.clipboardData && e.clipboardData.items;
             if (!items) return;
@@ -644,6 +695,15 @@ document.addEventListener('DOMContentLoaded', function () {
     if (formResp) {
         formResp.addEventListener('submit', function (e) {
             e.preventDefault();
+            if (replyEditor) {
+                const plain = replyEditor.getPlainText();
+                if (plain.length < 2) {
+                    Swal.fire({ icon: 'warning', title: 'Mensaje vacío', text: 'Escribe una respuesta antes de enviar.' });
+                    replyEditor.focus();
+                    return;
+                }
+                replyTxt.value = replyEditor.getHtml();
+            }
             const fd = new FormData(formResp);
             replyFiles.forEach(f => fd.append('adjuntos[]', f, f.name));
             replySubmit.disabled = true;

@@ -1060,5 +1060,6 @@ function copiarEnlacePublico() {
     });
 }
 </script>
+<?php if (!empty($_SESSION['registrado'])) { @include __DIR__ . '/../../includes/helpdesk_widget.php'; } ?>
 </body>
 </html>

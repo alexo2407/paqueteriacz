@@ -108,11 +108,12 @@ class HelpdeskNotifService
                 self::enviarPush($agId, $tituloPush, $cuerpoPush, $url);
                 // Por correo solo cuando es crítico/alta o si tiene asignación directa
                 if (in_array($prioridad, ['critica', 'alta'], true) || (int)($ticket['id_agente_asignado'] ?? 0) === $agId) {
+                    $descPlana = HelpdeskModel::extraerTextoPlano((string)($ticket['descripcion'] ?? ''));
                     $html = self::plantillaHtml(
                         $prioridad === 'critica' ? 'Ticket crítico reportado' : 'Nuevo reporte en Mesa de Ayuda',
                         $codigo,
                         "Interfaz: {$interfaz}",
-                        $asunto . "\n\n" . mb_substr((string)($ticket['descripcion'] ?? ''), 0, 280),
+                        $asunto . "\n\n" . mb_substr($descPlana, 0, 280),
                         $url
                     );
                     self::enviarCorreo((string)($ag['email'] ?? ''), "[RutaEx Helpdesk] {$codigo} - {$asunto}", $html);
@@ -137,7 +138,8 @@ class HelpdeskNotifService
             $codigo = $ticket['codigo'] ?? ('#' . $ticketId);
             $asuntoTicket = $ticket['asunto'] ?? '';
             $autorNombre = $autor['nombre'] ?? 'Usuario';
-            $resumen = mb_substr(trim($extracto), 0, 220);
+            require_once __DIR__ . '/../modelo/helpdesk.php';
+            $resumen = mb_substr(HelpdeskModel::extraerTextoPlano($extracto), 0, 220);
 
             if ($esDeSoporte) {
                 $destUid = (int)($ticket['id_usuario_creador'] ?? 0);

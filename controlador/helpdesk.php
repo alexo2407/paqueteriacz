@@ -229,11 +229,12 @@ class HelpdeskController
 
         $asunto = trim((string)($_POST['asunto'] ?? ''));
         $descripcion = trim((string)($_POST['descripcion'] ?? ''));
+        $descPlana = HelpdeskModel::extraerTextoPlano($descripcion);
 
         if (mb_strlen($asunto) < 3 || mb_strlen($asunto) > 200) {
             $this->jsonResponse(['success' => false, 'message' => 'Escribe un asunto breve (entre 3 y 200 caracteres).'], 422);
         }
-        if (mb_strlen($descripcion) < 5 || mb_strlen($descripcion) > 5000) {
+        if (mb_strlen($descPlana) < 5 || mb_strlen($descPlana) > 5000 || mb_strlen($descripcion) > 15000) {
             $this->jsonResponse(['success' => false, 'message' => 'Cuéntanos un poco más del problema (mínimo 5 caracteres).'], 422);
         }
 
@@ -333,6 +334,7 @@ class HelpdeskController
 
         $ticketId = (int)($_POST['id_ticket'] ?? 0);
         $mensaje = trim((string)($_POST['mensaje'] ?? ''));
+        $msgPlano = HelpdeskModel::extraerTextoPlano($mensaje);
         $esNotaInterna = !empty($_POST['es_nota_interna']) && canManageHelpdesk();
 
         if ($ticketId <= 0) {
@@ -342,7 +344,7 @@ class HelpdeskController
         if (!$ticket || !canViewHelpdeskTicket($ticket)) {
             $this->jsonResponse(['success' => false, 'message' => 'No tienes permiso para responder este ticket.'], 403);
         }
-        if (mb_strlen($mensaje) < 2 || mb_strlen($mensaje) > 5000) {
+        if (mb_strlen($msgPlano) < 2 || mb_strlen($msgPlano) > 5000 || mb_strlen($mensaje) > 15000) {
             $this->jsonResponse(['success' => false, 'message' => 'Escribe un mensaje antes de enviar.'], 422);
         }
 
@@ -361,7 +363,7 @@ class HelpdeskController
                 HelpdeskNotifService::notificarRespuesta(
                     $ticketAct,
                     ['id' => $uid, 'nombre' => $_SESSION['nombre'] ?? 'Usuario'],
-                    $mensaje,
+                    $msgPlano,
                     $esDeSoporte
                 );
             }
