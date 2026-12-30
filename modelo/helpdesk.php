@@ -338,15 +338,16 @@ class HelpdeskModel
      */
     public static function sanitizarHtmlMensaje(string $raw): string
     {
+        $raw = str_ireplace(['&nbsp;', "\xC2\xA0"], ' ', $raw);
         $raw = trim($raw);
         if ($raw === '') {
             return '';
         }
         if (strip_tags($raw) === $raw) {
-            return $raw;
+            return trim(html_entity_decode($raw, ENT_QUOTES | ENT_HTML5, 'UTF-8'));
         }
         if (!class_exists('DOMDocument')) {
-            return trim(strip_tags($raw));
+            return trim(html_entity_decode(strip_tags($raw), ENT_QUOTES | ENT_HTML5, 'UTF-8'));
         }
 
         $allowedTags = [
@@ -443,6 +444,7 @@ class HelpdeskModel
         foreach ($root->childNodes as $c) {
             $out .= $dom->saveHTML($c);
         }
+        $out = str_ireplace(['&nbsp;', "\xC2\xA0"], ' ', $out);
         return trim($out);
     }
 
@@ -474,7 +476,9 @@ class HelpdeskModel
             return '';
         }
         if (!preg_match('/<(p|br|strong|b|em|i|u|s|del|ul|ol|li|blockquote|code|pre|a|div|span)(\s|>|\/)/i', $stored)) {
-            return nl2br(htmlspecialchars($stored, ENT_QUOTES, 'UTF-8'));
+            $normalized = str_ireplace(['&nbsp;', "\xC2\xA0"], ' ', $stored);
+            $normalized = trim($normalized);
+            return nl2br(htmlspecialchars($normalized, ENT_QUOTES, 'UTF-8'));
         }
         return self::sanitizarHtmlMensaje($stored);
     }

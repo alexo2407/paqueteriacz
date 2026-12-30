@@ -14,7 +14,7 @@
     function injectStyles() {
         if (document.getElementById('rxHdEditorStyles')) return;
         var css = '' +
-            '.rx-ed-wrap{border:1.5px solid #cbd5e1;border-radius:9px;background:#fff;overflow:hidden;transition:border-color .15s,box-shadow .15s;font-family:inherit;}' +
+            '.rx-ed-wrap{border:1.5px solid #cbd5e1;border-radius:9px;background:#fff;overflow:hidden;margin-bottom:8px;transition:border-color .15s,box-shadow .15s;font-family:inherit;}' +
             '.rx-ed-wrap:focus-within{border-color:#0B4EA2;box-shadow:0 0 0 3px rgba(11,78,162,0.14);}' +
             '.rx-ed-toolbar{display:flex;flex-wrap:wrap;align-items:center;gap:2px;padding:5px 7px;background:#f8fafc;border-bottom:1px solid #e2e8f0;}' +
             '.rx-ed-btn{border:1px solid transparent;background:transparent;color:#334155;border-radius:6px;min-width:28px;height:27px;padding:0 6px;font-size:12.5px;font-weight:700;line-height:1;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;transition:background .12s,color .12s,border-color .12s;}' +
@@ -46,11 +46,10 @@
     }
 
     function sanitizeClientHtml(html) {
-        var raw = String(html || '').trim();
+        var raw = String(html || '').replace(/&nbsp;|\u00a0/gi, ' ').trim();
         if (!raw) return '';
         var plainCheck = raw
             .replace(/<br\s*\/?>/gi, '')
-            .replace(/&nbsp;/gi, ' ')
             .replace(/<[^>]*>/g, '')
             .trim();
         if (!plainCheck) return '';
