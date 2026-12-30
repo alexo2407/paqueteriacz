@@ -57,6 +57,7 @@ class EnlacesModel
             "codigos_postales",
             "webhooks",
             "forwarding",
+            "helpdesk",
             "salir"
         ];
 
@@ -72,7 +73,7 @@ class EnlacesModel
                 $archivo .= "/" . $accion . ".php";
             } else {
                 // Casos especiales: módulos sin acción que necesitan redirección
-                if ($modulo === 'seguimiento' || $modulo === 'codigos_postales' || $modulo === 'webhooks' || $modulo === 'forwarding') {
+                if ($modulo === 'seguimiento' || $modulo === 'codigos_postales' || $modulo === 'webhooks' || $modulo === 'forwarding' || $modulo === 'helpdesk') {
                     // Redirigir módulos sin acción a su archivo index/listar
                     if ($modulo === 'seguimiento') {
                         $archivo .= "/listar.php";

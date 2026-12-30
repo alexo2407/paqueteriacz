@@ -466,6 +466,23 @@ class UsuariosController
                 exit;
             }
 
+            // Usuarios exclusivamente Soporte van a la Mesa de Ayuda
+            $rolSoporteNombre = defined('ROL_NOMBRE_SOPORTE') ? ROL_NOMBRE_SOPORTE : 'Soporte';
+            $isSoporteOnly = in_array($rolSoporteNombre, $rolesNombres, true)
+                && !$isAdmin
+                && !$isRepartidor
+                && !$isClienteCRM
+                && !$isProveedorCRM
+                && !$isNutraTradeClient
+                && !$isMensajero
+                && !in_array(ROL_NOMBRE_VENDEDOR, $rolesNombres, true);
+            if ($isSoporteOnly) {
+                set_flash('success', 'Bienvenido ' . ($user['Usuario'] ?? ''));
+                $redirectUrl = defined('RUTA_URL') ? RUTA_URL . 'helpdesk' : 'index.php?enlace=helpdesk';
+                header('Location: ' . $redirectUrl);
+                exit;
+            }
+
             // Para otros roles (Admin), redirigir a dashboard principal
             set_flash('success', 'Bienvenido ' . ($user['Usuario'] ?? '')); 
             $dashboardUrl = defined('RUTA_URL') ? RUTA_URL . 'dashboard' : 'index.php?enlace=dashboard';

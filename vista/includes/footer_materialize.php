@@ -121,5 +121,7 @@ if ($flash) {
 }
 ?>
 
+<?php if (!empty($_SESSION['registrado'])) { @include __DIR__ . '/helpdesk_widget.php'; } ?>
+
 </body>
 </html>

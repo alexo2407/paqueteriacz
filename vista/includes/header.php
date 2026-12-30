@@ -12,6 +12,8 @@
     $rolClienteCRM   = defined('ROL_NOMBRE_CLIENTE_CRM')   ? ROL_NOMBRE_CLIENTE_CRM   : 'Cliente CRM';
     $isProveedorCRM  = in_array($rolProveedorCRM, $rolesNombres, true);
     $isClienteCRM    = in_array($rolClienteCRM,   $rolesNombres, true);
+    $rolSoporte      = defined('ROL_NOMBRE_SOPORTE') ? ROL_NOMBRE_SOPORTE : 'Soporte';
+    $isSoporte       = in_array($rolSoporte, $rolesNombres, true);
     $isNutraTradeClient = in_array(ROL_NOMBRE_PROVEEDOR, $rolesNombres, true) || ($_SESSION['rol'] ?? null) == (defined('ROL_PROVEEDOR') ? ROL_PROVEEDOR : 4);
     $isMensajero     = in_array(ROL_NOMBRE_CLIENTE, $rolesNombres, true) || ($_SESSION['rol'] ?? null) == (defined('ROL_CLIENTE') ? ROL_CLIENTE : 5);
     
@@ -26,8 +28,25 @@
         $homeUrl = RUTA_URL . 'seguimiento/admin_tracking';
     } elseif ($isMensajero && !$isAdmin) {
         $homeUrl = RUTA_URL . 'logistica/dashboard';
+    } elseif ($isSoporte && !$isAdmin && !$isVendedor) {
+        $homeUrl = RUTA_URL . 'helpdesk';
     } else {
         $homeUrl = RUTA_URL . 'dashboard';
+    }
+
+    // ── Badge independiente de Mesa de Ayuda / Helpdesk (degradación segura) ──
+    $helpdeskBadgeCount = 0;
+    $helpdeskCanManage  = ($isAdmin || $isSoporte);
+    try {
+        $hdNavUid = (int)($_SESSION['user_id'] ?? $_SESSION['idUsuario'] ?? 0);
+        if ($hdNavUid > 0 && file_exists(__DIR__ . '/../../modelo/helpdesk.php')) {
+            require_once __DIR__ . '/../../modelo/helpdesk.php';
+            if (HelpdeskModel::isInstalled()) {
+                $helpdeskBadgeCount = HelpdeskModel::contarPendientesParaUsuario($hdNavUid, $helpdeskCanManage);
+            }
+        }
+    } catch (\Throwable $e) {
+        $helpdeskBadgeCount = 0;
     }
 
     // ── Notificaciones ──────────────────────────────────────────────────────
@@ -130,8 +149,20 @@
             <span style="font-family:'Inter',sans-serif;font-size:1.38rem;font-weight:400;color:rgba(255,255,255,0.85);letter-spacing:0.2px;line-height:1;">Latam</span>
         </a>
 
-        <!-- Derecha: notificaciones + usuario -->
+        <!-- Derecha: soporte + notificaciones + usuario -->
         <ul class="navbar-nav ms-auto flex-row align-items-center gap-2">
+
+            <!-- ═ MESA DE AYUDA / HELPDESK ═ -->
+            <li class="nav-item">
+                <a class="nav-link px-2 position-relative" href="<?= RUTA_URL ?>helpdesk"
+                   title="<?= $helpdeskCanManage ? 'Mesa de Ayuda / Tickets' : 'Soporte / Mis Tickets' ?>"
+                   aria-label="Mesa de Ayuda">
+                    <i class="bi bi-headset" style="font-size:1.25rem"></i>
+                    <?php if ($helpdeskBadgeCount > 0): ?>
+                    <span class="bs-nav-badge" id="navHelpdeskBadge" style="background:#FF8A00;"><?= $helpdeskBadgeCount ?></span>
+                    <?php endif; ?>
+                </a>
+            </li>
 
             <?php if (!$isRepartidor || $isAdmin): ?>
             <!-- ═ NOTIF DROPDOWN ═ -->
@@ -583,6 +614,21 @@
             <div class="sidebar-label">Documentación</div>
             <a href="<?= RUTA_URL ?>pedidos/api_doc" class="nav-link">
                 <i class="bi bi-code-slash"></i> Documentación API
+            </a>
+            <?php endif; ?>
+
+            <!-- ═══ Soporte / Helpdesk (todos los usuarios) ═══ -->
+            <hr class="sidebar-divider">
+            <div class="sidebar-label">Soporte</div>
+            <a href="<?= RUTA_URL ?>helpdesk" class="nav-link d-flex align-items-center justify-content-between">
+                <span><i class="bi bi-headset me-1"></i> <?= $helpdeskCanManage ? 'Mesa de Ayuda' : 'Soporte / Mis Tickets' ?></span>
+                <?php if ($helpdeskBadgeCount > 0): ?>
+                <span class="badge" style="background:#FF8A00;color:#fff;"><?= $helpdeskBadgeCount ?></span>
+                <?php endif; ?>
+            </a>
+            <?php if ($helpdeskCanManage): ?>
+            <a href="<?= RUTA_URL ?>helpdesk/metricas" class="nav-link">
+                <i class="bi bi-bug-fill"></i> Errores por Interfaz
             </a>
             <?php endif; ?>
 

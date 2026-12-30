@@ -98,3 +98,9 @@ install-workers-production.sh
 debug_dump.txt
 force_logout.php
 scratch/
+
+# =====================================================
+# Adjuntos privados del Helpdesk
+# =====================================================
+storage/helpdesk/*
+!storage/helpdesk/.htaccess

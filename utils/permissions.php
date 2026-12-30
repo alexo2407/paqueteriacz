@@ -10,6 +10,7 @@ if (!defined('ROL_CLIENTE')) define('ROL_CLIENTE', 4);      // Logística - quie
 if (!defined('ROL_PROVEEDOR')) define('ROL_PROVEEDOR', 5);  // Logística - quien rastrea pedidos
 if (!defined('ROL_PROVEEDOR_CRM')) define('ROL_PROVEEDOR_CRM', 6);  // CRM (verificado en BD)
 if (!defined('ROL_CLIENTE_CRM')) define('ROL_CLIENTE_CRM', 7);      // CRM (verificado en BD)
+if (!defined('ROL_SOPORTE')) define('ROL_SOPORTE', 8);              // Mesa de Ayuda / Helpdesk
 
 
 
@@ -23,6 +24,7 @@ if (!defined('ROL_NOMBRE_CLIENTE')) define('ROL_NOMBRE_CLIENTE', 'Cliente');    
 if (!defined('ROL_NOMBRE_PROVEEDOR')) define('ROL_NOMBRE_PROVEEDOR', 'Proveedor');  // ID 5 en BD
 if (!defined('ROL_NOMBRE_PROVEEDOR_CRM')) define('ROL_NOMBRE_PROVEEDOR_CRM', 'Proveedor CRM');  // CRM
 if (!defined('ROL_NOMBRE_CLIENTE_CRM')) define('ROL_NOMBRE_CLIENTE_CRM', 'Cliente CRM');      // CRM
+if (!defined('ROL_NOMBRE_SOPORTE')) define('ROL_NOMBRE_SOPORTE', 'Soporte');                  // Helpdesk
 
 /**
  * Permissions Helper
@@ -1451,7 +1453,92 @@ function isProveedorAllowedForUser(int $idProveedor, ?int $userId = null, bool $
     return in_array($idProveedor, $allowedIds, true);
 }
 
+/**
+ * Verifica si el usuario actual (o el indicado por $userId) tiene el rol 'Soporte'.
+ *
+ * @param int|null $userId
+ * @return bool
+ */
+function isSoporte(?int $userId = null): bool {
+    $currentUid = getCurrentUserId();
+    $uid = $userId !== null ? (int)$userId : (int)$currentUid;
 
+    if ($userId === null || ($currentUid !== null && $uid === (int)$currentUid)) {
+        if (isset($_SESSION['roles_nombres']) && is_array($_SESSION['roles_nombres'])) {
+            if (in_array(ROL_NOMBRE_SOPORTE, $_SESSION['roles_nombres'], true)) {
+                return true;
+            }
+        }
+        if (isset($_SESSION['rol_nombre']) && $_SESSION['rol_nombre'] === ROL_NOMBRE_SOPORTE) {
+            return true;
+        }
+        if (isset($_SESSION['roles']) && is_array($_SESSION['roles'])) {
+            if (in_array(ROL_SOPORTE, array_map('intval', $_SESSION['roles']), true)) {
+                return true;
+            }
+        }
+        if (isset($_SESSION['rol']) && (int)$_SESSION['rol'] === ROL_SOPORTE) {
+            return true;
+        }
+    }
 
+    if ($uid <= 0) {
+        return false;
+    }
 
+    static $cacheSoporte = [];
+    if (isset($cacheSoporte[$uid])) {
+        return $cacheSoporte[$uid];
+    }
 
+    try {
+        require_once __DIR__ . '/../modelo/conexion.php';
+        $db = (new Conexion())->conectar();
+        $stmt = $db->prepare("
+            SELECT 1
+            FROM usuarios_roles ur
+            INNER JOIN roles r ON r.id = ur.id_rol
+            WHERE ur.id_usuario = :uid
+              AND (r.nombre_rol = :nombre OR r.id = :id_rol)
+            LIMIT 1
+        ");
+        $stmt->execute([
+            ':uid'    => $uid,
+            ':nombre' => ROL_NOMBRE_SOPORTE,
+            ':id_rol' => ROL_SOPORTE,
+        ]);
+        $cacheSoporte[$uid] = (bool)$stmt->fetchColumn();
+        return $cacheSoporte[$uid];
+    } catch (\Throwable $e) {
+        $cacheSoporte[$uid] = false;
+        return false;
+    }
+}
+
+/**
+ * Verifica si el usuario actual puede gestionar la mesa de ayuda (Soporte o Admin).
+ *
+ * @return bool
+ */
+function canManageHelpdesk(): bool {
+    return isAdmin() || isSuperAdmin() || isSoporte();
+}
+
+/**
+ * Verifica si el usuario actual puede ver un ticket de Helpdesk.
+ * - Soporte / Admin: ven todos los tickets.
+ * - Cualquier otro usuario: solo sus propios tickets.
+ *
+ * @param array $ticket
+ * @return bool
+ */
+function canViewHelpdeskTicket(array $ticket): bool {
+    if (canManageHelpdesk()) {
+        return true;
+    }
+    $uid = getCurrentUserId();
+    if (!$uid) {
+        return false;
+    }
+    return isset($ticket['id_usuario_creador']) && (int)$ticket['id_usuario_creador'] === (int)$uid;
+}

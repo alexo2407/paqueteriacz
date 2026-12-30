@@ -74,6 +74,9 @@ if ($enlaceSolicitado === null || $enlaceSolicitado === '') {
         } elseif (isUserCliente($userId) && !isUserAdmin($userId)) {
             // Usuarios Logística (Cliente) van a su tracking de estados
             header('Location: ' . RUTA_URL . 'seguimiento/admin_tracking');
+        } elseif (userHasRole($userId, 'Soporte') && !isUserAdmin($userId) && !isUserProveedor($userId) && !userHasRole($userId, 'Repartidor') && !userHasRole($userId, 'Vendedor')) {
+            // Usuarios exclusivamente Soporte van directo a la Mesa de Ayuda
+            header('Location: ' . RUTA_URL . 'helpdesk');
         } else {
             // Otros roles van al dashboard general
             header('Location: ' . RUTA_URL . 'dashboard');
@@ -95,6 +98,9 @@ if ($primerSegmento === 'inicio' && !empty($_SESSION['registrado'])) {
     } elseif (isUserCliente($userId) && !isUserAdmin($userId)) {
         // Usuarios Logística (Cliente) van a su tracking de estados
         header('Location: ' . RUTA_URL . 'seguimiento/admin_tracking');
+    } elseif (userHasRole($userId, 'Soporte') && !isUserAdmin($userId) && !isUserProveedor($userId) && !userHasRole($userId, 'Repartidor') && !userHasRole($userId, 'Vendedor')) {
+        // Usuarios exclusivamente Soporte van directo a la Mesa de Ayuda
+        header('Location: ' . RUTA_URL . 'helpdesk');
     } else {
         // Otros roles van al dashboard general
         header('Location: ' . RUTA_URL . 'dashboard');

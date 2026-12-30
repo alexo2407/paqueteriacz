@@ -121,11 +121,12 @@ class EnlacesController
             $userRoleNames = $_SESSION['roles_nombres'] ?? [];
             $isAdmin = is_array($userRoleNames) && in_array(ROL_NOMBRE_ADMIN, $userRoleNames, true);
 
-            // Excepción especial: usuarios/perfil es accesible para todos los usuarios autenticados
+            // Excepción especial: usuarios/perfil y helpdesk son accesibles para todos los usuarios autenticados
             $accion = $segmentos[1] ?? null;
             $isPerfilRoute = ($modulo === 'usuarios' && $accion === 'perfil');
+            $isHelpdeskRoute = ($modulo === 'helpdesk');
 
-            if (!$isAdmin && !$isPerfilRoute && isset($allowedByModule[$modulo])) {
+            if (!$isAdmin && !$isPerfilRoute && !$isHelpdeskRoute && isset($allowedByModule[$modulo])) {
                 $permitidos = $allowedByModule[$modulo];
                 if (!is_array($userRoleNames) || count(array_intersect($permitidos, $userRoleNames)) === 0) {
                     // Si es cliente intentando acceder a una ruta sin permiso → redirigir a su tracking
@@ -134,6 +135,11 @@ class EnlacesController
                             set_flash('error', 'Acceso denegado para tu rol.');
                         }
                         header('Location: ' . (defined('RUTA_URL') ? RUTA_URL . 'seguimiento/admin_tracking' : 'index.php?enlace=seguimiento/admin_tracking'));
+                    } elseif (defined('ROL_NOMBRE_SOPORTE') && in_array(ROL_NOMBRE_SOPORTE, $userRoleNames, true)) {
+                        if ($modulo !== 'dashboard') {
+                            set_flash('error', 'Acceso denegado para tu rol.');
+                        }
+                        header('Location: ' . (defined('RUTA_URL') ? RUTA_URL . 'helpdesk' : 'index.php?enlace=helpdesk'));
                     } else {
                         set_flash('error', 'Acceso denegado para tu rol.');
                         header('Location: ' . (defined('RUTA_URL') ? RUTA_URL . 'dashboard' : 'index.php?enlace=dashboard'));

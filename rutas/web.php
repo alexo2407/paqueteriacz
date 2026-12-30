@@ -2218,3 +2218,55 @@ if (isset($ruta[0]) && $ruta[0] === 'push') {
     exit;
 }
 
+// ─────────────────────────────────────────────────────────────────────────────
+// Helpdesk — acciones AJAX, POST y descarga autenticada de adjuntos
+// Las vistas GET (helpdesk, helpdesk/index, helpdesk/ver/{id}, helpdesk/metricas)
+// continúan por template.php -> EnlacesController.
+// ─────────────────────────────────────────────────────────────────────────────
+if (isset($ruta[0]) && $ruta[0] === 'helpdesk' && isset($ruta[1])) {
+    $hdAccion = $ruta[1];
+    $hdAccionesPost = ['crear', 'responder', 'actualizar', 'tomar', 'calificar', 'reabrir'];
+    $hdAccionesGet  = ['adjunto', 'listar_ajax', 'buscar_orden', 'resumen_badge'];
+
+    if (
+        ($_SERVER['REQUEST_METHOD'] === 'POST' && in_array($hdAccion, $hdAccionesPost, true)) ||
+        ($_SERVER['REQUEST_METHOD'] === 'GET'  && in_array($hdAccion, $hdAccionesGet, true))
+    ) {
+        require_once __DIR__ . '/../controlador/helpdesk.php';
+        $hdCtrl = new HelpdeskController();
+
+        switch ($hdAccion) {
+            case 'crear':
+                $hdCtrl->crear();
+                break;
+            case 'responder':
+                $hdCtrl->responder();
+                break;
+            case 'actualizar':
+                $hdCtrl->actualizar();
+                break;
+            case 'tomar':
+                $hdCtrl->tomar();
+                break;
+            case 'calificar':
+                $hdCtrl->calificar();
+                break;
+            case 'reabrir':
+                $hdCtrl->reabrir();
+                break;
+            case 'adjunto':
+                $hdCtrl->descargarAdjunto((int)($ruta[2] ?? 0));
+                break;
+            case 'listar_ajax':
+                $hdCtrl->listarAjax();
+                break;
+            case 'buscar_orden':
+                $hdCtrl->buscarOrdenAjax();
+                break;
+            case 'resumen_badge':
+                $hdCtrl->resumenBadgeAjax();
+                break;
+        }
+        exit;
+    }
+}

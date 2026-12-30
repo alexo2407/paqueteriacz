@@ -1,0 +1,9 @@
+# Bloquear acceso web directo a los adjuntos privados del Helpdesk.
+# Los archivos se sirven únicamente mediante GET /helpdesk/adjunto/{id} tras validar sesión y permisos.
+<IfModule mod_authz_core.c>
+    Require all denied
+</IfModule>
+<IfModule !mod_authz_core.c>
+    Order allow,deny
+    Deny from all
+</IfModule>

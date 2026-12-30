@@ -43,6 +43,8 @@ $_bcMap = [
     'doc'                  => 'API Docs',
     'api_doc'              => 'Documentación API',
     'crmdoc'               => 'Doc. CRM',
+    'helpdesk'             => 'Mesa de Ayuda',
+    'metricas'             => 'Errores por Interfaz',
 ];
 
 $_bcEnlace = isset($_GET['enlace']) ? trim($_GET['enlace'], '/') : '';
