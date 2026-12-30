@@ -212,7 +212,7 @@ $(document).ready(function() {
             }
         ],
         language: {
-            url: '//cdn.jsdelivr.net/npm/datatables.net-plugins@1.13.7/i18n/es-ES.json'
+            url: '<?= RUTA_URL ?>vista/js/datatables-es-ES.json'
         }
     });
 

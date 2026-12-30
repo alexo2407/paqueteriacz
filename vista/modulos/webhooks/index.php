@@ -439,7 +439,7 @@ $(document).ready(function () {
         order: [[1, 'desc']],
         pageLength: 50,
         lengthMenu: [25, 50, 100, 250, 500],
-        language: { url: 'https://cdn.jsdelivr.net/npm/datatables.net-plugins@1.13.7/i18n/es-ES.json' },
+        language: { url: 'https:<?= RUTA_URL ?>vista/js/datatables-es-ES.json' },
         responsive: true,
         columns: [
             // 0: id

@@ -1618,7 +1618,7 @@ $(document).ready(function() {
     if ($('#tblProviders').length) {
         $('#tblProviders').DataTable({
             responsive: true,
-            language: { url: '//cdn.jsdelivr.net/npm/datatables.net-plugins@1.13.7/i18n/es-ES.json' },
+            language: { url: '<?= RUTA_URL ?>vista/js/datatables-es-ES.json' },
             pageLength: 25,
             order: [[0, 'desc']]
         });
