@@ -1148,4 +1148,323 @@ class ProductoModel
             return null;
         }
     }
+
+    /**
+     * Listar productos con métricas detalladas de inventario sin producto cartesiano.
+     * Incluye kardex bruto, reservas activas en bodega, unidades en proceso en pedidos,
+     * cache de tabla inventario y desfase cache vs kardex.
+     *
+     * @param int|array|null $idUsuarioCreador
+     * @param bool           $soloActivos
+     * @param PDO|null       $pdo
+     * @return array
+     */
+    public static function listarConInventarioDetallado($idUsuarioCreador = null, $soloActivos = true, ?PDO $pdo = null): array
+    {
+        try {
+            $db = $pdo ?: (new Conexion())->conectar();
+
+            $whereClauses = [];
+            $bindInts = [];
+
+            if ($idUsuarioCreador !== null) {
+                if (is_array($idUsuarioCreador)) {
+                    if (empty($idUsuarioCreador)) {
+                        $whereClauses[] = '1 = 0';
+                    } else {
+                        $placeholders = [];
+                        foreach (array_values($idUsuarioCreador) as $i => $v) {
+                            $ph = ':id_usr_det_' . $i;
+                            $placeholders[] = $ph;
+                            $bindInts[$ph] = (int)$v;
+                        }
+                        $whereClauses[] = 'p.id_usuario_creador IN (' . implode(',', $placeholders) . ')';
+                    }
+                } else {
+                    $whereClauses[] = 'p.id_usuario_creador = :id_usuario_creador_det';
+                    $bindInts[':id_usuario_creador_det'] = (int)$idUsuarioCreador;
+                }
+            }
+
+            if ($soloActivos) {
+                $whereClauses[] = 'p.activo = 1';
+            }
+
+            $whereClause = !empty($whereClauses) ? 'WHERE ' . implode(' AND ', $whereClauses) : '';
+
+            $sql = "SELECT
+                        p.id,
+                        p.sku,
+                        p.nombre,
+                        p.descripcion,
+                        p.precio_usd,
+                        p.categoria_id,
+                        p.marca,
+                        p.unidad_medida,
+                        p.stock_minimo,
+                        p.stock_maximo,
+                        p.activo,
+                        p.imagen_url,
+                        p.es_combo,
+                        p.id_usuario_creador,
+                        uc.nombre AS creador_nombre,
+                        COALESCE(m.stock_kardex_bruto, 0) AS stock_kardex_bruto,
+                        COALESCE(r.reservas_activas, 0) AS reservas_activas,
+                        (COALESCE(m.stock_kardex_bruto, 0) - COALESCE(r.reservas_activas, 0)) AS stock_total,
+                        COALESCE(pp_agg.en_proceso_pedidos, 0) AS en_proceso_pedidos,
+                        COALESCE(inv.cache_inv_disponible, 0) AS cache_inv_disponible,
+                        COALESCE(inv.cache_inv_reservada, 0) AS cache_inv_reservada,
+                        (COALESCE(inv.cache_inv_disponible, 0) - COALESCE(m.stock_kardex_bruto, 0)) AS desfase_cache_vs_kardex
+                    FROM productos p
+                    LEFT JOIN usuarios uc ON uc.id = p.id_usuario_creador
+                    LEFT JOIN (
+                        SELECT s.id_producto, COALESCE(SUM(s.cantidad), 0) AS stock_kardex_bruto
+                        FROM stock s
+                        GROUP BY s.id_producto
+                    ) m ON m.id_producto = p.id
+                    LEFT JOIN (
+                        SELECT prs.id_producto, COALESCE(SUM(prs.cantidad), 0) AS reservas_activas
+                        FROM pedido_reservas_stock prs
+                        INNER JOIN pedidos ped ON ped.id = prs.id_pedido
+                        WHERE prs.liberada = 0 AND ped.id_estado = 1
+                        GROUP BY prs.id_producto
+                    ) r ON r.id_producto = p.id
+                    LEFT JOIN (
+                        SELECT i.id_producto,
+                               COALESCE(SUM(i.cantidad_disponible), 0) AS cache_inv_disponible,
+                               COALESCE(SUM(i.cantidad_reservada), 0) AS cache_inv_reservada
+                        FROM inventario i
+                        GROUP BY i.id_producto
+                    ) inv ON inv.id_producto = p.id
+                    LEFT JOIN (
+                        SELECT pp.id_producto, COALESCE(SUM(pp.cantidad), 0) AS en_proceso_pedidos
+                        FROM pedidos_productos pp
+                        INNER JOIN pedidos pe ON pe.id = pp.id_pedido
+                        WHERE pe.id_estado NOT IN (3, 14)
+                        GROUP BY pp.id_producto
+                    ) pp_agg ON pp_agg.id_producto = p.id
+                    {$whereClause}
+                    ORDER BY p.nombre ASC, p.id ASC";
+
+            $stmt = $db->prepare($sql);
+            foreach ($bindInts as $k => $v) {
+                $stmt->bindValue($k, $v, PDO::PARAM_INT);
+            }
+            $stmt->execute();
+            return $stmt->fetchAll(PDO::FETCH_ASSOC);
+        } catch (PDOException $e) {
+            error_log('Error al listar productos detallados: ' . $e->getMessage(), 3, __DIR__ . '/../logs/errors.log');
+            return [];
+        }
+    }
+
+    /**
+     * Obtener diagnóstico completo de stock, reservas, cache de inventario y
+     * posibles pedidos/reservas cruzados respecto a un producto contraparte.
+     *
+     * @param int      $idProducto
+     * @param int|null $idContraparte
+     * @param PDO|null $pdo
+     * @return array|null
+     */
+    public static function obtenerDiagnosticoStock(int $idProducto, ?int $idContraparte = null, ?PDO $pdo = null): ?array
+    {
+        try {
+            $db = $pdo ?: (new Conexion())->conectar();
+
+            $stmtProd = $db->prepare('
+                SELECT p.id, p.sku, p.nombre, p.activo, p.stock_minimo, p.stock_maximo,
+                       p.id_usuario_creador, u.nombre AS creador_nombre
+                FROM productos p
+                LEFT JOIN usuarios u ON u.id = p.id_usuario_creador
+                WHERE p.id = :id
+                LIMIT 1
+            ');
+            $stmtProd->bindValue(':id', $idProducto, PDO::PARAM_INT);
+            $stmtProd->execute();
+            $prod = $stmtProd->fetch(PDO::FETCH_ASSOC);
+            if (!$prod) {
+                return null;
+            }
+
+            // 1. Kardex bruto
+            $stmtK = $db->prepare('SELECT COALESCE(SUM(cantidad), 0) FROM stock WHERE id_producto = :id');
+            $stmtK->bindValue(':id', $idProducto, PDO::PARAM_INT);
+            $stmtK->execute();
+            $kardexBruto = (int)$stmtK->fetchColumn();
+
+            // 2. Reservas activas en bodega (estado 1, liberada = 0)
+            $stmtR = $db->prepare('
+                SELECT COALESCE(SUM(prs.cantidad), 0)
+                FROM pedido_reservas_stock prs
+                INNER JOIN pedidos ped ON ped.id = prs.id_pedido
+                WHERE prs.id_producto = :id
+                  AND prs.liberada = 0
+                  AND ped.id_estado = 1
+            ');
+            $stmtR->bindValue(':id', $idProducto, PDO::PARAM_INT);
+            $stmtR->execute();
+            $reservasActivas = (int)$stmtR->fetchColumn();
+
+            // 3. Unidades en proceso en pedidos (estados != Entregado / Liquidado)
+            $stmtP = $db->prepare('
+                SELECT COALESCE(SUM(pp.cantidad), 0)
+                FROM pedidos_productos pp
+                INNER JOIN pedidos pe ON pe.id = pp.id_pedido
+                WHERE pp.id_producto = :id
+                  AND pe.id_estado NOT IN (3, 14)
+            ');
+            $stmtP->bindValue(':id', $idProducto, PDO::PARAM_INT);
+            $stmtP->execute();
+            $enProcesoPedidos = (int)$stmtP->fetchColumn();
+
+            // 4. Cache en tabla inventario
+            $stmtInv = $db->prepare('
+                SELECT COALESCE(SUM(cantidad_disponible), 0) AS cache_disp,
+                       COALESCE(SUM(cantidad_reservada), 0) AS cache_res
+                FROM inventario
+                WHERE id_producto = :id
+            ');
+            $stmtInv->bindValue(':id', $idProducto, PDO::PARAM_INT);
+            $stmtInv->execute();
+            $invRow = $stmtInv->fetch(PDO::FETCH_ASSOC) ?: ['cache_disp' => 0, 'cache_res' => 0];
+            $cacheDisp = (int)$invRow['cache_disp'];
+            $cacheRes  = (int)$invRow['cache_res'];
+
+            $stockDisponible      = $kardexBruto - $reservasActivas;
+            $desfaseCacheKardex   = $cacheDisp - $kardexBruto;
+            $desfaseReservas      = $cacheRes - $reservasActivas;
+            $stockMinimo          = isset($prod['stock_minimo']) ? (int)$prod['stock_minimo'] : 10;
+
+            $estadoStock = $stockDisponible <= 0
+                ? 'Agotado'
+                : ($stockDisponible < $stockMinimo ? 'Bajo' : 'Normal');
+
+            $pedidosCruzadosUnid     = 0;
+            $pedidosCruzadosNum      = 0;
+            $reservasCruzadasUnid    = 0;
+            $reservasCruzadasNum     = 0;
+            $contraparteClienteId    = null;
+            $contraparteClienteNom   = null;
+
+            if ($idContraparte !== null && $idContraparte > 0 && $idContraparte !== $idProducto) {
+                $stmtC = $db->prepare('
+                    SELECT p.id_usuario_creador, u.nombre AS creador_nombre
+                    FROM productos p
+                    LEFT JOIN usuarios u ON u.id = p.id_usuario_creador
+                    WHERE p.id = :id_c
+                    LIMIT 1
+                ');
+                $stmtC->bindValue(':id_c', $idContraparte, PDO::PARAM_INT);
+                $stmtC->execute();
+                $contra = $stmtC->fetch(PDO::FETCH_ASSOC);
+
+                if ($contra && $contra['id_usuario_creador'] !== null && (int)$contra['id_usuario_creador'] > 0) {
+                    $contraparteClienteId  = (int)$contra['id_usuario_creador'];
+                    $contraparteClienteNom = $contra['creador_nombre'] ?? null;
+
+                    // Pedidos activos del cliente contraparte apuntando a $idProducto
+                    $stmtPC = $db->prepare('
+                        SELECT COUNT(DISTINCT pe.id) AS num_pedidos,
+                               COALESCE(SUM(pp.cantidad), 0) AS unidades
+                        FROM pedidos_productos pp
+                        INNER JOIN pedidos pe ON pe.id = pp.id_pedido
+                        WHERE pp.id_producto = :id_prod
+                          AND pe.id_cliente = :id_cli
+                          AND pe.id_estado NOT IN (3, 14)
+                    ');
+                    $stmtPC->bindValue(':id_prod', $idProducto, PDO::PARAM_INT);
+                    $stmtPC->bindValue(':id_cli', $contraparteClienteId, PDO::PARAM_INT);
+                    $stmtPC->execute();
+                    $pcRow = $stmtPC->fetch(PDO::FETCH_ASSOC) ?: [];
+                    $pedidosCruzadosNum  = (int)($pcRow['num_pedidos'] ?? 0);
+                    $pedidosCruzadosUnid = (int)($pcRow['unidades'] ?? 0);
+
+                    // Reservas activas En Bodega elegibles para reasignar sin colisión
+                    $stmtRC = $db->prepare('
+                        SELECT COUNT(DISTINCT prs.id_pedido) AS num_pedidos,
+                               COALESCE(SUM(prs.cantidad), 0) AS unidades
+                        FROM pedido_reservas_stock prs
+                        INNER JOIN pedidos pe ON pe.id = prs.id_pedido
+                        WHERE prs.id_producto = :id_prod
+                          AND prs.liberada = 0
+                          AND pe.id_estado = 1
+                          AND pe.id_cliente = :id_cli
+                          AND NOT EXISTS (
+                              SELECT 1 FROM pedido_reservas_stock prs_dup
+                              WHERE prs_dup.id_pedido = prs.id_pedido
+                                AND prs_dup.id_producto = :id_contra1
+                          )
+                          AND NOT EXISTS (
+                              SELECT 1 FROM pedidos_productos pp_dup
+                              WHERE pp_dup.id_pedido = prs.id_pedido
+                                AND pp_dup.id_producto = :id_contra2
+                          )
+                    ');
+                    $stmtRC->bindValue(':id_prod', $idProducto, PDO::PARAM_INT);
+                    $stmtRC->bindValue(':id_cli', $contraparteClienteId, PDO::PARAM_INT);
+                    $stmtRC->bindValue(':id_contra1', $idContraparte, PDO::PARAM_INT);
+                    $stmtRC->bindValue(':id_contra2', $idContraparte, PDO::PARAM_INT);
+                    $stmtRC->execute();
+                    $rcRow = $stmtRC->fetch(PDO::FETCH_ASSOC) ?: [];
+                    $reservasCruzadasNum  = (int)($rcRow['num_pedidos'] ?? 0);
+                    $reservasCruzadasUnid = (int)($rcRow['unidades'] ?? 0);
+                }
+            }
+
+            $alertas = [];
+            if ($desfaseCacheKardex !== 0) {
+                $signo = $desfaseCacheKardex > 0 ? '+' : '';
+                $alertas[] = "Descuadre cache vs. kardex: inventario ({$cacheDisp}) vs. kardex ({$kardexBruto}) = {$signo}{$desfaseCacheKardex} u.";
+            }
+            if ($desfaseReservas !== 0) {
+                $signoR = $desfaseReservas > 0 ? '+' : '';
+                $alertas[] = "Descuadre de reservas: inventario ({$cacheRes}) vs. activas en bodega ({$reservasActivas}) = {$signoR}{$desfaseReservas} u.";
+            }
+            if ($stockDisponible <= 0) {
+                $alertas[] = "Stock neto disponible crítico ({$stockDisponible} u.).";
+            }
+            if ($pedidosCruzadosUnid > 0) {
+                $lblCli = $contraparteClienteNom ? " ({$contraparteClienteNom})" : '';
+                $alertas[] = "Se detectaron {$pedidosCruzadosUnid} u. en {$pedidosCruzadosNum} pedido(s) activo(s) del cliente contraparte{$lblCli} vinculados a este SKU.";
+            }
+
+            $tieneAlerta = ($desfaseCacheKardex !== 0)
+                || ($desfaseReservas !== 0)
+                || ($stockDisponible <= 0)
+                || ($pedidosCruzadosUnid > 0);
+
+            return [
+                'id'                             => (int)$prod['id'],
+                'sku'                            => $prod['sku'] ?? '',
+                'nombre'                         => $prod['nombre'] ?? '',
+                'activo'                         => (int)($prod['activo'] ?? 0),
+                'stock_minimo'                   => $stockMinimo,
+                'stock_maximo'                   => $prod['stock_maximo'] !== null ? (int)$prod['stock_maximo'] : null,
+                'id_usuario_creador'             => $prod['id_usuario_creador'] !== null ? (int)$prod['id_usuario_creador'] : null,
+                'creador_nombre'                 => $prod['creador_nombre'] ?? null,
+                'stock_kardex_bruto'             => $kardexBruto,
+                'reservas_activas'               => $reservasActivas,
+                'stock_disponible'               => $stockDisponible,
+                'en_proceso_pedidos'             => $enProcesoPedidos,
+                'cache_inv_disponible'           => $cacheDisp,
+                'cache_inv_reservada'            => $cacheRes,
+                'desfase_cache_vs_kardex'        => $desfaseCacheKardex,
+                'desfase_reservas'               => $desfaseReservas,
+                'estado_stock'                   => $estadoStock,
+                'contraparte_id'                 => $idContraparte,
+                'contraparte_cliente_id'         => $contraparteClienteId,
+                'contraparte_cliente_nombre'     => $contraparteClienteNom,
+                'pedidos_cruzados_contraparte'   => $pedidosCruzadosUnid,
+                'pedidos_cruzados_num'           => $pedidosCruzadosNum,
+                'reservas_cruzadas_elegibles'    => $reservasCruzadasUnid,
+                'reservas_cruzadas_num'          => $reservasCruzadasNum,
+                'alertas'                        => $alertas,
+                'tiene_alerta_descuadre'         => $tieneAlerta,
+            ];
+        } catch (PDOException $e) {
+            error_log('Error al obtener diagnóstico de stock: ' . $e->getMessage(), 3, __DIR__ . '/../logs/errors.log');
+            return null;
+        }
+    }
 }

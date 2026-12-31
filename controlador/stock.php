@@ -160,6 +160,171 @@ class StockController
     }
 
     /**
+     * Ejecutar Compensación / Traspaso entre SKUs (Homologación) validando sesión,
+     * permisos, propiedad de ambos productos y delegando la transacción a StockModel.
+     *
+     * @param array $input
+     * @return array
+     */
+    public function compensarSku(array $input): array
+    {
+        require_once __DIR__ . '/../utils/permissions.php';
+        require_once __DIR__ . '/../modelo/producto.php';
+
+        $userId = getCurrentUserId();
+        if (!$userId || (empty($_SESSION['registrado']) && !isset($GLOBALS['API_USER_ID']))) {
+            return [
+                'success'     => false,
+                'http_status' => 401,
+                'code'        => 'UNAUTHENTICATED',
+                'message'     => 'Sesión expirada o no autenticada. Inicia sesión nuevamente.',
+            ];
+        }
+
+        $esAdmin = isSuperAdmin();
+        if (!$esAdmin && !isProveedor() && !isCliente() && !canCreateCatalogData()) {
+            return [
+                'success'     => false,
+                'http_status' => 403,
+                'code'        => 'FORBIDDEN',
+                'message'     => 'No tienes permisos para registrar compensaciones entre SKUs.',
+            ];
+        }
+
+        $idOrigen  = (int)($input['id_producto_origen'] ?? 0);
+        $idDestino = (int)($input['id_producto_destino'] ?? 0);
+
+        if ($idOrigen <= 0 || $idDestino <= 0) {
+            return [
+                'success'     => false,
+                'http_status' => 422,
+                'code'        => 'PRODUCTOS_REQUERIDOS',
+                'message'     => 'Debes seleccionar tanto el Producto Origen como el Producto Destino.',
+            ];
+        }
+
+        if ($idOrigen === $idDestino) {
+            return [
+                'success'     => false,
+                'http_status' => 422,
+                'code'        => 'MISMO_PRODUCTO',
+                'message'     => 'El Producto Origen y el Producto Destino no pueden ser el mismo SKU.',
+            ];
+        }
+
+        $prodOrigen  = ProductoModel::obtenerPorId($idOrigen);
+        $prodDestino = ProductoModel::obtenerPorId($idDestino);
+
+        if (!$prodOrigen || !$prodDestino) {
+            return [
+                'success'     => false,
+                'http_status' => 404,
+                'code'        => 'PRODUCTO_NO_ENCONTRADO',
+                'message'     => 'Uno o ambos productos seleccionados no existen.',
+            ];
+        }
+
+        if (!$esAdmin && (!canEditProduct($prodOrigen) || !canEditProduct($prodDestino))) {
+            return [
+                'success'     => false,
+                'http_status' => 403,
+                'code'        => 'OWNERSHIP_FORBIDDEN',
+                'message'     => 'No tienes permiso para modificar el inventario de uno o ambos productos.',
+            ];
+        }
+
+        $ownerOrigen  = isset($prodOrigen['id_usuario_creador']) && $prodOrigen['id_usuario_creador'] !== null ? (int)$prodOrigen['id_usuario_creador'] : 0;
+        $ownerDestino = isset($prodDestino['id_usuario_creador']) && $prodDestino['id_usuario_creador'] !== null ? (int)$prodDestino['id_usuario_creador'] : 0;
+
+        // Cruce entre operaciones/clientes distintos (ej. Costa Rica -> Panamá): exclusivo de Administrador
+        if ($ownerOrigen !== $ownerDestino && !$esAdmin) {
+            return [
+                'success'     => false,
+                'http_status' => 403,
+                'code'        => 'CROSS_OWNER_FORBIDDEN',
+                'message'     => 'Las compensaciones entre SKUs de distintos clientes/operaciones requieren rol Administrador.',
+            ];
+        }
+
+        $ubicacion = trim((string)($input['ubicacion'] ?? $input['ubicacion_origen'] ?? 'Principal'));
+        if ($ubicacion === '') {
+            $ubicacion = 'Principal';
+        }
+
+        $docRef = trim((string)($input['referencia_documento'] ?? ''));
+        if ($docRef === '' && isset($input['referencia_id'])) {
+            $docRef = trim((string)$input['referencia_id']);
+        }
+
+        $payload = [
+            'id_producto_origen'           => $idOrigen,
+            'id_producto_destino'          => $idDestino,
+            'cantidad'                     => isset($input['cantidad']) ? (int)$input['cantidad'] : 0,
+            'costo_unitario'               => $input['costo_unitario'] ?? null,
+            'ubicacion'                    => $ubicacion,
+            'motivo'                       => (string)($input['motivo'] ?? ''),
+            'alcance'                      => trim((string)($input['alcance'] ?? 'stock_directo')),
+            'reasignar_reservas_cruzadas'  => !empty($input['reasignar_reservas_cruzadas']),
+            'referencia_tipo'              => trim((string)($input['referencia_tipo'] ?? '')) ?: 'compensacion_sku',
+            'referencia_documento'         => $docRef,
+            'transfer_group_uuid'          => trim((string)($input['transfer_group_uuid'] ?? '')),
+            'permitir_stock_negativo'      => !empty($input['permitir_stock_negativo']),
+            'autorizacion_negativo_motivo' => (string)($input['autorizacion_negativo_motivo'] ?? ''),
+            'id_usuario'                   => (int)$userId,
+            'es_admin'                     => $esAdmin,
+        ];
+
+        return StockModel::registrarCompensacionSku($payload);
+    }
+
+    /**
+     * Obtener diagnóstico de inventario de un producto (y cruce opcional con contraparte).
+     *
+     * @param int      $idProducto
+     * @param int|null $idContraparte
+     * @return array
+     */
+    public function diagnosticoProducto(int $idProducto, ?int $idContraparte = null): array
+    {
+        require_once __DIR__ . '/../utils/permissions.php';
+        require_once __DIR__ . '/../modelo/producto.php';
+
+        if ($idProducto <= 0) {
+            return [
+                'success'     => false,
+                'http_status' => 422,
+                'code'        => 'PRODUCTO_INVALIDO',
+                'message'     => 'ID de producto inválido.',
+            ];
+        }
+
+        $diag = ProductoModel::obtenerDiagnosticoStock($idProducto, ($idContraparte && $idContraparte > 0) ? $idContraparte : null);
+        if (!$diag) {
+            return [
+                'success'     => false,
+                'http_status' => 404,
+                'code'        => 'PRODUCTO_NO_ENCONTRADO',
+                'message'     => 'Producto no encontrado.',
+            ];
+        }
+
+        if (!canViewProduct($diag)) {
+            return [
+                'success'     => false,
+                'http_status' => 403,
+                'code'        => 'FORBIDDEN',
+                'message'     => 'No tienes permiso para consultar este producto.',
+            ];
+        }
+
+        return [
+            'success'     => true,
+            'http_status' => 200,
+            'data'        => $diag,
+        ];
+    }
+
+    /**
      * Validar datos mínimos para crear/actualizar stock.
      *
      * @param array $data Datos recibidos.

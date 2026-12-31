@@ -120,6 +120,7 @@ if ($producto || $numeroOrden) {
 .badge-entrada { background-color: #0B4EA2; color: white; }
 .badge-salida { background-color: #dc3545; color: white; }
 .badge-ajuste { background-color: #ffc107; color: #212529; }
+.badge-compensacion { background-color: #6f42c1; color: white; }
 
 @media print {
     .no-print { display: none !important; }
@@ -284,9 +285,15 @@ if ($producto || $numeroOrden) {
                                     $tipoClass = $isEntrada ? 'badge-entrada' : 'badge-salida';
                                     if ($mov['tipo_movimiento'] === 'ajuste') $tipoClass = 'badge-ajuste';
                                     
+                                    $grupoUuid = StockModel::extraerGrupoUuid($mov['transfer_group_uuid'] ?? null, $mov['motivo'] ?? null);
+                                    $refDocTxt = trim((string)($mov['referencia_documento'] ?? ''));
+
                                     // Corregir etiqueta visual si la base de datos dice ENTRADA pero es negativo
                                     $textoMostrar = $mov['tipo_movimiento'];
-                                    if (!$isEntrada && strtoupper($textoMostrar) === 'ENTRADA') {
+                                    if ($mov['tipo_movimiento'] === 'compensacion_sku' || !empty($grupoUuid)) {
+                                        $tipoClass = 'badge-compensacion';
+                                        $textoMostrar = 'COMPENSACIÓN SKU';
+                                    } elseif (!$isEntrada && strtoupper($textoMostrar) === 'ENTRADA') {
                                         $textoMostrar = 'SALIDA';
                                     }
                                     
@@ -323,15 +330,38 @@ if ($producto || $numeroOrden) {
                                         <?php endif; ?>
                                     </td>
                                     <td>
-                                        <?php if (!empty($mov['referencia_tipo'])): ?>
+                                        <?php if (!empty($grupoUuid)): ?>
+                                            <a href="<?php echo RUTA_URL; ?>stock/movimientos?grupo=<?php echo urlencode($grupoUuid); ?>"
+                                               class="badge badge-compensacion text-decoration-none d-inline-flex align-items-center gap-1 mb-1"
+                                               title="Ver ambas piernas (UUID: <?php echo htmlspecialchars($grupoUuid); ?>)">
+                                                <i class="bi bi-link-45deg"></i>
+                                                <?php echo htmlspecialchars(substr($grupoUuid, 0, 8)); ?>…
+                                            </a>
+                                            <?php if (!empty($mov['referencia_id'])): ?>
+                                                <small class="d-block">
+                                                    <a href="<?php echo RUTA_URL; ?>stock/kardex?producto=<?php echo (int)$mov['referencia_id']; ?>"
+                                                       class="text-decoration-none" style="color:#6f42c1;"
+                                                       title="Abrir Kardex del producto contraparte">
+                                                        vs. <?php echo htmlspecialchars($mov['contraparte_sku'] ?: ($mov['contraparte_nombre'] ?: ('#' . (int)$mov['referencia_id']))); ?>
+                                                    </a>
+                                                </small>
+                                            <?php endif; ?>
+                                            <?php if ($refDocTxt !== ''): ?>
+                                                <small class="d-block text-muted"><i class="bi bi-file-earmark-text"></i> <?php echo htmlspecialchars($refDocTxt); ?></small>
+                                            <?php endif; ?>
+                                        <?php elseif (!empty($mov['referencia_tipo'])): ?>
                                             <small class="d-block fw-bold text-secondary"><?php echo htmlspecialchars(ucfirst($mov['referencia_tipo'])); ?></small>
                                             <?php if ($mov['numero_orden']): ?>
                                                 <a href="<?php echo RUTA_URL; ?>pedidos/ver/<?php echo $mov['referencia_id']; ?>" class="text-decoration-none">
                                                     <small class="text-primary">#<?php echo htmlspecialchars($mov['numero_orden']); ?></small>
                                                 </a>
+                                            <?php elseif ($refDocTxt !== ''): ?>
+                                                <small class="text-muted"><?php echo htmlspecialchars($refDocTxt); ?></small>
                                             <?php else: ?>
                                                 <small class="text-muted">#<?php echo htmlspecialchars($mov['referencia_id'] ?? '-'); ?></small>
                                             <?php endif; ?>
+                                        <?php elseif ($refDocTxt !== ''): ?>
+                                            <small class="text-muted"><?php echo htmlspecialchars($refDocTxt); ?></small>
                                         <?php else: ?>
                                             <span class="text-muted small">-</span>
                                         <?php endif; ?>

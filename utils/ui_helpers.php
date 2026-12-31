@@ -60,10 +60,14 @@ function badge_tipo_movimiento($tipoMovimiento)
         'salida' => ['color' => 'danger', 'icon' => 'arrow-up-circle', 'label' => 'Salida'],
         'ajuste' => ['color' => 'warning', 'icon' => 'wrench', 'label' => 'Ajuste'],
         'devolucion' => ['color' => 'info', 'icon' => 'arrow-return-left', 'label' => 'Devolución'],
-        'transferencia' => ['color' => 'primary', 'icon' => 'arrow-left-right', 'label' => 'Transferencia']
+        'transferencia' => ['color' => 'primary', 'icon' => 'arrow-left-right', 'label' => 'Transferencia'],
+        'compensacion_sku' => ['color' => '', 'style' => 'background-color:#6f42c1;color:#fff;', 'icon' => 'arrow-left-right', 'label' => 'Compensación SKU'],
     ];
     
     $config = $configuracion[$tipo] ?? ['color' => 'secondary', 'icon' => 'question', 'label' => ucfirst($tipo)];
+    if (!empty($config['style'])) {
+        return "<span class='badge' style='{$config['style']}'><i class='bi bi-{$config['icon']}'></i> {$config['label']}</span>";
+    }
     return "<span class='badge bg-{$config['color']}'><i class='bi bi-{$config['icon']}'></i> {$config['label']}</span>";
 }
 

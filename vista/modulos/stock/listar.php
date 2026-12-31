@@ -165,6 +165,7 @@ $movimientos = StockModel::obtenerMovimientosPorFecha($fechaInicio, $fechaFin, $
                             <option value="ajuste" <?php echo $tipoFiltro === 'ajuste' ? 'selected' : ''; ?>>Ajustes</option>
                             <option value="devolucion" <?php echo $tipoFiltro === 'devolucion' ? 'selected' : ''; ?>>Devoluciones</option>
                             <option value="transferencia" <?php echo $tipoFiltro === 'transferencia' ? 'selected' : ''; ?>>Transferencias</option>
+                            <option value="compensacion_sku" <?php echo $tipoFiltro === 'compensacion_sku' ? 'selected' : ''; ?>>Compensación SKU</option>
                         </select>
                     </div>
 
@@ -214,6 +215,7 @@ $movimientos = StockModel::obtenerMovimientosPorFecha($fechaInicio, $fechaFin, $
         <div class="legend-item"><span class="badge bg-warning rounded-circle p-1"> </span> Ajuste</div>
         <div class="legend-item"><span class="badge bg-info rounded-circle p-1"> </span> Devolución</div>
         <div class="legend-item"><span class="badge bg-primary rounded-circle p-1"> </span> Transferencia</div>
+        <div class="legend-item"><span class="badge rounded-circle p-1" style="background-color:#6f42c1;"> </span> Compensación SKU</div>
     </div>
 
     <!-- Tabla de Movimientos -->
@@ -246,9 +248,12 @@ $movimientos = StockModel::obtenerMovimientosPorFecha($fechaInicio, $fechaFin, $
                                     'salida' => '<span class="badge bg-danger text-white badge-movement"><i class="bi bi-arrow-up-circle me-1"></i> Salida</span>',
                                     'ajuste' => '<span class="badge bg-warning text-dark badge-movement"><i class="bi bi-wrench me-1"></i> Ajuste</span>',
                                     'devolucion' => '<span class="badge bg-info text-white badge-movement"><i class="bi bi-arrow-counterclockwise me-1"></i> Devolución</span>',
-                                    'transferencia' => '<span class="badge bg-primary text-white badge-movement"><i class="bi bi-arrow-left-right me-1"></i> Transf.</span>'
+                                    'transferencia' => '<span class="badge bg-primary text-white badge-movement"><i class="bi bi-arrow-left-right me-1"></i> Transf.</span>',
+                                    'compensacion_sku' => '<span class="badge text-white badge-movement" style="background-color:#6f42c1;"><i class="bi bi-arrow-left-right me-1"></i> Comp. SKU</span>'
                                 ];
                                 $tipoBadge = $badges[$tipoMov] ?? '<span class="badge bg-secondary badge-movement">Otro</span>';
+                                $grupoUuid = StockModel::extraerGrupoUuid($mov['transfer_group_uuid'] ?? null, $mov['motivo'] ?? null);
+                                $refDocTxt = trim((string)($mov['referencia_documento'] ?? ''));
                                 
                                 $ubicacion = '';
                                 if ($tipoMov === 'transferencia') {
@@ -287,10 +292,31 @@ $movimientos = StockModel::obtenerMovimientosPorFecha($fechaInicio, $fechaFin, $
                                         </div>
                                     </td>
                                     <td>
-                                        <?php if (!empty($mov['referencia_tipo']) && !empty($mov['referencia_id'])): ?>
+                                        <?php if (!empty($grupoUuid)): ?>
+                                            <a href="<?php echo RUTA_URL; ?>stock/movimientos?grupo=<?php echo urlencode($grupoUuid); ?>"
+                                               class="badge text-white text-decoration-none d-inline-flex align-items-center gap-1"
+                                               style="background-color:#6f42c1;"
+                                               title="Ver ambas piernas de compensación (UUID: <?php echo htmlspecialchars($grupoUuid); ?>)">
+                                                <i class="bi bi-link-45deg"></i>
+                                                <?php echo htmlspecialchars(substr($grupoUuid, 0, 8)); ?>…
+                                            </a>
+                                            <?php if (!empty($mov['contraparte_sku']) || !empty($mov['contraparte_nombre'])): ?>
+                                                <div class="small text-muted mt-1">
+                                                    vs. <?php echo htmlspecialchars($mov['contraparte_sku'] ?: $mov['contraparte_nombre']); ?>
+                                                </div>
+                                            <?php endif; ?>
+                                            <?php if ($refDocTxt !== ''): ?>
+                                                <div class="small text-secondary"><i class="bi bi-file-earmark-text"></i> <?php echo htmlspecialchars($refDocTxt); ?></div>
+                                            <?php endif; ?>
+                                        <?php elseif (!empty($mov['referencia_tipo']) && !empty($mov['referencia_id'])): ?>
                                             <span class="badge bg-light text-secondary border">
                                                 ID: <?php echo $mov['referencia_id']; ?>
                                             </span>
+                                            <?php if ($refDocTxt !== ''): ?>
+                                                <div class="small text-muted mt-1"><?php echo htmlspecialchars($refDocTxt); ?></div>
+                                            <?php endif; ?>
+                                        <?php elseif ($refDocTxt !== ''): ?>
+                                            <span class="badge bg-light text-secondary border"><?php echo htmlspecialchars($refDocTxt); ?></span>
                                         <?php else: ?>
                                             <span class="text-muted small">-</span>
                                         <?php endif; ?>

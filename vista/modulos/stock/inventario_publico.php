@@ -782,8 +782,9 @@ if ($export && !empty($colsList)) {
                 'entrada'    => ['label' => 'Ingreso',            'bg' => '#2e7d32', 'fg' => '#fff', 'icon' => 'bi-plus-circle-fill'],
                 'salida'     => ['label' => $nombreEstadoFiltro,  'bg' => '#bf360c', 'fg' => '#fff', 'icon' => $iconoEstadoFiltro],
                 'devolucion' => ['label' => 'Dev. a bodega',      'bg' => '#1565c0', 'fg' => '#fff', 'icon' => 'bi-house-check-fill'],
-                'ajuste'     => ['label' => 'Ajuste manual',      'bg' => '#6a1b9a', 'fg' => '#fff', 'icon' => 'bi-wrench-adjustable'],
-                'otro'       => ['label' => 'Movimiento',         'bg' => '#546e7a', 'fg' => '#fff', 'icon' => 'bi-circle-fill'],
+                'ajuste'           => ['label' => 'Ajuste manual',      'bg' => '#6a1b9a', 'fg' => '#fff', 'icon' => 'bi-wrench-adjustable'],
+                'compensacion_sku' => ['label' => 'Comp. SKU',          'bg' => '#6f42c1', 'fg' => '#fff', 'icon' => 'bi-arrow-left-right'],
+                'otro'             => ['label' => 'Movimiento',         'bg' => '#546e7a', 'fg' => '#fff', 'icon' => 'bi-circle-fill'],
             ];
             ?>
 

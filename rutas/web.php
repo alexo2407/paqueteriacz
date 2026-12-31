@@ -1174,15 +1174,67 @@ if (isset($ruta[0]) && $ruta[0] === 'stock' && $_SERVER['REQUEST_METHOD'] === 'P
     require_once __DIR__ . '/../utils/csrf.php';
     start_secure_session();
 
+    $isAjaxStock = (!empty($_SERVER['HTTP_X_REQUESTED_WITH']) && strtolower($_SERVER['HTTP_X_REQUESTED_WITH']) === 'xmlhttprequest')
+                || (isset($_SERVER['HTTP_ACCEPT']) && strpos($_SERVER['HTTP_ACCEPT'], 'application/json') !== false);
+
     // Validar token CSRF
     $csrfToken = $_POST['csrf_token'] ?? null;
     if (!verify_csrf_token($csrfToken)) {
+        if ($isAjaxStock) {
+            while (ob_get_level() > 0) {
+                ob_end_clean();
+            }
+            http_response_code(403);
+            header('Content-Type: application/json; charset=utf-8');
+            echo json_encode([
+                'success' => false,
+                'code'    => 'CSRF_INVALID',
+                'message' => 'Token de seguridad inválido. Por favor, recarga la página e intenta de nuevo.',
+            ], JSON_INVALID_UTF8_SUBSTITUTE | JSON_UNESCAPED_UNICODE);
+            exit;
+        }
         set_flash('error', 'Token de seguridad inválido. Por favor, recarga la página e intenta de nuevo.');
         header('Location: ' . RUTA_URL . 'stock/listar');
         exit;
     }
 
     $ctrl = new StockController();
+
+    if ($accion === 'compensar_sku' || ($accion === 'guardar' && ($_POST['tipo_movimiento'] ?? '') === 'compensacion_sku')) {
+        if (empty($_SESSION['registrado'])) {
+            if ($isAjaxStock) {
+                while (ob_get_level() > 0) {
+                    ob_end_clean();
+                }
+                http_response_code(401);
+                header('Content-Type: application/json; charset=utf-8');
+                echo json_encode([
+                    'success' => false,
+                    'code'    => 'UNAUTHENTICATED',
+                    'message' => 'Sesión no iniciada o expirada.',
+                ], JSON_INVALID_UTF8_SUBSTITUTE | JSON_UNESCAPED_UNICODE);
+                exit;
+            }
+            header('Location: ' . RUTA_URL . 'login');
+            exit;
+        }
+
+        $resp = $ctrl->compensarSku($_POST);
+
+        if ($isAjaxStock) {
+            while (ob_get_level() > 0) {
+                ob_end_clean();
+            }
+            http_response_code((int)($resp['http_status'] ?? ($resp['success'] ? 200 : 400)));
+            header('Content-Type: application/json; charset=utf-8');
+            echo json_encode($resp, JSON_INVALID_UTF8_SUBSTITUTE | JSON_UNESCAPED_UNICODE);
+            exit;
+        }
+
+        set_flash($resp['success'] ? 'success' : 'error', $resp['message']);
+        header('Location: ' . RUTA_URL . ($resp['success'] ? 'stock/listar' : 'stock/crear'));
+        exit;
+    }
 
     if ($accion === 'guardar') {
         require_once __DIR__ . '/../modelo/stock.php';
@@ -1212,6 +1264,12 @@ if (isset($ruta[0]) && $ruta[0] === 'stock' && $_SERVER['REQUEST_METHOD'] === 'P
             $cantidad = abs($cantidad);
         }
 
+        $refIdRaw = isset($_POST['referencia_id']) ? trim((string)$_POST['referencia_id']) : '';
+        $refDocRaw = isset($_POST['referencia_documento']) ? trim((string)$_POST['referencia_documento']) : '';
+        if ($refDocRaw === '' && $refIdRaw !== '') {
+            $refDocRaw = $refIdRaw;
+        }
+
         // Construir datos completos para el movimiento
         $data = [
             'id_producto' => $idProducto,
@@ -1220,20 +1278,39 @@ if (isset($ruta[0]) && $ruta[0] === 'stock' && $_SERVER['REQUEST_METHOD'] === 'P
             'tipo_movimiento' => $tipoMovimiento,
             'motivo' => $_POST['motivo'] ?? null,
             'ubicacion_origen' => $_POST['ubicacion_origen'] ?? null,
-            'ubicacion_destino' => $_POST['ubicacion_destino'] ?? null,
+            'ubicacion_destino' => !empty($_POST['ubicacion_destino']) ? $_POST['ubicacion_destino'] : 'Principal',
             'referencia_tipo' => !empty($_POST['referencia_tipo']) ? $_POST['referencia_tipo'] : null,
-            'referencia_id' => isset($_POST['referencia_id']) && $_POST['referencia_id'] !== '' ? (int)$_POST['referencia_id'] : null,
+            'referencia_id' => ($refIdRaw !== '' && ctype_digit($refIdRaw)) ? (int)$refIdRaw : null,
+            'referencia_documento' => $refDocRaw !== '' ? $refDocRaw : null,
             'costo_unitario' => isset($_POST['costo_unitario']) && $_POST['costo_unitario'] !== '' ? (float)$_POST['costo_unitario'] : null,
         ];
 
         // Validaciones básicas
         if (empty($idProducto)) {
+            if ($isAjaxStock) {
+                while (ob_get_level() > 0) {
+                    ob_end_clean();
+                }
+                http_response_code(422);
+                header('Content-Type: application/json; charset=utf-8');
+                echo json_encode(['success' => false, 'message' => 'Debe seleccionar un producto.'], JSON_INVALID_UTF8_SUBSTITUTE | JSON_UNESCAPED_UNICODE);
+                exit;
+            }
             set_flash('error', 'Debe seleccionar un producto.');
             header('Location: ' . RUTA_URL . 'stock/crear');
             exit;
         }
 
         if ($cantidad == 0) {
+            if ($isAjaxStock) {
+                while (ob_get_level() > 0) {
+                    ob_end_clean();
+                }
+                http_response_code(422);
+                header('Content-Type: application/json; charset=utf-8');
+                echo json_encode(['success' => false, 'message' => 'La cantidad debe ser mayor a cero.'], JSON_INVALID_UTF8_SUBSTITUTE | JSON_UNESCAPED_UNICODE);
+                exit;
+            }
             set_flash('error', 'La cantidad debe ser mayor a cero.');
             header('Location: ' . RUTA_URL . 'stock/crear');
             exit;
@@ -1243,24 +1320,27 @@ if (isset($ruta[0]) && $ruta[0] === 'stock' && $_SERVER['REQUEST_METHOD'] === 'P
         try {
             $nuevoId = StockModel::registrarMovimiento($data);
             if ($nuevoId) {
-                if (isset($_SERVER['HTTP_X_REQUESTED_WITH']) && strtolower($_SERVER['HTTP_X_REQUESTED_WITH']) == 'xmlhttprequest') {
-                    ob_clean();
-                    header('Content-Type: application/json');
-                    echo json_encode(['success' => true, 'message' => 'Movimiento de stock registrado correctamente.', 'id' => $newId], JSON_INVALID_UTF8_SUBSTITUTE | JSON_UNESCAPED_UNICODE);
+                if ($isAjaxStock) {
+                    while (ob_get_level() > 0) {
+                        ob_end_clean();
+                    }
+                    header('Content-Type: application/json; charset=utf-8');
+                    echo json_encode(['success' => true, 'message' => 'Movimiento de stock registrado correctamente.', 'id' => $nuevoId], JSON_INVALID_UTF8_SUBSTITUTE | JSON_UNESCAPED_UNICODE);
                     exit;
                 }
                 set_flash('success', 'Movimiento de stock registrado correctamente.');
             } else {
-                if (isset($_SERVER['HTTP_X_REQUESTED_WITH']) && strtolower($_SERVER['HTTP_X_REQUESTED_WITH']) == 'xmlhttprequest') {
-                    header('Content-Type: application/json');
+                if ($isAjaxStock) {
+                    header('Content-Type: application/json; charset=utf-8');
                     echo json_encode(['success' => false, 'message' => 'No fue posible registrar el movimiento.'], JSON_INVALID_UTF8_SUBSTITUTE | JSON_UNESCAPED_UNICODE);
                     exit;
                 }
                 set_flash('error', 'No fue posible registrar el movimiento.');
             }
         } catch (Exception $e) {
-            if (isset($_SERVER['HTTP_X_REQUESTED_WITH']) && strtolower($_SERVER['HTTP_X_REQUESTED_WITH']) == 'xmlhttprequest') {
-                header('Content-Type: application/json');
+            if ($isAjaxStock) {
+                http_response_code(500);
+                header('Content-Type: application/json; charset=utf-8');
                 echo json_encode(['success' => false, 'message' => 'Error al registrar movimiento: ' . $e->getMessage()], JSON_INVALID_UTF8_SUBSTITUTE | JSON_UNESCAPED_UNICODE);
                 exit;
             }
@@ -2139,6 +2219,40 @@ if (isset($ruta[0]) && $ruta[0] === 'stock') {
 
     if ($accion === 'saldo') {
         require_once __DIR__ . '/../controlador/stock_saldo.php';
+        exit;
+    }
+
+    if ($accion === 'diagnostico_producto') {
+        require_once __DIR__ . '/../utils/session.php';
+        require_once __DIR__ . '/../controlador/stock.php';
+        start_secure_session();
+
+        while (ob_get_level() > 0) {
+            ob_end_clean();
+        }
+        header('Content-Type: application/json; charset=utf-8');
+
+        if (empty($_SESSION['registrado'])) {
+            http_response_code(401);
+            echo json_encode([
+                'success' => false,
+                'code'    => 'UNAUTHENTICATED',
+                'message' => 'No autenticado. Inicia sesión.',
+            ], JSON_INVALID_UTF8_SUBSTITUTE | JSON_UNESCAPED_UNICODE);
+            exit;
+        }
+
+        $idProd = isset($ruta[2]) && is_numeric($ruta[2])
+            ? (int)$ruta[2]
+            : (int)($_GET['id'] ?? 0);
+        $idContraparte = (isset($_GET['contraparte_id']) && $_GET['contraparte_id'] !== '')
+            ? (int)$_GET['contraparte_id']
+            : null;
+
+        $ctrl = new StockController();
+        $resp = $ctrl->diagnosticoProducto($idProd, $idContraparte);
+        http_response_code((int)($resp['http_status'] ?? ($resp['success'] ? 200 : 400)));
+        echo json_encode($resp, JSON_INVALID_UTF8_SUBSTITUTE | JSON_UNESCAPED_UNICODE);
         exit;
     }
 }
