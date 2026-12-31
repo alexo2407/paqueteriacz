@@ -1476,4 +1476,194 @@ class StockModel
             return [];
         }
     }
+
+    /**
+     * Obtener Resumen de Stock por período integrando compensaciones SKU y ajustes manuales
+     * tanto en el período consultado (`ajustes_compensaciones`) como en el saldo inicial
+     * histórico arrastrado (`stock_inicial`), sin duplicar descuentos con `pedidos_productos`.
+     *
+     * Fórmula:
+     *   stock_final = stock_inicial + ajustes_compensaciones - salidas - en_proceso
+     *
+     * @param string   $fechaDesde YYYY-MM-DD
+     * @param string   $fechaHasta YYYY-MM-DD
+     * @param int      $idCliente  0 para todos los clientes (admin)
+     * @param PDO|null $pdo
+     * @return array{filas: array, totales: array}
+     */
+    public static function obtenerResumenStockPeriodo(string $fechaDesde, string $fechaHasta, int $idCliente = 0, ?PDO $pdo = null): array
+    {
+        $totalesVacios = [
+            'stock_inicial'          => 0,
+            'ajustes_compensaciones' => 0,
+            'salidas'                => 0,
+            'en_proceso'             => 0,
+            'stock_final'            => 0,
+        ];
+
+        try {
+            $db = $pdo ?: (new Conexion())->conectar();
+
+            $params = [
+                ':hasta1'        => $fechaHasta . ' 23:59:59',
+                ':desde_adj_ini' => $fechaDesde . ' 00:00:00',
+                ':desde2'        => $fechaDesde,
+                ':desde_adj_per' => $fechaDesde . ' 00:00:00',
+                ':hasta_adj_per' => $fechaHasta . ' 23:59:59',
+                ':desde3'        => $fechaDesde,
+                ':hasta3'        => $fechaHasta,
+                ':desde4'        => $fechaDesde . ' 00:00:00',
+                ':hasta4'        => $fechaHasta . ' 23:59:59',
+            ];
+
+            $whereClienteSalidasIni = '';
+            $whereClienteSalidas    = '';
+            $whereClienteProceso    = '';
+            $whereProductoCliente   = '';
+
+            if ($idCliente > 0) {
+                $whereClienteSalidasIni = 'AND pe.id_cliente = :cli_ini';
+                $whereClienteSalidas    = 'AND pe.id_cliente = :cli_sal';
+                $whereClienteProceso    = 'AND pe.id_cliente = :cli_proc';
+                $whereProductoCliente   = "AND (
+                    pr.id_usuario_creador = :cli_prod_creator
+                    OR pr.id IN (
+                        SELECT DISTINCT pp_c.id_producto
+                        FROM pedidos_productos pp_c
+                        INNER JOIN pedidos p_c ON p_c.id = pp_c.id_pedido
+                        WHERE p_c.id_cliente = :cli_prod
+                    )
+                )";
+                $params[':cli_ini']          = $idCliente;
+                $params[':cli_sal']          = $idCliente;
+                $params[':cli_proc']         = $idCliente;
+                $params[':cli_prod_creator'] = $idCliente;
+                $params[':cli_prod']         = $idCliente;
+            }
+
+            // Subconsulta externa con WHERE (compatible con MySQL 5.7/8.x, MariaDB y SQLite)
+            $sql = "
+                SELECT *
+                FROM (
+                    SELECT
+                        pr.id     AS id_producto,
+                        pr.nombre AS producto,
+                        pr.sku,
+
+                        -- STOCK INICIAL: Entradas hasta fecha_hasta + Comp./Ajustes previos a fecha_desde - Entregas previas a fecha_desde
+                        (
+                            COALESCE((
+                                SELECT SUM(s.cantidad)
+                                FROM stock s
+                                WHERE s.id_producto = pr.id
+                                  AND s.tipo_movimiento = 'entrada'
+                                  AND s.created_at <= :hasta1
+                            ), 0)
+                            +
+                            COALESCE((
+                                SELECT SUM(s.cantidad)
+                                FROM stock s
+                                WHERE s.id_producto = pr.id
+                                  AND s.tipo_movimiento IN ('compensacion_sku', 'ajuste')
+                                  AND (s.referencia_tipo IS NULL OR s.referencia_tipo <> 'pedido')
+                                  AND s.created_at < :desde_adj_ini
+                            ), 0)
+                            -
+                            COALESCE((
+                                SELECT SUM(pp.cantidad)
+                                FROM pedidos_productos pp
+                                INNER JOIN pedidos pe ON pe.id = pp.id_pedido
+                                WHERE pp.id_producto = pr.id
+                                  AND pe.id_estado IN (3, 14)
+                                  AND COALESCE(pe.fecha_entrega, DATE(pe.fecha_ingreso)) < :desde2
+                                  {$whereClienteSalidasIni}
+                            ), 0)
+                        ) AS stock_inicial,
+
+                        -- COMP. / AJUSTES DEL PERÍODO: solo movimientos no-pedido para evitar doble conteo con pedidos_productos
+                        COALESCE((
+                            SELECT SUM(s.cantidad)
+                            FROM stock s
+                            WHERE s.id_producto = pr.id
+                              AND s.tipo_movimiento IN ('compensacion_sku', 'ajuste')
+                              AND (s.referencia_tipo IS NULL OR s.referencia_tipo <> 'pedido')
+                              AND s.created_at BETWEEN :desde_adj_per AND :hasta_adj_per
+                        ), 0) AS ajustes_compensaciones,
+
+                        -- SALIDAS: unidades en pedidos entregados (estado 3 o 14) en el período
+                        COALESCE((
+                            SELECT SUM(pp.cantidad)
+                            FROM pedidos_productos pp
+                            INNER JOIN pedidos pe ON pe.id = pp.id_pedido
+                            WHERE pp.id_producto = pr.id
+                              AND pe.id_estado IN (3, 14)
+                              AND COALESCE(pe.fecha_entrega, DATE(pe.fecha_ingreso)) BETWEEN :desde3 AND :hasta3
+                              {$whereClienteSalidas}
+                        ), 0) AS salidas,
+
+                        -- EN PROCESO: unidades en pedidos con otros estados activos en el período
+                        COALESCE((
+                            SELECT SUM(pp.cantidad)
+                            FROM pedidos_productos pp
+                            INNER JOIN pedidos pe ON pe.id = pp.id_pedido
+                            WHERE pp.id_producto = pr.id
+                              AND pe.id_estado NOT IN (3, 14)
+                              AND pe.fecha_ingreso BETWEEN :desde4 AND :hasta4
+                              {$whereClienteProceso}
+                        ), 0) AS en_proceso
+
+                    FROM productos pr
+                    WHERE pr.activo = 1
+                    {$whereProductoCliente}
+                ) resumen
+                WHERE (
+                    resumen.stock_inicial <> 0
+                    OR resumen.ajustes_compensaciones <> 0
+                    OR resumen.salidas <> 0
+                    OR resumen.en_proceso <> 0
+                )
+                ORDER BY resumen.producto ASC, resumen.id_producto ASC
+            ";
+
+            $stmt = $db->prepare($sql);
+            foreach ($params as $k => $v) {
+                if (is_int($v)) {
+                    $stmt->bindValue($k, $v, PDO::PARAM_INT);
+                } else {
+                    $stmt->bindValue($k, $v, PDO::PARAM_STR);
+                }
+            }
+            $stmt->execute();
+            $filas = $stmt->fetchAll(PDO::FETCH_ASSOC);
+
+            foreach ($filas as &$f) {
+                $f['id_producto']            = (int)$f['id_producto'];
+                $f['stock_inicial']          = (int)$f['stock_inicial'];
+                $f['ajustes_compensaciones'] = (int)$f['ajustes_compensaciones'];
+                $f['salidas']                = (int)$f['salidas'];
+                $f['en_proceso']             = (int)$f['en_proceso'];
+                $f['stock_final']            = $f['stock_inicial'] + $f['ajustes_compensaciones'] - $f['salidas'] - $f['en_proceso'];
+            }
+            unset($f);
+
+            $totales = [
+                'stock_inicial'          => array_sum(array_column($filas, 'stock_inicial')),
+                'ajustes_compensaciones' => array_sum(array_column($filas, 'ajustes_compensaciones')),
+                'salidas'                => array_sum(array_column($filas, 'salidas')),
+                'en_proceso'             => array_sum(array_column($filas, 'en_proceso')),
+                'stock_final'            => array_sum(array_column($filas, 'stock_final')),
+            ];
+
+            return [
+                'filas'   => $filas,
+                'totales' => $totales,
+            ];
+        } catch (PDOException $e) {
+            error_log('Error al obtener resumen de stock por período: ' . $e->getMessage(), 3, __DIR__ . '/../logs/errors.log');
+            return [
+                'filas'   => [],
+                'totales' => $totalesVacios,
+            ];
+        }
+    }
 }
