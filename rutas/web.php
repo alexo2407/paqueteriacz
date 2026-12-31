@@ -2081,6 +2081,75 @@ if (isset($ruta[0]) && $ruta[0] === 'logistica' && isset($ruta[1]) && $ruta[1] =
 }
 
 // -----------------------
+// Rutas HL Express (Pedidos pendientes de reenvío, edición individual y masiva Excel)
+// -----------------------
+if (isset($ruta[0]) && $ruta[0] === 'logistica' && isset($ruta[1]) && $ruta[1] === 'hlexpress') {
+    require_once __DIR__ . '/../controlador/logistica.php';
+    require_once __DIR__ . '/../utils/session.php';
+    require_once __DIR__ . '/../utils/permissions.php';
+    start_secure_session();
+
+    $sub    = $ruta[2] ?? '';
+    $method = $_SERVER['REQUEST_METHOD'] ?? 'GET';
+    $userId = (int)($_SESSION['idUsuario'] ?? $_SESSION['user_id'] ?? 0);
+
+    if ($userId <= 0 || (!tieneAccesoHLExpress($userId) && !isSuperAdmin())) {
+        if ($sub === 'exportar-excel') {
+            http_response_code(403);
+            echo 'No tienes permisos para acceder a este módulo.';
+        } else {
+            header('Content-Type: application/json; charset=utf-8', true, 403);
+            echo json_encode(['ok' => false, 'error' => 'No tienes permisos para acceder a este módulo.'], JSON_UNESCAPED_UNICODE);
+        }
+        exit;
+    }
+
+    $ctrl = new LogisticaController();
+
+    if ($method === 'GET') {
+        if ($sub === 'resumen') {
+            $ctrl->resumenPendientesHLExpress();
+            exit;
+        }
+        if ($sub === 'pendientes') {
+            $ctrl->listarPendientesHLExpress();
+            exit;
+        }
+        if ($sub === 'buscar-code-city') {
+            $ctrl->buscarCodeCityHLExpress();
+            exit;
+        }
+        if ($sub === 'exportar-excel') {
+            $ctrl->exportarPendientesHLExpressExcel();
+            exit;
+        }
+    }
+
+    if ($method === 'POST') {
+        if ($sub === 'actualizar-pedido') {
+            $ctrl->actualizarPedidoHLExpress();
+            exit;
+        }
+        if ($sub === 'reenviar') {
+            $ctrl->reenviarPedidosHLExpress();
+            exit;
+        }
+        if ($sub === 'bulk-preview') {
+            $ctrl->bulkHLExpressReenvioPreview();
+            exit;
+        }
+        if ($sub === 'bulk-commit') {
+            $ctrl->bulkHLExpressReenvioCommit();
+            exit;
+        }
+    }
+
+    header('Content-Type: application/json; charset=utf-8', true, 404);
+    echo json_encode(['ok' => false, 'error' => 'Endpoint HL Express no encontrado.'], JSON_UNESCAPED_UNICODE);
+    exit;
+}
+
+// -----------------------
 // Manejo de Logística (POST a ?enlace=logistica/<accion>)
 // -----------------------
 if (isset($ruta[0]) && $ruta[0] === 'logistica' && $_SERVER['REQUEST_METHOD'] === 'POST') {
@@ -2206,7 +2275,7 @@ if (isset($ruta[0]) && $ruta[0] === 'pedidos' && ($ruta[1] ?? '') === 'informes'
     }
 }
 
-// Stock: Movimientos y Saldo por Producto
+// Stock: Movimientos, Saldo por Producto y Diagnóstico AJAX
 // -----------------------
 if (isset($ruta[0]) && $ruta[0] === 'stock') {
     require_once __DIR__ . '/../utils/permissions.php';
@@ -2384,3 +2453,4 @@ if (isset($ruta[0]) && $ruta[0] === 'helpdesk' && isset($ruta[1])) {
         exit;
     }
 }
+

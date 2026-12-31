@@ -1037,6 +1037,82 @@ function tieneAccesoDovExpress($userId = null): bool {
 }
 
 /**
+ * Verifica si el usuario actual tiene acceso a la integración HL Express:
+ *  - No es exclusivamente el proveedor Yall-Ego El Salvador (C807).
+ *  - Tiene regla activa con un proveedor `hlexpress`.
+ *  - Es proveedor de mensajería de pedidos cuyo cliente tiene regla activa `hlexpress`.
+ *  - Tiene pedidos con intentos previos en `forwarding_log` hacia un proveedor `hlexpress`.
+ *
+ * @param int|null $userId
+ * @return bool
+ */
+function tieneAccesoHLExpress($userId = null): bool {
+    $uid = (int)($userId ?: getCurrentUserId());
+    if ($uid <= 0) {
+        return false;
+    }
+
+    if (function_exists('isYallEgoElSalvadorProvider') && isYallEgoElSalvadorProvider($uid)) {
+        return false;
+    }
+
+    static $cacheHl = [];
+    if (isset($cacheHl[$uid])) {
+        return $cacheHl[$uid];
+    }
+
+    try {
+        require_once __DIR__ . '/../modelo/conexion.php';
+        $db = (new Conexion())->conectar();
+        $stmt = $db->prepare("
+            SELECT 1 FROM (
+                SELECT 1
+                FROM forwarding_rules r
+                INNER JOIN forwarding_providers p ON p.id = r.id_provider
+                WHERE (p.slug = 'hlexpress' OR p.slug LIKE '%hlexpress%')
+                  AND p.activo = 1
+                  AND r.activo = 1
+                  AND r.id_cliente = :u1
+
+                UNION
+
+                SELECT 1
+                FROM pedidos ped
+                INNER JOIN forwarding_rules r2 ON r2.id_cliente = ped.id_cliente
+                INNER JOIN forwarding_providers p2 ON p2.id = r2.id_provider
+                WHERE (p2.slug = 'hlexpress' OR p2.slug LIKE '%hlexpress%')
+                  AND p2.activo = 1
+                  AND r2.activo = 1
+                  AND ped.id_proveedor = :u2
+
+                UNION
+
+                SELECT 1
+                FROM pedidos ped3
+                INNER JOIN forwarding_log fl3 ON fl3.id_pedido = ped3.id
+                INNER JOIN forwarding_providers p3 ON p3.id = fl3.id_provider
+                WHERE (p3.slug = 'hlexpress' OR p3.slug LIKE '%hlexpress%')
+                  AND (ped3.id_proveedor = :u3 OR ped3.id_cliente = :u4)
+                LIMIT 1
+            ) sub
+            LIMIT 1
+        ");
+        $stmt->execute([
+            ':u1' => $uid,
+            ':u2' => $uid,
+            ':u3' => $uid,
+            ':u4' => $uid,
+        ]);
+        $cacheHl[$uid] = (bool)$stmt->fetchColumn();
+        return $cacheHl[$uid];
+    } catch (\Throwable $t) {
+        error_log("tieneAccesoHLExpress error: " . $t->getMessage());
+        $cacheHl[$uid] = false;
+        return false;
+    }
+}
+
+/**
  * Asegura que la columna `mostrar_informes` exista en la tabla `usuarios`
  * con valor por defecto 0 (desactivado para usuarios tipo Cliente).
  *
@@ -1542,3 +1618,9 @@ function canViewHelpdeskTicket(array $ticket): bool {
     }
     return isset($ticket['id_usuario_creador']) && (int)$ticket['id_usuario_creador'] === (int)$uid;
 }
+
+
+
+
+
+

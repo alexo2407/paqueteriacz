@@ -173,7 +173,7 @@ $userName = $_SESSION['nombre'] ?? null;
     <li><div class="divider"></div></li>
     <li><a class="subheader">Soporte</a></li>
     <li><a href="<?= RUTA_URL ?>helpdesk"><i class="material-icons">headset_mic</i>Mesa de Ayuda</a></li>
-    <li><a href="#!" onclick="if(window.rxHelpdeskOpen){window.rxHelpdeskOpen();return false;}window.location.href='<?= RUTA_URL ?>helpdesk';"><i class="material-icons orange-text">bug_report</i>Reportar error</a></li>
+    <li><a href="#!" onclick="if(window.rxHelpdeskOpen){window.rxHelpdeskOpen();return false;}window.location.href='<?= RUTA_URL ?>helpdesk';"><i class="material-icons">support_agent</i>Atención al cliente</a></li>
 
     <!-- Logout -->
     <li><div class="divider"></div></li>
@@ -199,17 +199,6 @@ $userName = $_SESSION['nombre'] ?? null;
 
         <!-- Links desktop (ocultos en mobile) -->
         <ul class="right hide-on-med-and-down">
-
-            <!-- Reportar error (siempre visible) -->
-            <li>
-                <a href="#!" id="rxHdNavBtn"
-                   onclick="if(window.rxHelpdeskOpen){window.rxHelpdeskOpen();return false;}window.location.href='<?= RUTA_URL ?>helpdesk';"
-                   class="btn btn-small orange darken-1 white-text"
-                   style="border-radius:999px;font-weight:700;text-transform:none;height:32px;line-height:32px;padding:0 14px;margin-right:8px;"
-                   title="Reportar un error en esta pantalla">
-                    <i class="material-icons left" style="line-height:32px;height:32px;margin-right:6px;font-size:18px;">bug_report</i>Reportar error
-                </a>
-            </li>
 
             <!-- Notificaciones -->
             <?php if (!$isRepartidor || $isAdmin): ?>

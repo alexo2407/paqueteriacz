@@ -152,19 +152,6 @@
         <!-- Derecha: soporte + notificaciones + usuario -->
         <ul class="navbar-nav ms-auto flex-row align-items-center gap-2">
 
-            <!-- ═ REPORTAR ERROR (siempre visible en todas las pantallas) ═ -->
-            <li class="nav-item">
-                <button type="button" id="rxHdNavBtn"
-                        class="btn btn-sm fw-bold d-inline-flex align-items-center gap-1 text-white px-2 px-sm-3 py-1"
-                        style="background:linear-gradient(135deg,#FF8A00,#E07900);border:none;border-radius:999px;font-size:.78rem;box-shadow:0 2px 8px rgba(255,138,0,.35);white-space:nowrap;"
-                        title="Reportar un error en esta pantalla"
-                        onclick="if(window.rxHelpdeskOpen){window.rxHelpdeskOpen();}else{window.location.href='<?= RUTA_URL ?>helpdesk';}">
-                    <i class="bi bi-bug-fill"></i>
-                    <span class="d-none d-sm-inline">Reportar error</span>
-                    <span class="d-inline d-sm-none">Reportar</span>
-                </button>
-            </li>
-
             <!-- ═ MESA DE AYUDA / HELPDESK ═ -->
             <li class="nav-item">
                 <a class="nav-link px-2 position-relative" href="<?= RUTA_URL ?>helpdesk"

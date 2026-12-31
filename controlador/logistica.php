@@ -5701,6 +5701,282 @@ class LogisticaController {
     }
 
     // ─────────────────────────────────────────────────────────────────────────
+    // HL Express: Pedidos pendientes de reenvío, edición individual y masiva Excel
+    // ─────────────────────────────────────────────────────────────────────────
+
+    private function requireHLExpressContext(bool $jsonError = true): array
+    {
+        require_once __DIR__ . '/../utils/permissions.php';
+        require_once __DIR__ . '/../modelo/conexion.php';
+        require_once __DIR__ . '/../services/HLExpressPendingForwardingService.php';
+
+        $userId  = (int)($_SESSION['idUsuario'] ?? $_SESSION['user_id'] ?? 0);
+        $isAdmin = isSuperAdmin();
+
+        if ($userId <= 0 || (!$isAdmin && !tieneAccesoHLExpress($userId))) {
+            if ($jsonError) {
+                if (ob_get_length()) {
+                    ob_clean();
+                }
+                header('Content-Type: application/json; charset=utf-8', true, 403);
+                echo json_encode([
+                    'ok'    => false,
+                    'error' => 'No tienes permiso para acceder a la gestión de reenvío HL Express.',
+                ], JSON_UNESCAPED_UNICODE);
+            } else {
+                http_response_code(403);
+                echo 'Sin permiso.';
+            }
+            exit;
+        }
+
+        return [
+            'userId'  => $userId,
+            'isAdmin' => $isAdmin,
+            'db'      => (new Conexion())->conectar(),
+        ];
+    }
+
+    public function resumenPendientesHLExpress(): void
+    {
+        ob_start();
+        header('Content-Type: application/json; charset=utf-8');
+        $ctx = $this->requireHLExpressContext(true);
+
+        $resumen = HLExpressPendingForwardingService::contarPendientes($ctx['db'], $ctx['userId'], $ctx['isAdmin']);
+        ob_clean();
+        echo json_encode([
+            'ok'      => true,
+            'resumen' => $resumen,
+        ], JSON_UNESCAPED_UNICODE);
+        exit;
+    }
+
+    public function listarPendientesHLExpress(): void
+    {
+        ob_start();
+        header('Content-Type: application/json; charset=utf-8');
+        $ctx = $this->requireHLExpressContext(true);
+
+        $filtros = [
+            'tipo'        => trim((string)($_GET['tipo'] ?? 'todos')),
+            'search'      => trim((string)($_GET['search'] ?? '')),
+            'fecha_desde' => trim((string)($_GET['fecha_desde'] ?? '')),
+            'fecha_hasta' => trim((string)($_GET['fecha_hasta'] ?? '')),
+            'limit'       => isset($_GET['limit']) ? (int)$_GET['limit'] : 500,
+        ];
+
+        $data = HLExpressPendingForwardingService::listarPendientes($ctx['db'], $ctx['userId'], $ctx['isAdmin'], $filtros);
+        ob_clean();
+        echo json_encode([
+            'ok'    => true,
+            'kpis'  => $data['kpis'],
+            'items' => $data['items'],
+        ], JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE);
+        exit;
+    }
+
+    public function buscarCodeCityHLExpress(): void
+    {
+        ob_start();
+        header('Content-Type: application/json; charset=utf-8');
+        $ctx = $this->requireHLExpressContext(true);
+
+        $q     = trim((string)($_GET['q'] ?? ''));
+        $limit = isset($_GET['limit']) ? (int)$_GET['limit'] : 25;
+        $items = HLExpressPendingForwardingService::buscarCodeCityHL($ctx['db'], $q, $limit);
+
+        ob_clean();
+        echo json_encode([
+            'ok'    => true,
+            'items' => $items,
+        ], JSON_UNESCAPED_UNICODE);
+        exit;
+    }
+
+    public function exportarPendientesHLExpressExcel(): void
+    {
+        $ctx = $this->requireHLExpressContext(false);
+
+        $ids = [];
+        if (!empty($_GET['ids'])) {
+            $ids = array_values(array_filter(array_map('intval', explode(',', (string)$_GET['ids'])), fn($v) => $v > 0));
+        }
+
+        $filtros = [
+            'tipo'        => trim((string)($_GET['tipo'] ?? 'todos')),
+            'search'      => trim((string)($_GET['search'] ?? '')),
+            'fecha_desde' => trim((string)($_GET['fecha_desde'] ?? '')),
+            'fecha_hasta' => trim((string)($_GET['fecha_hasta'] ?? '')),
+            'ids'         => $ids,
+        ];
+
+        $spreadsheet = HLExpressPendingForwardingService::generarSpreadsheetPendientes(
+            $ctx['db'],
+            $ctx['userId'],
+            $ctx['isAdmin'],
+            $filtros
+        );
+        $filename = 'pendientes_hlexpress_' . date('Ymd_Hi') . '.xlsx';
+        HLExpressPendingForwardingService::outputSpreadsheetDownload($spreadsheet, $filename);
+    }
+
+    public function actualizarPedidoHLExpress(): void
+    {
+        ob_start();
+        header('Content-Type: application/json; charset=utf-8');
+        $ctx = $this->requireHLExpressContext(true);
+
+        $input    = json_decode(file_get_contents('php://input'), true) ?: [];
+        $idPedido = (int)($input['id_pedido'] ?? 0);
+        $campos   = is_array($input['campos'] ?? null) ? $input['campos'] : [];
+        $reenviar = array_key_exists('reenviar', $input) ? (bool)$input['reenviar'] : true;
+
+        $res = HLExpressPendingForwardingService::actualizarPedidoYReenviar(
+            $ctx['db'],
+            $idPedido,
+            $campos,
+            $ctx['userId'],
+            $ctx['isAdmin'],
+            $reenviar
+        );
+
+        $res['resumen'] = HLExpressPendingForwardingService::contarPendientes($ctx['db'], $ctx['userId'], $ctx['isAdmin']);
+        ob_clean();
+        echo json_encode($res, JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE);
+        exit;
+    }
+
+    public function reenviarPedidosHLExpress(): void
+    {
+        ob_start();
+        header('Content-Type: application/json; charset=utf-8');
+        $ctx = $this->requireHLExpressContext(true);
+
+        $input = json_decode(file_get_contents('php://input'), true) ?: [];
+        $ids   = is_array($input['ids'] ?? null) ? $input['ids'] : [];
+        if (empty($ids) && !empty($input['id_pedido'])) {
+            $ids = [(int)$input['id_pedido']];
+        }
+
+        $res = HLExpressPendingForwardingService::reenviarLoteHLExpress(
+            $ctx['db'],
+            $ids,
+            $ctx['userId'],
+            $ctx['isAdmin']
+        );
+        $res['resumen'] = HLExpressPendingForwardingService::contarPendientes($ctx['db'], $ctx['userId'], $ctx['isAdmin']);
+
+        ob_clean();
+        echo json_encode($res, JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE);
+        exit;
+    }
+
+    public function bulkHLExpressReenvioPreview(): void
+    {
+        ob_start();
+        header('Content-Type: application/json; charset=utf-8');
+        $ctx = $this->requireHLExpressContext(true);
+
+        if (empty($_FILES['archivo']) || ($_FILES['archivo']['error'] ?? UPLOAD_ERR_NO_FILE) !== UPLOAD_ERR_OK) {
+            ob_clean();
+            echo json_encode(['ok' => false, 'error' => 'No se recibió ningún archivo o hubo un error al subirlo.'], JSON_UNESCAPED_UNICODE);
+            exit;
+        }
+
+        try {
+            $res = HLExpressPendingForwardingService::bulkCorreccionPreview(
+                $ctx['db'],
+                $_FILES['archivo'],
+                $ctx['userId'],
+                $ctx['isAdmin']
+            );
+        } catch (Throwable $e) {
+            ob_clean();
+            echo json_encode(['ok' => false, 'error' => $e->getMessage()], JSON_UNESCAPED_UNICODE);
+            exit;
+        }
+
+        if (empty($res['ok'])) {
+            ob_clean();
+            echo json_encode($res, JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE);
+            exit;
+        }
+
+        $jobId = bin2hex(random_bytes(16));
+        $_SESSION['bulk_hl_reenvio_job_' . $jobId] = [
+            'rows'    => $res['rows'],
+            'user_id' => $ctx['userId'],
+            'archivo' => $_FILES['archivo']['name'] ?? 'hlexpress_bulk.xlsx',
+            'ts'      => time(),
+        ];
+
+        ob_clean();
+        echo json_encode([
+            'ok'              => true,
+            'job_id'          => $jobId,
+            'summary'         => $res['summary'],
+            'cols_detectadas' => $res['cols_detectadas'],
+            'errores'         => $res['errores'],
+            'advertencias'    => $res['advertencias'],
+            'preview_rows'    => array_slice($res['rows'], 0, 50),
+        ], JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE);
+        exit;
+    }
+
+    public function bulkHLExpressReenvioCommit(): void
+    {
+        ob_start();
+        header('Content-Type: application/json; charset=utf-8');
+        $ctx = $this->requireHLExpressContext(true);
+
+        $input              = json_decode(file_get_contents('php://input'), true) ?: [];
+        $jobId              = trim((string)($input['job_id'] ?? ''));
+        $reenviar           = array_key_exists('reenviar', $input) ? (bool)$input['reenviar'] : true;
+        $reenviarSinCambios = !empty($input['reenviar_sin_cambios']);
+
+        if ($jobId === '' || !isset($_SESSION['bulk_hl_reenvio_job_' . $jobId])) {
+            ob_clean();
+            echo json_encode(['ok' => false, 'error' => 'Job no encontrado o expirado. Sube el archivo nuevamente.'], JSON_UNESCAPED_UNICODE);
+            exit;
+        }
+
+        $job = $_SESSION['bulk_hl_reenvio_job_' . $jobId];
+        if (time() - ($job['ts'] ?? 0) > 1800) {
+            unset($_SESSION['bulk_hl_reenvio_job_' . $jobId]);
+            ob_clean();
+            echo json_encode(['ok' => false, 'error' => 'La sesión expiró. Sube el archivo nuevamente.'], JSON_UNESCAPED_UNICODE);
+            exit;
+        }
+
+        if ((int)($job['user_id'] ?? 0) !== $ctx['userId']) {
+            ob_clean();
+            echo json_encode(['ok' => false, 'error' => 'Job no válido para este usuario.'], JSON_UNESCAPED_UNICODE);
+            exit;
+        }
+
+        $summary = HLExpressPendingForwardingService::bulkCorreccionCommit(
+            $ctx['db'],
+            $job,
+            $ctx['userId'],
+            $ctx['isAdmin'],
+            $reenviar,
+            $reenviarSinCambios
+        );
+
+        unset($_SESSION['bulk_hl_reenvio_job_' . $jobId]);
+        $resumen = HLExpressPendingForwardingService::contarPendientes($ctx['db'], $ctx['userId'], $ctx['isAdmin']);
+
+        ob_clean();
+        echo json_encode([
+            'ok'      => true,
+            'summary' => $summary,
+            'resumen' => $resumen,
+        ], JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE);
+        exit;
+    }
+
+    // ─────────────────────────────────────────────────────────────────────────
     // DovExpress: Control y conciliación de estados + POD (Portal Logística)
     // ─────────────────────────────────────────────────────────────────────────
 

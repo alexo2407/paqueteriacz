@@ -32,6 +32,7 @@ try {
     }
 
     $rxHdEsHelpdeskPage = ($rxHdModulo === 'helpdesk');
+    $rxHdOcultarFab = ($rxHdModulo === 'helpdesk' && $rxHdAccion === 'ver');
     $rxHdCatalogo = HelpdeskModel::obtenerCatalogoInterfaces();
     $rxHdCatalogoPorGrupo = [];
     $rxHdCatalogoMap = [];
@@ -169,7 +170,7 @@ try {
 <style>
 /* ══════ RutaEx Helpdesk Contextual Widget (aislado .rx-hd-*) ══════ */
 @media print {
-    .rx-hd-fab, .rx-hd-backdrop, .rx-hd-drawer, #rxHdNavBtn { display: none !important; visibility: hidden !important; }
+    .rx-hd-fab, .rx-hd-backdrop, .rx-hd-drawer { display: none !important; visibility: hidden !important; }
 }
 .rx-hd-fab.rx-hd-hidden { display: none !important; }
 .rx-hd-switch-btn {
@@ -200,48 +201,70 @@ try {
     line-height: 1.4;
 }
 .rx-hd-other-tip.rx-hd-show { display: block; }
-#rxHdNavBtn.rx-hd-has-err { box-shadow: 0 0 0 2px #fff, 0 0 0 4px #ef4444 !important; }
 .rx-hd-fab {
     position: fixed;
-    right: 20px;
-    bottom: 20px;
+    right: 22px;
+    bottom: 22px;
     z-index: 1046;
     display: inline-flex;
     align-items: center;
-    gap: 8px;
-    padding: 11px 16px;
+    gap: 9px;
+    padding: 7px 15px 7px 7px;
     border-radius: 999px;
-    border: 2px solid rgba(255, 138, 0, 0.85);
+    border: 1px solid rgba(255, 255, 255, 0.22);
     background: linear-gradient(135deg, #061C4C 0%, #0B4EA2 100%);
     color: #ffffff;
     font-family: 'Inter', 'Segoe UI', sans-serif;
-    font-size: 13.5px;
+    font-size: 13px;
     font-weight: 600;
+    letter-spacing: 0.1px;
     line-height: 1;
     cursor: pointer;
-    box-shadow: 0 8px 24px rgba(6, 28, 76, 0.35);
-    transition: transform .18s ease, box-shadow .18s ease;
+    box-shadow: 0 6px 20px rgba(6, 28, 76, 0.28), 0 2px 6px rgba(6, 28, 76, 0.14);
+    transition: transform .18s ease, box-shadow .18s ease, background .18s ease;
     text-decoration: none;
 }
 .rx-hd-fab:hover {
     transform: translateY(-2px);
-    box-shadow: 0 12px 28px rgba(6, 28, 76, 0.45);
+    box-shadow: 0 10px 26px rgba(6, 28, 76, 0.36), 0 4px 10px rgba(6, 28, 76, 0.18);
     color: #ffffff;
 }
-.rx-hd-fab-dot {
-    position: absolute;
-    top: -4px;
-    right: -4px;
-    width: 14px;
-    height: 14px;
-    border-radius: 50%;
-    background: #ef4444;
-    border: 2px solid #fff;
-    display: none;
+.rx-hd-fab:focus-visible {
+    outline: 2px solid #FF8A00;
+    outline-offset: 2px;
 }
-.rx-hd-fab-dot.rx-hd-show { display: block; }
+.rx-hd-fab-icon {
+    position: relative;
+    width: 32px;
+    height: 32px;
+    border-radius: 50%;
+    background: rgba(255, 255, 255, 0.16);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+}
+.rx-hd-fab-status {
+    position: absolute;
+    right: 0;
+    bottom: 0;
+    width: 9px;
+    height: 9px;
+    border-radius: 50%;
+    background: #22c55e;
+    border: 1.5px solid #0B4EA2;
+}
 @media (max-width: 576px) {
-    .rx-hd-fab { right: 14px; bottom: 14px; padding: 12px; border-radius: 50%; }
+    .rx-hd-fab {
+        right: 16px;
+        bottom: 16px;
+        width: 48px;
+        height: 48px;
+        padding: 0;
+        justify-content: center;
+    }
+    .rx-hd-fab-icon { background: transparent; width: auto; height: auto; }
+    .rx-hd-fab-status { right: -3px; bottom: -2px; }
     .rx-hd-fab-label { display: none; }
 }
 
@@ -664,14 +687,19 @@ try {
 .rx-hd-btn-sec:hover { background: #f0f6ff; }
 </style>
 
-<!-- Botón flotante global -->
-<button type="button" id="rxHdFab" class="rx-hd-fab" aria-label="Reportar error o pedir soporte">
-    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-        <path d="M3 18v-6a9 9 0 0 1 18 0v6"></path>
-        <path d="M21 19a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3zM3 19a2 2 0 0 0 2 2h1a2 2 0 0 0 2-2v-3a2 2 0 0 0-2-2H3z"></path>
-    </svg>
-    <span class="rx-hd-fab-label">¿Error o ayuda?</span>
-    <span id="rxHdFabDot" class="rx-hd-fab-dot" title="Se detectó un error técnico en esta pantalla"></span>
+<!-- Botón flotante de Atención al Cliente -->
+<button type="button" id="rxHdFab" class="rx-hd-fab<?= $rxHdOcultarFab ? ' rx-hd-hidden' : '' ?>"
+        title="Atención al cliente · RutaEx-Latam"
+        aria-label="Abrir atención al cliente y ayuda">
+    <span class="rx-hd-fab-icon" aria-hidden="true">
+        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M3 18v-6a9 9 0 0 1 18 0v6"></path>
+            <path d="M21 19a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3zM3 19a2 2 0 0 0 2 2h1a2 2 0 0 0 2-2v-3a2 2 0 0 0-2-2H3z"></path>
+            <path d="M21 19v1a3 3 0 0 1-3 3h-3"></path>
+        </svg>
+        <span class="rx-hd-fab-status"></span>
+    </span>
+    <span class="rx-hd-fab-label">Ayuda</span>
 </button>
 
 <!-- Backdrop -->
@@ -681,8 +709,8 @@ try {
 <aside id="rxHdDrawer" class="rx-hd-drawer" role="dialog" aria-modal="true" aria-labelledby="rxHdTitle">
     <div class="rx-hd-header">
         <div>
-            <h3 id="rxHdTitle">Soporte RutaEx-Latam</h3>
-            <p>Reporta el problema sin salir de esta pantalla</p>
+            <h3 id="rxHdTitle">Atención al Cliente</h3>
+            <p>RutaEx-Latam · ¿En qué podemos ayudarte?</p>
         </div>
         <button type="button" id="rxHdClose" class="rx-hd-close" aria-label="Cerrar">&times;</button>
     </div>
@@ -783,7 +811,7 @@ try {
             </div>
             <div id="rxHdOtherScreenTip" class="rx-hd-other-tip <?= $rxHdEsHelpdeskPage ? 'rx-hd-show' : '' ?>">
                 Como estás reportando otra pantalla, pega aquí tu captura con <strong>Ctrl+V</strong> o sube el archivo.<br>
-                Tip: para captura automática, pulsa el botón naranja <strong>«Reportar error»</strong> arriba mientras estás en la pantalla donde ocurre el fallo.
+                Tip: para captura automática, pulsa el botón <strong>«Ayuda»</strong> abajo a la derecha mientras estás en la pantalla donde ocurre el inconveniente.
             </div>
             <div id="rxHdDropzone" class="rx-hd-dropzone" tabindex="0">
                 Arrastra archivos, haz clic para subir o <strong>pega con Ctrl+V</strong><br>

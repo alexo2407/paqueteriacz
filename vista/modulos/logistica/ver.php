@@ -26,18 +26,34 @@ $forwardingHL = ForwardingModel::obtenerLogForwardingExitoso($pedido['id'], 'hle
 $esHLExpress = ($forwardingHL !== null);
 $podsPedido = ForwardingModel::obtenerPodsPorPedido((int)$pedido['id'], $pedido['numero_traking'] ?? null);
 
-// Detectar si el último intento de forwarding a HL Express falló (para mostrar botón de reintento)
+// Detectar si el último intento de forwarding a HL Express falló (para respaldo legacy)
 $hlUltimoLogFallido = null;
-if (!$esHLExpress) {
-    // Solo mostrar reintento si hay al menos una regla HL activa para el cliente del pedido
-    try {
+$hlEstadoPedido = null;
+$puedeGestionarHLVer = false;
+try {
+    require_once __DIR__ . '/../../../services/HLExpressPendingForwardingService.php';
+    if (!isset($dbVer)) {
         $dbVer = (new Conexion())->conectar();
+    }
+    $userIdVer = (int)($_SESSION['idUsuario'] ?? $_SESSION['user_id'] ?? 0);
+    $puedeGestionarHLVer = isSuperAdmin() || tieneAccesoHLExpress($userIdVer);
+    $hlEstadoPedido = HLExpressPendingForwardingService::obtenerEstadoPedido($dbVer, (int)$pedido['id']);
+} catch (Throwable $eHlVer) {
+    error_log('logistica/ver HL Express error: ' . $eHlVer->getMessage());
+}
+
+if (!$esHLExpress) {
+    // Solo mostrar reintento legacy si no entró en estado gestionado por HLExpressPendingForwardingService
+    try {
+        if (!isset($dbVer)) {
+            $dbVer = (new Conexion())->conectar();
+        }
         $stmtUlt = $dbVer->prepare("
             SELECT fl.status, fl.error_message, fl.created_at
             FROM forwarding_log fl
             INNER JOIN forwarding_rules fr ON fr.id = fl.id_rule
             INNER JOIN forwarding_providers fp ON fp.id = fr.id_provider
-            WHERE fl.id_pedido = :pid AND fp.slug = 'hlexpress'
+            WHERE fl.id_pedido = :pid AND (fp.slug = 'hlexpress' OR fp.slug LIKE '%hlexpress%')
             ORDER BY fl.created_at DESC
             LIMIT 1
         ");
@@ -187,9 +203,23 @@ include("vista/includes/header.php");
                 <span class="badge bg-dark text-white fs-6 px-3 py-2 align-self-center">
                     <i class="bi bi-truck me-1 text-warning"></i> HL Express
                 </span>
-            <?php endif; ?>
-
-            <?php if ($hlUltimoLogFallido && (isCliente() || isSuperAdmin())): ?>
+            <?php elseif (($hlEstadoPedido['status'] ?? '') === 'scheduled' && $puedeGestionarHLVer): ?>
+                <button type="button" class="btn align-self-center fw-semibold"
+                        style="background:#ede9fe;color:#5b21b6;border:1px solid #c4b5fd;"
+                        onclick="if (window.HLExpressReenvio && window._hlPedidoDetalle) HLExpressReenvio.abrirModalEditar(window._hlPedidoDetalle);"
+                        title="Programado para corte automático HL Express">
+                    <i class="bi bi-clock-fill me-1"></i> Corte HL: <?= htmlspecialchars((string)($hlEstadoPedido['scheduled_local_label'] ?? 'Programado')) ?>
+                </button>
+            <?php elseif (($hlEstadoPedido['status'] ?? '') === 'pending' && $puedeGestionarHLVer): ?>
+                <button type="button" class="btn btn-danger align-self-center"
+                        onclick="if (window.HLExpressReenvio && window._hlPedidoDetalle) HLExpressReenvio.abrirModalEditar(window._hlPedidoDetalle);">
+                    <i class="bi bi-pencil-square me-1"></i> Editar y Reenviar (HL Express)
+                </button>
+                <button type="button" class="btn btn-outline-danger align-self-center"
+                        onclick="if (window.HLExpressReenvio) HLExpressReenvio.reenviarUno(<?= (int)$pedido['id'] ?>, '<?= htmlspecialchars((string)$pedido['numero_orden'], ENT_QUOTES) ?>');">
+                    <i class="bi bi-arrow-clockwise me-1"></i> Reintentar HL Express
+                </button>
+            <?php elseif ($hlUltimoLogFallido && (isCliente() || isSuperAdmin())): ?>
                 <button type="button" class="btn btn-danger align-self-center" id="btnReintentarHL"
                         onclick="reintentarForwardingHL()"
                         title="Último envío a HL Express falló: <?= htmlspecialchars($hlUltimoLogFallido['error_message'] ?? 'Error desconocido') ?>">
@@ -247,6 +277,119 @@ include("vista/includes/header.php");
            </a>
         </div>
     </div>
+
+    <?php if (($hlEstadoPedido['status'] ?? '') === 'pending' && $puedeGestionarHLVer): ?>
+        <div class="alert alert-danger border-0 shadow-sm mb-4" style="border-left: 5px solid #dc3545 !important; background: linear-gradient(135deg, #fff5f5 0%, #fee2e2 100%);">
+            <div class="d-flex flex-column flex-lg-row align-items-lg-center justify-content-between gap-3">
+                <div class="d-flex align-items-start gap-3">
+                    <div class="rounded-circle bg-danger text-white d-flex align-items-center justify-content-center flex-shrink-0" style="width:42px;height:42px;">
+                        <i class="bi bi-exclamation-triangle-fill fs-5"></i>
+                    </div>
+                    <div>
+                        <div class="d-flex flex-wrap align-items-center gap-2 mb-1">
+                            <h6 class="fw-bold text-danger mb-0">Este pedido no fue enviado por reenvío a HL Express</h6>
+                            <?php if (!empty($hlEstadoPedido['provider_nombre'])): ?>
+                                <span class="badge bg-dark text-warning"><?= htmlspecialchars((string)$hlEstadoPedido['provider_nombre']) ?></span>
+                            <?php endif; ?>
+                            <span class="badge bg-danger"><?= htmlspecialchars((string)($hlEstadoPedido['estado_reenvio_label'] ?? 'Pendiente')) ?></span>
+                            <?php if (!empty($hlEstadoPedido['http_status'])): ?>
+                                <span class="badge bg-dark">HTTP <?= (int)$hlEstadoPedido['http_status'] ?></span>
+                            <?php endif; ?>
+                        </div>
+                        <div class="small text-dark fw-semibold mb-1">
+                            <?= htmlspecialchars((string)($hlEstadoPedido['motivo_resumen'] ?? '')) ?>
+                        </div>
+                        <?php if (!empty($hlEstadoPedido['campos_sugeridos_labels'])): ?>
+                            <div class="d-flex flex-wrap gap-1 mt-1">
+                                <span class="small text-muted me-1">Campos sugeridos a corregir:</span>
+                                <?php foreach ($hlEstadoPedido['campos_sugeridos_labels'] as $lblSug): ?>
+                                    <span class="badge bg-warning text-dark"><?= htmlspecialchars((string)$lblSug) ?></span>
+                                <?php endforeach; ?>
+                            </div>
+                        <?php endif; ?>
+                        <?php if (!empty($hlEstadoPedido['alertas_productos'])): ?>
+                            <div class="mt-1">
+                                <?php foreach ($hlEstadoPedido['alertas_productos'] as $alProd): ?>
+                                    <div class="small fw-semibold text-danger"><i class="bi bi-box-seam me-1"></i><?= htmlspecialchars((string)$alProd) ?></div>
+                                <?php endforeach; ?>
+                            </div>
+                        <?php endif; ?>
+                        <?php if (!empty($hlEstadoPedido['respuesta_integracion']) && $hlEstadoPedido['respuesta_integracion'] !== ($hlEstadoPedido['motivo_resumen'] ?? '')): ?>
+                            <div class="mt-2">
+                                <a class="small text-danger fw-semibold text-decoration-underline" data-bs-toggle="collapse" href="#verHlRespTech">Ver respuesta técnica completa</a>
+                                <div class="collapse mt-1" id="verHlRespTech">
+                                    <pre class="bg-white border rounded p-2 small mb-0 text-dark" style="white-space:pre-wrap;max-height:130px;overflow:auto;"><?= htmlspecialchars((string)$hlEstadoPedido['respuesta_integracion']) ?></pre>
+                                </div>
+                            </div>
+                        <?php endif; ?>
+                    </div>
+                </div>
+                <div class="d-flex flex-wrap gap-2 flex-shrink-0">
+                    <button type="button" class="btn btn-danger btn-sm fw-semibold"
+                            onclick="if (window.HLExpressReenvio && window._hlPedidoDetalle) HLExpressReenvio.abrirModalEditar(window._hlPedidoDetalle);">
+                        <i class="bi bi-pencil-square me-1"></i>Corregir datos y Reenviar
+                    </button>
+                    <button type="button" class="btn btn-outline-success bg-white btn-sm fw-semibold"
+                            onclick="if (window.HLExpressReenvio) HLExpressReenvio.reenviarUno(<?= (int)$pedido['id'] ?>, '<?= htmlspecialchars((string)$pedido['numero_orden'], ENT_QUOTES) ?>');">
+                        <i class="bi bi-send-fill me-1"></i>Reintentar envío ahora
+                    </button>
+                </div>
+            </div>
+        </div>
+    <?php elseif (($hlEstadoPedido['status'] ?? '') === 'scheduled' && $puedeGestionarHLVer): ?>
+        <div class="alert border-0 shadow-sm mb-4" style="border-left: 5px solid #6d28d9 !important; background: linear-gradient(135deg, #f5f3ff 0%, #ede9fe 100%);">
+            <div class="d-flex flex-column flex-lg-row align-items-lg-center justify-content-between gap-3">
+                <div class="d-flex align-items-start gap-3">
+                    <div class="rounded-circle text-white d-flex align-items-center justify-content-center flex-shrink-0" style="width:42px;height:42px;background:#6d28d9;">
+                        <i class="bi bi-clock-fill fs-5"></i>
+                    </div>
+                    <div>
+                        <div class="d-flex flex-wrap align-items-center gap-2 mb-1">
+                            <h6 class="fw-bold mb-0" style="color:#4c1d95;">Envío programado para HL Express</h6>
+                            <?php if (!empty($hlEstadoPedido['provider_nombre'])): ?>
+                                <span class="badge bg-dark text-warning"><?= htmlspecialchars((string)$hlEstadoPedido['provider_nombre']) ?></span>
+                            <?php endif; ?>
+                            <span class="badge" style="background:#6d28d9;color:#fff;">
+                                Corte: <?= htmlspecialchars((string)($hlEstadoPedido['scheduled_local_label'] ?? 'Programado')) ?>
+                            </span>
+                            <?php if (!empty($hlEstadoPedido['scheduled_is_due'])): ?>
+                                <span class="badge bg-warning text-dark">Corte vencido — listo para próxima corrida</span>
+                            <?php endif; ?>
+                        </div>
+                        <div class="small text-dark fw-semibold mb-1">
+                            Saldrá automáticamente en el corte: <?= htmlspecialchars((string)($hlEstadoPedido['scheduled_local_label'] ?? '—')) ?>.
+                            Puedes corregir los datos antes de esa hora sin crear la guía todavía.
+                        </div>
+                        <?php if (!empty($hlEstadoPedido['campos_sugeridos_labels'])): ?>
+                            <div class="d-flex flex-wrap gap-1 mt-1">
+                                <span class="small text-danger fw-semibold me-1">⚠️ Revisa antes del corte:</span>
+                                <?php foreach ($hlEstadoPedido['campos_sugeridos_labels'] as $lblSug): ?>
+                                    <span class="badge bg-warning text-dark"><?= htmlspecialchars((string)$lblSug) ?></span>
+                                <?php endforeach; ?>
+                            </div>
+                        <?php endif; ?>
+                        <?php if (!empty($hlEstadoPedido['alertas_productos'])): ?>
+                            <div class="mt-1">
+                                <?php foreach ($hlEstadoPedido['alertas_productos'] as $alProd): ?>
+                                    <div class="small fw-semibold text-danger"><i class="bi bi-box-seam me-1"></i><?= htmlspecialchars((string)$alProd) ?></div>
+                                <?php endforeach; ?>
+                            </div>
+                        <?php endif; ?>
+                    </div>
+                </div>
+                <div class="d-flex flex-wrap gap-2 flex-shrink-0">
+                    <button type="button" class="btn btn-sm fw-semibold text-white" style="background:#6d28d9;"
+                            onclick="if (window.HLExpressReenvio && window._hlPedidoDetalle) HLExpressReenvio.abrirModalEditar(window._hlPedidoDetalle);">
+                        <i class="bi bi-pencil-square me-1"></i>Corregir datos
+                    </button>
+                    <button type="button" class="btn btn-outline-success bg-white btn-sm fw-semibold"
+                            onclick="if (window.HLExpressReenvio) HLExpressReenvio.reenviarUno(<?= (int)$pedido['id'] ?>, '<?= htmlspecialchars((string)$pedido['numero_orden'], ENT_QUOTES) ?>');">
+                        <i class="bi bi-send-fill me-1"></i>Adelantar envío ahora
+                    </button>
+                </div>
+            </div>
+        </div>
+    <?php endif; ?>
 
     <?php if (($dovEstadoPedido['status'] ?? '') === 'pending' && $puedeGestionarDovVer): ?>
         <div class="alert alert-danger border-0 shadow-sm mb-4" style="border-left: 5px solid #dc3545 !important; background: linear-gradient(135deg, #fff5f5 0%, #fee2e2 100%);">
@@ -1812,5 +1955,15 @@ function reintentarForwardingHL() {
     <?php
     $dovPanelMode = 'detail';
     include __DIR__ . '/partials/dovexpress_reenvio_panel.php';
+    ?>
+<?php endif; ?>
+
+<?php if ($puedeGestionarHLVer && in_array(($hlEstadoPedido['status'] ?? ''), ['pending', 'scheduled'], true)): ?>
+    <script>
+        window._hlPedidoDetalle = <?= json_encode($hlEstadoPedido, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT) ?>;
+    </script>
+    <?php
+    $hlPanelMode = 'detail';
+    include __DIR__ . '/partials/hlexpress_reenvio_panel.php';
     ?>
 <?php endif; ?>

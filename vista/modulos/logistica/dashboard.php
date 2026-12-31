@@ -36,80 +36,38 @@ $estadosDisponibles      = $data['estados']    ?? [];
 $clientesLista           = $data['clientes']   ?? [];
 $proveedoresMensajeriaBI = $data['proveedoresMensajeriaBI'] ?? [];
 
-// Verificar si el proveedor HL Express está activo Y el usuario actual tiene una regla activa con él
-$tieneHLExpress = false;
-$idsPedidosHLExpress = [];
+// Verificar si el proveedor HL Express está activo Y el usuario actual tiene una regla/pedidos asociados
+$tieneHLExpress            = false;
+$idsPedidosHLExpress       = [];
+$hlResumen                 = ['total' => 0, 'failed' => 0, 'paused' => 0, 'never_sent' => 0, 'scheduled' => 0];
+$idsPedidosHLPendientes    = [];
+$idsPedidosHLProgramados   = [];
 try {
     require_once __DIR__ . '/../../../modelo/conexion.php';
     require_once __DIR__ . '/../../../utils/permissions.php';
+    require_once __DIR__ . '/../../../services/HLExpressPendingForwardingService.php';
     $dbTmp  = (new Conexion())->conectar();
-    $userId = $_SESSION['idUsuario'] ?? $_SESSION['user_id'] ?? 0;
+    $userId = (int)($_SESSION['idUsuario'] ?? $_SESSION['user_id'] ?? 0);
 
-    // 1. ¿Existe el proveedor HL Express activo Y el usuario actual tiene una regla activa?
+    // 1. ¿Existe el proveedor HL Express activo Y el usuario actual tiene acceso?
     //    - Super admin: solo checar que el proveedor exista
-    //    - Proveedor/Cliente: debe tener una regla en forwarding_rules activa con hlexpress
+    //    - Proveedor/Cliente: delegar a tieneAccesoHLExpress() (incluye bloqueo Yall-Ego)
     if (isSuperAdmin()) {
         $stmtHl = $dbTmp->prepare("
             SELECT COUNT(*) FROM forwarding_providers
-            WHERE slug = 'hlexpress' AND activo = 1
+            WHERE (slug = 'hlexpress' OR slug LIKE '%hlexpress%') AND activo = 1
         ");
         $stmtHl->execute();
         $tieneHLExpress = (bool)$stmtHl->fetchColumn();
     } else {
-        // Mostrar si el usuario tiene regla propia HL Express (caso: usuario es cliente/empresa)
-        // O si como proveedor de mensajería atiende pedidos de clientes que sí tienen regla HL Express.
-        $stmtHl = $dbTmp->prepare("
-            SELECT COUNT(*) FROM (
-                -- Caso 1: el usuario mismo es el cliente con regla HL Express
-                SELECT 1
-                FROM forwarding_rules r
-                INNER JOIN forwarding_providers p ON p.id = r.id_provider
-                WHERE p.slug = 'hlexpress'
-                  AND p.activo = 1
-                  AND r.activo = 1
-                  AND r.id_cliente = :id_usuario1
-
-                UNION
-
-                -- Caso 2: el usuario es proveedor de mensajería que atiende
-                --         pedidos de un cliente que tiene regla HL Express activa
-                SELECT 1
-                FROM pedidos ped
-                INNER JOIN forwarding_rules r2 ON r2.id_cliente = ped.id_cliente
-                INNER JOIN forwarding_providers p2 ON p2.id = r2.id_provider
-                WHERE p2.slug = 'hlexpress'
-                  AND p2.activo = 1
-                  AND r2.activo = 1
-                  AND ped.id_proveedor = :id_usuario2
-
-                UNION
-
-                -- Caso 3: el usuario tiene pedidos despachados exitosamente hacia HL Express
-                SELECT 1
-                FROM pedidos ped3
-                INNER JOIN forwarding_log fl3 ON fl3.id_pedido = ped3.id
-                INNER JOIN forwarding_providers p3 ON p3.id = fl3.id_provider
-                WHERE p3.slug = 'hlexpress'
-                  AND p3.activo = 1
-                  AND fl3.status = 'success'
-                  AND (ped3.id_proveedor = :id_usuario3 OR ped3.id_cliente = :id_usuario4)
-                LIMIT 1
-            ) sub
-        ");
-        $stmtHl->execute([
-            ':id_usuario1' => (int)$userId,
-            ':id_usuario2' => (int)$userId,
-            ':id_usuario3' => (int)$userId,
-            ':id_usuario4' => (int)$userId,
-        ]);
-        $tieneHLExpress = (bool)$stmtHl->fetchColumn();
+        $tieneHLExpress = tieneAccesoHLExpress($userId);
     }
 
-    // 2. ¿Cuáles pedidos de la página actual tienen envío HL Express exitoso? → iconos en cards
-    $idsPedidos = array_unique(array_merge(
+    // 2. Resumen de pendientes y mapa de estados para los pedidos visibles en página
+    $idsPedidos = array_values(array_unique(array_merge(
         array_column($pedidosActivos ?: [], 'id'),
         array_column($historialCompleto ?: [], 'id')
-    ));
+    )));
     if (!empty($idsPedidos)) {
         $placeholders = implode(',', array_fill(0, count($idsPedidos), '?'));
         $stmt = $dbTmp->prepare("
@@ -117,13 +75,21 @@ try {
             FROM forwarding_log fl
             INNER JOIN forwarding_providers p ON p.id = fl.id_provider
             WHERE fl.status = 'success' 
-              AND p.slug = 'hlexpress' 
+              AND (p.slug = 'hlexpress' OR p.slug LIKE '%hlexpress%')
               AND fl.id_pedido IN ($placeholders)
         ");
         $stmt->execute($idsPedidos);
-        $idsPedidosHLExpress = $stmt->fetchAll(PDO::FETCH_COLUMN) ?: [];
+        $idsPedidosHLExpress = array_map('intval', $stmt->fetchAll(PDO::FETCH_COLUMN) ?: []);
     }
-} catch (Exception $e) {
+
+    if ($tieneHLExpress) {
+        $hlResumen = HLExpressPendingForwardingService::contarPendientes($dbTmp, $userId, isSuperAdmin());
+        $hlMapa = HLExpressPendingForwardingService::obtenerMapaEstadoPorPedidos($dbTmp, $idsPedidos);
+        $idsPedidosHLPendientes  = $hlMapa['pendientes'];
+        $idsPedidosHLProgramados = $hlMapa['programados'] ?? [];
+        $idsPedidosHLExpress     = array_values(array_unique(array_merge($idsPedidosHLExpress, $hlMapa['exitosos'])));
+    }
+} catch (Throwable $e) {
     error_log("Error in dashboard HL Express check: " . $e->getMessage());
 }
 
@@ -427,6 +393,7 @@ include "vista/includes/header.php";
     $showNovedades  = ($activeTab === 'novedades')  ? 'active' : '';
     $showC807       = ($activeTab === 'c807')       ? 'active' : '';
     $showMlaSv      = ($activeTab === 'mailamericas_sv') ? 'active' : '';
+    $showHLExpress  = ($activeTab === 'hlexpress')  ? 'active' : '';
     $showDovExpress = ($activeTab === 'dovexpress') ? 'active' : '';
     $showDovEstados = ($activeTab === 'dovexpress_estados') ? 'active' : '';
 
@@ -437,6 +404,7 @@ include "vista/includes/header.php";
     $paneNovedades  = ($activeTab === 'novedades')  ? 'show active' : '';
     $paneC807       = ($activeTab === 'c807')       ? 'show active' : '';
     $paneMlaSv      = ($activeTab === 'mailamericas_sv') ? 'show active' : '';
+    $paneHLExpress  = ($activeTab === 'hlexpress')  ? 'show active' : '';
     $paneDovExpress = ($activeTab === 'dovexpress') ? 'show active' : '';
     $paneDovEstados = ($activeTab === 'dovexpress_estados') ? 'show active' : '';
 
@@ -479,6 +447,45 @@ include "vista/includes/header.php";
                         <i class="bi bi-file-earmark-excel me-1"></i>Descargar Excel
                     </button>
                     <button type="button" class="btn btn-primary btn-sm fw-semibold" onclick="DovExpressReenvio.abrirModalBulk()">
+                        <i class="bi bi-file-earmark-arrow-up me-1"></i>Importar Excel y Reenviar
+                    </button>
+                </div>
+            </div>
+        </div>
+    <?php endif; ?>
+
+    <?php if ($tieneHLExpress): ?>
+        <!-- Alerta de Pedidos No Enviados por Reenvío (HL Express) -->
+        <div id="hlExpressAlertBanner" class="alert alert-danger border-0 shadow-sm mb-4 <?= ((int)($hlResumen['total'] ?? 0) === 0) ? 'd-none' : '' ?>" style="border-left: 5px solid #dc3545 !important; background: linear-gradient(135deg, #fff5f5 0%, #fee2e2 100%);">
+            <div class="d-flex flex-column flex-lg-row align-items-lg-center justify-content-between gap-3">
+                <div class="d-flex align-items-start gap-3">
+                    <div class="rounded-circle bg-danger text-white d-flex align-items-center justify-content-center flex-shrink-0" style="width:44px;height:44px;">
+                        <i class="bi bi-exclamation-triangle-fill fs-5"></i>
+                    </div>
+                    <div>
+                        <h6 class="fw-bold text-danger mb-1">
+                            Alerta de Reenvío HL Express: Tienes <span id="hlBannerTotal"><?= (int)$hlResumen['total'] ?></span> pedido(s) sin enviar
+                        </h6>
+                        <div class="small text-dark" id="hlBannerDesglose">
+                            <?php
+                            $partesDesgloseHL = [];
+                            if ((int)$hlResumen['failed'] > 0) $partesDesgloseHL[] = '<strong>' . (int)$hlResumen['failed'] . '</strong> con error de integración';
+                            if ((int)$hlResumen['never_sent'] > 0) $partesDesgloseHL[] = '<strong>' . (int)$hlResumen['never_sent'] . '</strong> sin intento de envío';
+                            if ((int)$hlResumen['paused'] > 0) $partesDesgloseHL[] = '<strong>' . (int)$hlResumen['paused'] . '</strong> retenido(s) en cola';
+                            if ((int)($hlResumen['scheduled'] ?? 0) > 0) $partesDesgloseHL[] = '<strong>' . (int)$hlResumen['scheduled'] . '</strong> programado(s) para corte';
+                            echo !empty($partesDesgloseHL) ? implode(' · ', $partesDesgloseHL) : 'Revisa los datos faltantes (code_city, dirección, teléfono o SKU) para completar el reenvío.';
+                            ?>
+                        </div>
+                    </div>
+                </div>
+                <div class="d-flex flex-wrap gap-2 flex-shrink-0">
+                    <button type="button" class="btn btn-danger btn-sm fw-semibold" onclick="HLExpressReenvio.irATab()">
+                        <i class="bi bi-pencil-square me-1"></i>Ver y editar (<span id="hlBannerBtnCount"><?= (int)$hlResumen['total'] ?></span>)
+                    </button>
+                    <button type="button" class="btn btn-outline-success btn-sm fw-semibold bg-white" onclick="HLExpressReenvio.descargarExcel()">
+                        <i class="bi bi-file-earmark-excel me-1"></i>Descargar Excel
+                    </button>
+                    <button type="button" class="btn btn-primary btn-sm fw-semibold" onclick="HLExpressReenvio.abrirModalBulk()">
                         <i class="bi bi-file-earmark-arrow-up me-1"></i>Importar Excel y Reenviar
                     </button>
                 </div>
@@ -571,6 +578,20 @@ include "vista/includes/header.php";
                     <i class="bi bi-box-seam text-primary"></i>
                     <span>Envíos HL</span>
                     <span class="badge rounded-pill bg-primary text-white" id="badgeEnviosCount">...</span>
+                </button>
+            </li>
+            <li class="nav-item" role="presentation">
+                <button class="nav-link <?= $showHLExpress ?> d-flex align-items-center gap-2"
+                    id="pills-hlexpress-tab"
+                    data-bs-toggle="pill"
+                    data-bs-target="#pills-hlexpress"
+                    type="button"
+                    onclick="history.pushState(null, '', '?tab=hlexpress'); if (window.HLExpressReenvio) window.HLExpressReenvio.cargarLista(false);">
+                    <i class="bi bi-exclamation-octagon-fill <?= ((int)($hlResumen['total'] ?? 0) > 0) ? 'text-danger' : 'text-success' ?>" id="iconHLExpressTab"></i>
+                    <span>Reenvío HL Express</span>
+                    <span class="badge rounded-pill <?= ((int)($hlResumen['total'] ?? 0) > 0) ? 'bg-danger' : 'bg-success' ?>" id="badgeHLExpressCount">
+                        <?= (int)($hlResumen['total'] ?? 0) ?>
+                    </span>
                 </button>
             </li>
         <?php endif; ?>
@@ -774,7 +795,23 @@ include "vista/includes/header.php";
                                             <span class="badge bg-light text-dark border">
                                                 #<?= htmlspecialchars($p['numero_orden']) ?>
                                             </span>
-                                            <?php if (in_array($p['id'], $idsPedidosHLExpress)): ?>
+                                            <?php if ($tieneHLExpress && in_array((int)$p['id'], $idsPedidosHLPendientes, true)): ?>
+                                                <button type="button"
+                                                    class="btn btn-danger btn-sm py-0 px-2 ms-1 border-0"
+                                                    style="font-size:0.72rem;"
+                                                    onclick="if (window.HLExpressReenvio) window.HLExpressReenvio.editarPorId(<?= (int)$p['id'] ?>);"
+                                                    title="No enviado por reenvío a HL Express — clic para corregir y reenviar">
+                                                    <i class="bi bi-exclamation-triangle-fill me-1"></i>Sin enviar (HL Express)
+                                                </button>
+                                            <?php elseif ($tieneHLExpress && isset($idsPedidosHLProgramados[(int)$p['id']])): ?>
+                                                <?php $hlProgInfo = $idsPedidosHLProgramados[(int)$p['id']]; ?>
+                                                <a href="<?= RUTA_URL ?>logistica/ver/<?= (int)$p['id'] ?>"
+                                                   class="badge text-decoration-none ms-1"
+                                                   style="background:#ede9fe;color:#5b21b6;border:1px solid #c4b5fd;font-size:0.72rem;"
+                                                   title="Envío programado a HL Express<?= !empty($hlProgInfo['is_due']) ? ' (corte vencido, pendiente de corrida)' : '' ?>">
+                                                    <i class="bi bi-clock-fill me-1"></i>Corte HL: <?= htmlspecialchars((string)($hlProgInfo['scheduled_local_label'] ?? 'Programado')) ?>
+                                                </a>
+                                            <?php elseif (in_array((int)$p['id'], $idsPedidosHLExpress, true)): ?>
                                                 <span class="badge bg-dark text-white border ms-1" title="Integrado con HL Express">
                                                     <i class="bi bi-truck text-warning"></i>
                                                 </span>
@@ -1114,7 +1151,23 @@ include "vista/includes/header.php";
                                 <tr>
                                     <td>
                                         <?= htmlspecialchars($p['numero_orden']) ?>
-                                        <?php if (in_array($p['id'], $idsPedidosHLExpress)): ?>
+                                        <?php if ($tieneHLExpress && in_array((int)$p['id'], $idsPedidosHLPendientes, true)): ?>
+                                            <button type="button"
+                                                class="btn btn-danger btn-sm py-0 px-1 ms-1 border-0"
+                                                style="font-size: 0.7rem;"
+                                                onclick="if (window.HLExpressReenvio) window.HLExpressReenvio.editarPorId(<?= (int)$p['id'] ?>);"
+                                                title="No enviado por reenvío a HL Express — clic para corregir y reenviar">
+                                                <i class="bi bi-exclamation-triangle-fill me-1"></i>Sin enviar HL
+                                            </button>
+                                        <?php elseif ($tieneHLExpress && isset($idsPedidosHLProgramados[(int)$p['id']])): ?>
+                                            <?php $hlProgInfoH = $idsPedidosHLProgramados[(int)$p['id']]; ?>
+                                            <a href="<?= RUTA_URL ?>logistica/ver/<?= (int)$p['id'] ?>"
+                                               class="badge text-decoration-none ms-1"
+                                               style="background:#ede9fe;color:#5b21b6;border:1px solid #c4b5fd;font-size:0.7rem;"
+                                               title="Envío programado a HL Express">
+                                                <i class="bi bi-clock-fill me-1"></i>Corte HL: <?= htmlspecialchars((string)($hlProgInfoH['scheduled_local_label'] ?? 'Programado')) ?>
+                                            </a>
+                                        <?php elseif (in_array((int)$p['id'], $idsPedidosHLExpress, true)): ?>
                                             <span class="badge bg-dark text-white border ms-1" title="Integrado con HL Express" style="font-size: 0.7rem; padding: 0.2rem 0.3rem;">
                                                 <i class="bi bi-truck text-warning"></i>
                                             </span>
@@ -1422,6 +1475,116 @@ include "vista/includes/header.php";
                 </table>
             </div>
         </div>
+
+        <?php if ($tieneHLExpress): ?>
+            <!-- TAB: PEDIDOS PENDIENTES DE REENVÍO HL EXPRESS -->
+            <div class="tab-pane fade <?= $paneHLExpress ?>" id="pills-hlexpress" role="tabpanel">
+                <div class="card border-0 shadow-sm mb-4">
+                    <div class="card-header bg-white border-bottom pt-3 pb-3 d-flex justify-content-between align-items-center flex-wrap gap-2">
+                        <div class="d-flex align-items-center gap-2 flex-wrap">
+                            <i class="bi bi-exclamation-octagon-fill fs-5 text-danger"></i>
+                            <span class="fw-bold text-dark">Pedidos Pendientes de Reenvío — HL Express</span>
+                            <span class="badge rounded-pill bg-danger" id="hlHeaderCount"><?= (int)$hlResumen['total'] ?></span>
+                        </div>
+                        <div class="d-flex flex-wrap gap-2 align-items-center">
+                            <button type="button" class="btn btn-sm btn-success fw-semibold" onclick="HLExpressReenvio.descargarExcel()">
+                                <i class="bi bi-file-earmark-excel me-1"></i>Descargar Excel para corregir
+                            </button>
+                            <button type="button" class="btn btn-sm btn-primary fw-semibold" onclick="HLExpressReenvio.abrirModalBulk()">
+                                <i class="bi bi-file-earmark-arrow-up me-1"></i>Importar Excel y Reenviar
+                            </button>
+                            <button type="button" class="btn btn-sm btn-warning fw-semibold d-none" id="btnHlReenviarSel" onclick="HLExpressReenvio.reenviarSeleccionados()">
+                                <i class="bi bi-send-check-fill me-1"></i>Reenviar seleccionados (<span id="hlSelCount">0</span>)
+                            </button>
+                            <button type="button" class="btn btn-sm btn-outline-secondary" onclick="HLExpressReenvio.cargarLista(true)">
+                                <i class="bi bi-arrow-clockwise" id="hlRefreshIcon"></i> Refrescar
+                            </button>
+                        </div>
+                    </div>
+
+                    <div class="card-body">
+                        <!-- KPI Cards clicables -->
+                        <div class="row g-2 mb-3">
+                            <div class="col-6 col-md">
+                                <div class="card p-2 text-center border hl-kpi-card border-primary shadow" style="cursor:pointer;" data-hl-tipo="todos" onclick="HLExpressReenvio.seleccionarTipo('todos')">
+                                    <div class="fs-4 fw-bold text-dark" id="hlKpiTotal"><?= (int)$hlResumen['total'] ?></div>
+                                    <div class="small text-muted">Todos sin enviar</div>
+                                </div>
+                            </div>
+                            <div class="col-6 col-md">
+                                <div class="card p-2 text-center border hl-kpi-card" style="cursor:pointer;" data-hl-tipo="failed" onclick="HLExpressReenvio.seleccionarTipo('failed')">
+                                    <div class="fs-4 fw-bold text-danger" id="hlKpiFailed"><?= (int)$hlResumen['failed'] ?></div>
+                                    <div class="small text-muted">Con error de integración</div>
+                                </div>
+                            </div>
+                            <div class="col-6 col-md">
+                                <div class="card p-2 text-center border hl-kpi-card" style="cursor:pointer;" data-hl-tipo="never_sent" onclick="HLExpressReenvio.seleccionarTipo('never_sent')">
+                                    <div class="fs-4 fw-bold text-secondary" id="hlKpiNeverSent"><?= (int)$hlResumen['never_sent'] ?></div>
+                                    <div class="small text-muted">Sin intento de envío</div>
+                                </div>
+                            </div>
+                            <div class="col-6 col-md">
+                                <div class="card p-2 text-center border hl-kpi-card" style="cursor:pointer;" data-hl-tipo="paused" onclick="HLExpressReenvio.seleccionarTipo('paused')">
+                                    <div class="fs-4 fw-bold text-warning" id="hlKpiPaused"><?= (int)$hlResumen['paused'] ?></div>
+                                    <div class="small text-muted">En cola / Pendientes</div>
+                                </div>
+                            </div>
+                            <div class="col-6 col-md">
+                                <div class="card p-2 text-center border hl-kpi-card" style="cursor:pointer;border-color:#c4b5fd !important;background:#f5f3ff;" data-hl-tipo="scheduled" onclick="HLExpressReenvio.seleccionarTipo('scheduled')">
+                                    <div class="fs-4 fw-bold" style="color:#5b21b6;" id="hlKpiScheduled"><?= (int)($hlResumen['scheduled'] ?? 0) ?></div>
+                                    <div class="small fw-semibold" style="color:#6d28d9;"><i class="bi bi-clock-fill me-1"></i>Programados (Corte)</div>
+                                </div>
+                            </div>
+                        </div>
+
+                        <!-- Barra de filtros -->
+                        <div class="row g-2 align-items-end mb-3">
+                            <div class="col-md-5">
+                                <label class="form-label small fw-semibold mb-1">Buscar orden, destinatario, Code City, cuenta o error</label>
+                                <input type="text" class="form-control form-control-sm" id="hlFiltroSearch" placeholder="Ej: 12528360, 100075950, LOGISPRO, SKU..." onkeydown="if(event.key==='Enter'){event.preventDefault();HLExpressReenvio.cargarLista(true);}">
+                            </div>
+                            <div class="col-md-2">
+                                <label class="form-label small fw-semibold mb-1">Desde</label>
+                                <input type="date" class="form-control form-control-sm" id="hlFiltroDesde">
+                            </div>
+                            <div class="col-md-2">
+                                <label class="form-label small fw-semibold mb-1">Hasta</label>
+                                <input type="date" class="form-control form-control-sm" id="hlFiltroHasta">
+                            </div>
+                            <div class="col-md-3 text-md-end">
+                                <button type="button" class="btn btn-sm btn-primary w-100" onclick="HLExpressReenvio.cargarLista(true)">
+                                    <i class="bi bi-funnel me-1"></i>Filtrar
+                                </button>
+                            </div>
+                        </div>
+
+                        <div class="table-responsive">
+                            <table class="table table-hover align-middle mb-0">
+                                <thead class="table-light">
+                                    <tr>
+                                        <th style="width:36px;">
+                                            <input type="checkbox" class="form-check-input" id="hlChkAll" onchange="HLExpressReenvio.toggleSelectAll(this)">
+                                        </th>
+                                        <th># Orden / Destinatario / Cuenta</th>
+                                        <th>Dirección / Code City</th>
+                                        <th>Estado Reenvío</th>
+                                        <th>Feedback de Integración</th>
+                                        <th class="text-end">Acciones</th>
+                                    </tr>
+                                </thead>
+                                <tbody id="hlTablaBody">
+                                    <tr>
+                                        <td colspan="6" class="text-center text-muted py-4">
+                                            Selecciona esta pestaña o presiona <strong>Refrescar</strong> para ver el detalle de pedidos.
+                                        </td>
+                                    </tr>
+                                </tbody>
+                            </table>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        <?php endif; ?>
 
         <?php if ($tieneDovExpress): ?>
             <!-- TAB: PEDIDOS PENDIENTES DE REENVÍO DOVEXPRESS -->
@@ -6449,6 +6612,13 @@ include "vista/includes/header.php";
             });
         })();
     </script>
+<?php endif; ?>
+
+<?php if ($tieneHLExpress): ?>
+    <?php
+    $hlPanelMode = 'dashboard';
+    include __DIR__ . '/partials/hlexpress_reenvio_panel.php';
+    ?>
 <?php endif; ?>
 
 <?php if ($tieneDovExpress): ?>

@@ -90,12 +90,8 @@
 
     function updateErrorIndicators() {
         var list = getActiveErrors();
-        var dot = document.getElementById('rxHdFabDot');
-        var navBtn = document.getElementById('rxHdNavBtn');
         var pill = document.getElementById('rxHdErrPill');
         if (list.length > 0) {
-            if (dot) dot.classList.add('rx-hd-show');
-            if (navBtn && !cfg.esHelpdeskPage) navBtn.classList.add('rx-hd-has-err');
             if (pill) {
                 pill.textContent = list.length + (list.length === 1 ? ' error técnico detectado' : ' errores técnicos detectados');
                 pill.classList.add('rx-hd-show');
@@ -183,7 +179,6 @@
 
     // ── Referencias DOM ──────────────────────────────────────────────────────
     var fab = document.getElementById('rxHdFab');
-    var navBtnEl = document.getElementById('rxHdNavBtn');
     var backdrop = document.getElementById('rxHdBackdrop');
     var drawer = document.getElementById('rxHdDrawer');
     var closeBtn = document.getElementById('rxHdClose');
@@ -223,15 +218,6 @@
     var hiddenInterfazNombre = form.querySelector('input[name="interfaz_nombre"]');
     var hiddenEntidadTipo = form.querySelector('input[name="entidad_tipo"]');
     var hiddenEntidadId = form.querySelector('input[name="entidad_id"]');
-
-    // Si el botón del navbar está visible, ocultar el FAB flotante para no estorbar
-    function syncFabVisibility() {
-        if (!fab) return;
-        var navVisible = !!(navBtnEl && navBtnEl.offsetParent !== null);
-        fab.classList.toggle('rx-hd-hidden', navVisible);
-    }
-    syncFabVisibility();
-    window.addEventListener('resize', syncFabVisibility);
 
     var selectedFiles = [];
     var captureDataUrl = '';
