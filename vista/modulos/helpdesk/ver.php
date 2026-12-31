@@ -690,6 +690,23 @@ document.addEventListener('DOMContentLoaded', function () {
         });
     }
 
+    // Helper modal de éxito contextual antes de recargar
+    function hdShowSuccessAndReload(title, text) {
+        if (window.Swal) {
+            Swal.fire({
+                icon: 'success',
+                title: title,
+                text: text,
+                confirmButtonText: 'Aceptar',
+                confirmButtonColor: '#0B4EA2',
+                timer: 2400,
+                timerProgressBar: true
+            }).then(() => window.location.reload());
+        } else {
+            window.location.reload();
+        }
+    }
+
     // Enviar respuesta
     const formResp = document.getElementById('hdFormResponder');
     if (formResp) {
@@ -716,7 +733,11 @@ document.addEventListener('DOMContentLoaded', function () {
             .then(r => r.json())
             .then(data => {
                 if (data.success) {
-                    window.location.reload();
+                    if (data.es_nota_interna) {
+                        hdShowSuccessAndReload('¡Nota interna agregada!', 'La nota interna se guardó para el equipo de soporte.');
+                    } else {
+                        hdShowSuccessAndReload('¡Mensaje enviado!', 'Tu respuesta se agregó correctamente al ticket.');
+                    }
                 } else {
                     Swal.fire({ icon: 'error', title: 'Error', text: data.message || 'No se pudo enviar.' });
                     replySubmit.disabled = false;
@@ -747,21 +768,40 @@ document.addEventListener('DOMContentLoaded', function () {
     if (formGestion) {
         formGestion.addEventListener('submit', function (e) {
             e.preventDefault();
+            const submitBtnGestion = formGestion.querySelector('button[type="submit"]');
+            if (submitBtnGestion) submitBtnGestion.disabled = true;
             const fd = new FormData(formGestion);
             const payload = {};
             fd.forEach((v, k) => payload[k] = v);
-            enviarActualizacion(payload).then(data => {
-                if (data.success) {
-                    window.location.reload();
-                } else {
-                    Swal.fire({ icon: 'error', title: 'Error', text: data.message || 'No se pudo actualizar.' });
-                }
-            });
+            enviarActualizacion(payload)
+                .then(data => {
+                    if (data.success) {
+                        if (data.changed) {
+                            hdShowSuccessAndReload('¡Cambios guardados!', 'La gestión del ticket se actualizó correctamente.');
+                        } else {
+                            if (submitBtnGestion) submitBtnGestion.disabled = false;
+                            Swal.fire({
+                                icon: 'info',
+                                title: 'Sin cambios',
+                                text: 'No modificaste ningún campo del ticket.',
+                                confirmButtonColor: '#0B4EA2'
+                            });
+                        }
+                    } else {
+                        if (submitBtnGestion) submitBtnGestion.disabled = false;
+                        Swal.fire({ icon: 'error', title: 'Error', text: data.message || 'No se pudo actualizar.' });
+                    }
+                })
+                .catch(() => {
+                    if (submitBtnGestion) submitBtnGestion.disabled = false;
+                    Swal.fire({ icon: 'error', title: 'Error', text: 'Fallo de conexión al guardar los cambios.' });
+                });
         });
     }
     const btnAsignarme = document.getElementById('hdBtnAsignarme');
     if (btnAsignarme) {
         btnAsignarme.addEventListener('click', function () {
+            btnAsignarme.disabled = true;
             const fd = new FormData();
             fd.append('csrf_token', csrf);
             fd.append('id_ticket', ticketId);
@@ -770,14 +810,39 @@ document.addEventListener('DOMContentLoaded', function () {
                 credentials: 'same-origin',
                 headers: { 'X-CSRF-Token': csrf },
                 body: fd
-            }).then(r => r.json()).then(() => window.location.reload());
+            })
+            .then(r => r.json())
+            .then(data => {
+                if (data.success) {
+                    hdShowSuccessAndReload('¡Ticket asignado!', 'Te asignaste este ticket correctamente.');
+                } else {
+                    btnAsignarme.disabled = false;
+                    Swal.fire({ icon: 'error', title: 'Error', text: data.message || 'No se pudo asignar el ticket.' });
+                }
+            })
+            .catch(() => {
+                btnAsignarme.disabled = false;
+                Swal.fire({ icon: 'error', title: 'Error', text: 'Fallo de conexión al asignar el ticket.' });
+            });
         });
     }
     const btnEscalar = document.getElementById('hdBtnEscalar');
     if (btnEscalar) {
         btnEscalar.addEventListener('click', function () {
+            btnEscalar.disabled = true;
             enviarActualizacion({ estado: 'escalado', prioridad: 'alta', tipo_problema: 'bug_interfaz' })
-                .then(() => window.location.reload());
+                .then(data => {
+                    if (data.success) {
+                        hdShowSuccessAndReload('¡Ticket escalado a TI!', 'El ticket fue escalado con prioridad Urgente.');
+                    } else {
+                        btnEscalar.disabled = false;
+                        Swal.fire({ icon: 'error', title: 'Error', text: data.message || 'No se pudo escalar el ticket.' });
+                    }
+                })
+                .catch(() => {
+                    btnEscalar.disabled = false;
+                    Swal.fire({ icon: 'error', title: 'Error', text: 'Fallo de conexión al escalar el ticket.' });
+                });
         });
     }
 
@@ -812,8 +877,10 @@ document.addEventListener('DOMContentLoaded', function () {
                 headers: { 'X-CSRF-Token': csrf },
                 body: fd
             }).then(r => r.json()).then(d => {
-                if (d.success) window.location.reload();
+                if (d.success) hdShowSuccessAndReload('¡Calificación guardada!', 'Gracias por tu valoración. El ticket fue cerrado.');
                 else Swal.fire({ icon: 'error', title: 'Error', text: d.message });
+            }).catch(() => {
+                Swal.fire({ icon: 'error', title: 'Error', text: 'Fallo de conexión al guardar la calificación.' });
             });
         });
     }
@@ -837,8 +904,10 @@ document.addEventListener('DOMContentLoaded', function () {
                 headers: { 'X-CSRF-Token': csrf },
                 body: fd
             }).then(r => r.json()).then(d => {
-                if (d.success) window.location.reload();
+                if (d.success) hdShowSuccessAndReload('Ticket reabierto', 'El ticket volvió a estado En progreso.');
                 else Swal.fire({ icon: 'error', title: 'Error', text: d.message });
+            }).catch(() => {
+                Swal.fire({ icon: 'error', title: 'Error', text: 'Fallo de conexión al reabrir el ticket.' });
             });
         });
     }

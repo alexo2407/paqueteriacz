@@ -516,14 +516,33 @@ document.addEventListener('DOMContentLoaded', function () {
             .then(r => r.json())
             .then(data => {
                 if (data.success) {
-                    window.location.reload();
+                    if (window.Swal) {
+                        Swal.fire({
+                            icon: 'success',
+                            title: '¡Ticket asignado!',
+                            text: 'El ticket fue asignado a tu nombre.',
+                            confirmButtonText: 'Aceptar',
+                            confirmButtonColor: '#0B4EA2',
+                            timer: 2200,
+                            timerProgressBar: true
+                        }).then(() => window.location.reload());
+                    } else {
+                        window.location.reload();
+                    }
                 } else {
-                    alert(data.message || 'No se pudo asignar el ticket.');
+                    if (window.Swal) {
+                        Swal.fire({ icon: 'error', title: 'Error', text: data.message || 'No se pudo asignar el ticket.', confirmButtonColor: '#0B4EA2' });
+                    } else {
+                        alert(data.message || 'No se pudo asignar el ticket.');
+                    }
                     this.disabled = false;
                     this.textContent = 'Tomar';
                 }
             })
             .catch(() => {
+                if (window.Swal) {
+                    Swal.fire({ icon: 'error', title: 'Error', text: 'Fallo de conexión al asignar el ticket.', confirmButtonColor: '#0B4EA2' });
+                }
                 this.disabled = false;
                 this.textContent = 'Tomar';
             });

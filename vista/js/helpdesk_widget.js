@@ -757,11 +757,32 @@
                     showError((data && data.message) || 'No se pudo enviar el reporte.');
                     return;
                 }
-                form.style.display = 'none';
-                footer.style.display = 'none';
-                successCode.textContent = data.codigo || ('#' + data.id);
-                successLink.href = data.url || (cfg.baseUrl + 'helpdesk');
-                successBox.classList.add('rx-hd-show');
+                var codigoTicket = data.codigo || ('#' + data.id);
+                var urlTicket = data.url || (cfg.baseUrl + 'helpdesk');
+                if (window.Swal) {
+                    closeDrawer();
+                    resetFormView();
+                    window.Swal.fire({
+                        icon: 'success',
+                        title: '¡Ticket creado!',
+                        text: 'Se creó el ticket ' + codigoTicket + ' y nuestro equipo de Atención al Cliente ya recibió el contexto de la pantalla.',
+                        showCancelButton: true,
+                        confirmButtonText: 'Ver seguimiento',
+                        cancelButtonText: 'Seguir trabajando',
+                        confirmButtonColor: '#0B4EA2',
+                        cancelButtonColor: '#64748b'
+                    }).then(function (res) {
+                        if (res && res.isConfirmed) {
+                            window.location.href = urlTicket;
+                        }
+                    });
+                } else {
+                    form.style.display = 'none';
+                    footer.style.display = 'none';
+                    successCode.textContent = codigoTicket;
+                    successLink.href = urlTicket;
+                    successBox.classList.add('rx-hd-show');
+                }
             })
             .catch(function () {
                 showError('Error de conexión al enviar el reporte. Verifica tu internet e intenta nuevamente.');
